@@ -7,7 +7,7 @@ import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
-import { selectionMarkState } from './mail-body-format-extensions'
+import { isMailFormatPainterActive, selectionMarkState } from './mail-body-format-extensions'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -152,6 +152,45 @@ describe('heading, alignment and palette mail schema', () => {
     editor.commands.selectAll()
     editor.chain().unsetAllMarks().unsetMailTextAlign().run()
     expect(editor.getHTML()).toBe('<h2>Title</h2>')
+  })
+
+  it('copies character and block formatting with the format painter in one undoable step', () => {
+    const editor = engine('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><p>Plain</p>')
+    editor.commands.setTextSelection({ from: 1, to: 6 })
+    expect(editor.commands.copyMailFormatPainter()).toBe(true)
+    expect(isMailFormatPainterActive(editor)).toBe(true)
+
+    let targetStart = 1
+    editor.state.doc.descendants((node, position) => {
+      if (node.type.name === 'paragraph') targetStart = position + 1
+    })
+    editor.commands.setTextSelection({ from: targetStart, to: targetStart + 5 })
+    expect(editor.commands.applyMailFormatPainter()).toBe(true)
+    expect(isMailFormatPainterActive(editor)).toBe(false)
+    expect(editor.getHTML()).toBe('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Plain</mark></span></strong></h2>')
+    editor.commands.undo()
+    expect(editor.getHTML()).toBe('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><p>Plain</p>')
+  })
+
+  it('keeps painted marks at a caret for typing and can be canceled with Esc', () => {
+    const editor = engine('<p><strong>Bold</strong></p><p></p>')
+    editor.commands.setTextSelection({ from: 1, to: 5 })
+    expect(editor.commands.copyMailFormatPainter()).toBe(true)
+
+    let caret = 1
+    editor.state.doc.descendants((node, position) => {
+      if (node.type.name === 'paragraph') caret = position + 1
+    })
+    editor.commands.setTextSelection(caret)
+    expect(editor.commands.applyMailFormatPainter()).toBe(true)
+    typeText(editor, 'Next')
+    expect(editor.getHTML()).toBe('<p><strong>Bold</strong></p><p><strong>Next</strong></p>')
+
+    editor.commands.setTextSelection({ from: 1, to: 5 })
+    editor.commands.copyMailFormatPainter()
+    expect(key(editor, 'Escape').defaultPrevented).toBe(true)
+    expect(isMailFormatPainterActive(editor)).toBe(false)
+    expect(editor.commands.applyMailFormatPainter()).toBe(false)
   })
 
   it('strips external CSS and forged palette attributes on paste while retaining valid supported alignment', () => {

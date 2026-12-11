@@ -417,6 +417,16 @@ impl AccountService {
             scheduled_at: build.scheduled_at,
             now,
         })?;
+        // Reading-first: outgoing rule failures are swallowed by the service
+        // and never block the send queue.
+        let sent_copy_id = format!("{}{}", crate::mail::LOCAL_SENT_PREFIX, item.id);
+        let _ = self.apply_outgoing_rules(
+            &item.account_id,
+            &sent_copy_id,
+            &item.subject,
+            &item.sender_email_address,
+            &preview,
+        );
         let locked = DraftChanged {
             draft_id: draft.id.clone(),
             account_id: item.account_id.clone(),

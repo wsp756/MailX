@@ -58,11 +58,21 @@ import type {
   UpdateMailTagRequest,
   SetEmailTagsRequest,
   SetEmailTagsOutcome,
+  MailRule,
+  MailContact,
+  CreateMailContactRequest,
+  UpdateMailContactRequest,
+  ApplyRulesOutcome,
+  CreateMailRuleRequest,
+  UpdateMailRuleRequest,
+  ReorderMailRulesRequest,
+  ApplyRulesToHistoryRequest,
   MarkReadScope,
   MarkScopeReadOutcome,
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MailCategory,
+  NewMail,
   SnoozeOutcome,
   SnoozeDue,
   CreateAccountRequest,
@@ -341,6 +351,30 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
+  /** Lists automatic mail rules for an account. */
+  listMailRules(accountId: string): Promise<MailRule[]>
+  /** Creates an automatic mail rule. */
+  createMailRule(request: CreateMailRuleRequest): Promise<MailRule>
+  /** Updates an automatic mail rule. */
+  updateMailRule(request: UpdateMailRuleRequest): Promise<MailRule>
+  /** Deletes an automatic mail rule. */
+  deleteMailRule(id: string): Promise<void>
+  /** Enables or disables an automatic mail rule. */
+  setMailRuleEnabled(id: string, enabled: boolean): Promise<void>
+  /** Reorders automatic mail rules. */
+  reorderMailRules(request: ReorderMailRulesRequest): Promise<MailRule[]>
+  /** Applies rules of a flow to cached history. */
+  applyRulesToHistory(request: ApplyRulesToHistoryRequest): Promise<ApplyRulesOutcome>
+  /** Lists the account's locally saved address-book entries. */
+  listMailContacts(accountId: string): Promise<MailContact[]>
+  /** Creates an address-book entry. */
+  createMailContact(request: CreateMailContactRequest): Promise<MailContact>
+  /** Edits an address-book entry. */
+  updateMailContact(request: UpdateMailContactRequest): Promise<MailContact>
+  /** Deletes an address-book entry without touching mail. */
+  deleteMailContact(id: string): Promise<void>
+  /** Adds an address-book entry from a mail address, updating an existing email. */
+  upsertMailContact(request: CreateMailContactRequest): Promise<MailContact>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
   markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
@@ -373,6 +407,8 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Fires when a sync round found new unread mail, for the in-app bubble. */
+  onNewMail(listener: (mail: NewMail) => void): () => void
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */

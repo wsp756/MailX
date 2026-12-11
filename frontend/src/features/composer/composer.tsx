@@ -5,7 +5,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentPolicy, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -36,7 +36,10 @@ import { Spinner } from '@/components/ui/spinner'
 import { toast } from '@/components/ui/toast'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { mergeRecipients, type Recipient } from './address-parse'
+import { isValidAddress, mergeRecipients, type Recipient } from './address-parse'
+import { AddressBookDialog } from '@/features/mail/address-book-dialog'
+import { ComposerContactsPanel } from './composer-contacts-panel'
+import type { BuiltinTemplate } from './builtin-templates'
 import { RecipientField, type RecipientDragData, type RecipientDropData, type RecipientFieldHandle, type RecipientRow } from './recipient-field'
 import { RowToggle } from './row-toggle'
 import { SendButton, type SendButtonHandle } from './send-button'
@@ -45,7 +48,7 @@ import { currentMenuWindow, forwardMenuCommand } from '@/features/app-menu/deskt
 import { requestSettings } from '@/features/settings/settings-requests'
 import { useSignatures } from '@/features/settings/signature-queries'
 import { useSettings } from '@/features/settings/settings-queries'
-import { extractSignatureBlock } from './draft-html'
+import { extractSignatureBlock, mergeDraftSignature } from './draft-html'
 import { draftMentionsAttachment, foldsReplyQuote } from './reply-quote'
 import { AttachmentBar } from './attachment-bar'
 import type { MailBodyEditorHandle } from './mail-body-editor'
@@ -134,6 +137,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const { fields } = editor
   const [showCc, setShowCc] = useState(false)
   const [showBcc, setShowBcc] = useState(false)
+  const [ccPinOverride, setCcPinOverride] = useState<boolean | null>(null)
+  const [bccPinOverride, setBccPinOverride] = useState<boolean | null>(null)
+  const [contactsTarget, setContactsTarget] = useState<RecipientRow>('to')
+  const [addressBookOpen, setAddressBookOpen] = useState(false)
   const [error, setError] = useState<ComposerProblem | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -142,7 +149,13 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     const parsed = new Date(initialScheduledAt)
     return Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now() ? null : parsed
   })
-  const weekStartsOn = useSettings(client).data?.settings.appearance.weekStartsOn ?? 'monday'
+  const settingsQuery = useSettings(client)
+  const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
+  const ccPinnedByDefault = settingsQuery.data?.settings.compose.ccPinned ?? false
+  const bccPinnedByDefault = settingsQuery.data?.settings.compose.bccPinned ?? false
+  // Each in-draft toggle wins over its Send setting; the two rows are independent.
+  const ccPinned = ccPinOverride ?? ccPinnedByDefault
+  const bccPinned = bccPinOverride ?? bccPinnedByDefault
 
   useImperativeHandle(controllerRef, () => ({
     flush: () => editor.flush(),
@@ -160,8 +173,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   }, [fields, onSubjectChange])
 
   // A saved draft with Cc or Bcc recipients opens with those rows visible.
-  const ccVisible = showCc || (fields?.cc.length ?? 0) > 0
-  const bccVisible = showBcc || (fields?.bcc.length ?? 0) > 0
+  // Pinning keeps them visible even after the body takes focus.
+  const ccVisible = ccPinned || showCc || (fields?.cc.length ?? 0) > 0
+  const bccVisible = bccPinned || showBcc || (fields?.bcc.length ?? 0) > 0
   const toRef = useRef<RecipientFieldHandle>(null)
   const ccRef = useRef<RecipientFieldHandle>(null)
   const bccRef = useRef<RecipientFieldHandle>(null)
@@ -379,6 +393,24 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
     onDrop: dropFiles,
   })
 
+  const addContact = useCallback((contact: { name: string; email: string }, row: RecipientRow) => {
+    const latest = editor.latest()
+    if (!latest) return
+    const recipient = { name: contact.name, address: contact.email, valid: isValidAddress(contact.email) }
+    editor.update({ [row]: mergeRecipients(latest[row], [recipient]) })
+    if (row === 'cc') setShowCc(true)
+    if (row === 'bcc') setShowBcc(true)
+  }, [editor])
+
+  const applyBuiltinTemplate = useCallback((template: BuiltinTemplate) => {
+    const latest = editor.latest()
+    if (!latest || editor.readOnly) return
+    editor.update({
+      subject: latest.subject.trim() ? latest.subject : template.subject,
+      bodyHtml: mergeDraftSignature(template.bodyHtml, latest.bodyHtml, editor.kind),
+    })
+  }, [editor])
+
   if (editor.gone) {
     return (
       <Empty className="h-full">
@@ -546,7 +578,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const failedSave = editor.status === 'failed'
   const problemText = error ? ('key' in error ? t(error.key) : errorText(error.cause)) : null
   const recipients = [...fields.to, ...fields.cc, ...fields.bcc]
-  const collapsed = body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const collapsed = !ccPinned && !bccPinned && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const senderIdentity = resolveSenderIdentity(identities ?? [], fields.accountId, fields.senderAddress)
   const autoBcc = senderIdentity?.bcc ?? []
   const reminder = reminderAt === reminderKey && !error && !hasInvalid
@@ -569,9 +601,48 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       {...extra}
     />
   )
+  const pinToggle = (row: 'cc' | 'bcc', pinned: boolean, setOverride: (value: boolean) => void) => (
+    <Tooltip>
+      <TooltipTrigger
+        render={(
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-1.5 text-xs text-muted-foreground"
+            aria-label={pinned ? t(row === 'cc' ? 'composer:unpinCcRow' : 'composer:unpinBccRow') : t(row === 'cc' ? 'composer:pinCcRow' : 'composer:pinBccRow')}
+            onClick={() => setOverride(!pinned)}
+          />
+        )}
+      >
+        {pinned ? t('composer:unpinRecipientRowsShort') : t('composer:pinRecipientRowsShort')}
+      </TooltipTrigger>
+      <TooltipContent>{pinned ? t(row === 'cc' ? 'composer:unpinCcRow' : 'composer:unpinBccRow') : t(row === 'cc' ? 'composer:pinCcRow' : 'composer:pinBccRow')}</TooltipContent>
+    </Tooltip>
+  )
   return (
     <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-col"
       onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}>
+      <AddressBookDialog
+        open={addressBookOpen}
+        client={client}
+        accountId={fields.accountId || null}
+        accounts={accounts.map((account) => ({ id: account.id, displayName: account.displayName, emailAddress: account.emailAddress }))}
+        mode="pick"
+        onClose={() => setAddressBookOpen(false)}
+        onPick={(contact) => {
+          editor.update({
+            to: mergeRecipients(fields.to, [{
+              name: contact.name,
+              address: contact.email,
+              valid: isValidAddress(contact.email),
+            }]),
+          })
+          rowRefs.to.current?.focus()
+        }}
+      />
+      <div className="flex min-h-0 min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-0.5 px-3 pt-3">
         {readOnly && (
           <Alert className="mb-2" role="status">
@@ -614,15 +685,36 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                 </div>
                 {recipientRow('to', t('composer:field.to'), {
                   autoFocus: fields.to.length === 0 && !fields.subject,
-                  trailing: (!ccVisible || !bccVisible) && (
+                  trailing: (
                     <>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={(
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              disabled={readOnly}
+                              aria-label={t('composer:addressBook')}
+                              onClick={() => setAddressBookOpen(true)}
+                            />
+                          )}
+                        >
+                          <HugeiconsIcon icon={UserMultiple02Icon} className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipContent>{t('composer:addressBook')}</TooltipContent>
+                      </Tooltip>
                       {!ccVisible && <RowToggle row="cc" label={t('composer:field.cc')} tip={t('composer:field.ccShortcut', { mod: MOD_KEY })} disabled={readOnly} onOpen={() => focusRow('cc')} />}
                       {!bccVisible && <RowToggle row="bcc" label={t('composer:field.bcc')} tip={t('composer:field.bccShortcut', { mod: MOD_KEY })} disabled={readOnly} onOpen={() => focusRow('bcc')} />}
                     </>
                   ),
                 })}
-                {ccVisible && recipientRow('cc', t('composer:field.cc'))}
-                {bccVisible && recipientRow('bcc', t('composer:field.bcc'))}
+                {ccVisible && recipientRow('cc', t('composer:field.cc'), {
+                  trailing: pinToggle('cc', ccPinned, setCcPinOverride),
+                })}
+                {bccVisible && recipientRow('bcc', t('composer:field.bcc'), {
+                  trailing: pinToggle('bcc', bccPinned, setBccPinOverride),
+                })}
               </DragDropProvider>
             </div>
           </div>
@@ -815,6 +907,16 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
           onPrepare={prepare}
           onConfirm={send}
           controlRef={sendRef}
+        />
+      </div>
+        </div>
+        <ComposerContactsPanel
+          client={client}
+          accountId={fields.accountId || null}
+          target={contactsTarget}
+          onTargetChange={setContactsTarget}
+          onPick={(contact, row) => addContact(contact, row)}
+          onApplyTemplate={applyBuiltinTemplate}
         />
       </div>
       <FileDropOverlay preview={dropPreview} />

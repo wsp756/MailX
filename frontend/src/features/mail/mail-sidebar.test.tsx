@@ -88,6 +88,18 @@ describe('mail sidebar', () => {
     for (const row of rows) expect(within(row).getByLabelText('已加星标')).toBeInTheDocument()
   })
 
+  it('opens a cross-account unread view from under Inbox with only unread rows', async () => {
+    const nav = await renderSidebar()
+    const inbox = topRow(nav, '收件箱')
+    const unread = within(inbox.closest('ul')!.parentElement!).getByRole('button', { name: /未读邮件/ })
+    expect(unread).toBeInTheDocument()
+    await userEvent.click(unread)
+    expect(screen.getByRole('heading', { name: '未读邮件' })).toBeInTheDocument()
+    const rows = within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) expect(within(row).getByLabelText('未读')).toBeInTheDocument()
+  })
+
   it('collapses an opened account again and remembers it', async () => {
     const nav = await renderSidebar()
     await expandAccount('工作邮箱')

@@ -28,6 +28,71 @@ fn file_text(directory: &TempDir, name: &str) -> String {
 }
 
 #[test]
+fn pop3_poll_interval_defaults_validates_persists_and_repairs() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        store
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .pop3_poll_interval_seconds,
+        60
+    );
+
+    let invalid = MailSettings {
+        pop3_poll_interval_seconds: 0,
+        ..MailSettings::default()
+    };
+    assert!(
+        store
+            .patch(SettingsPatch {
+                mail: Some(invalid),
+                ..SettingsPatch::default()
+            })
+            .is_err()
+    );
+
+    let chosen = MailSettings {
+        pop3_poll_interval_seconds: 30,
+        ..MailSettings::default()
+    };
+    store
+        .patch(SettingsPatch {
+            mail: Some(chosen),
+            ..SettingsPatch::default()
+        })
+        .unwrap();
+    let reloaded = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        reloaded
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .pop3_poll_interval_seconds,
+        30
+    );
+
+    fs::write(
+        &directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"mail":{"pop3PollIntervalSeconds":"bad"}}}"#,
+    )
+    .unwrap();
+    let repaired = SettingsStore::open(directory.path()).unwrap();
+    assert_eq!(
+        repaired
+            .get()
+            .unwrap()
+            .settings
+            .mail
+            .pop3_poll_interval_seconds,
+        60
+    );
+}
+
+#[test]
 fn missing_file_yields_defaults_without_creating_anything() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
@@ -556,7 +621,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
                 "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "pop3PollIntervalSeconds": 60, "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -590,7 +655,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window" },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "ccPinned": false, "bccPinned": false },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -1521,6 +1586,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             default_account_id: String::new(),
             undo_send_seconds: 0,
             open_mode: ComposeOpenMode::Window,
+            cc_pinned: false,
+            bcc_pinned: false,
         }
     );
     fs::write(
@@ -1538,6 +1605,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
+        cc_pinned: true,
+        bcc_pinned: true,
     };
     let saved = store
         .patch(SettingsPatch {
@@ -1566,6 +1635,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
+    assert_eq!(persisted["settings"]["compose"]["ccPinned"], true);
+    assert_eq!(persisted["settings"]["compose"]["bccPinned"], true);
 }
 
 #[test]
@@ -3654,4 +3725,29 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         vec!["ok@example.com"]
     );
     assert!(repaired.settings.security.trusted_image_domains.is_empty());
+}
+
+#[test]
+fn compose_cc_and_bcc_pinning_default_off_and_persist_independently() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let initial = store.get().unwrap().settings.compose;
+    assert!(!initial.cc_pinned);
+    assert!(!initial.bcc_pinned);
+
+    let mut settings = store.get().unwrap().settings;
+    settings.compose.cc_pinned = true;
+    store.update(settings).unwrap();
+
+    let reloaded = store.get().unwrap().settings.compose;
+    assert!(reloaded.cc_pinned);
+    assert!(!reloaded.bcc_pinned);
+
+    let mut settings = store.get().unwrap().settings;
+    settings.compose.bcc_pinned = true;
+    store.update(settings).unwrap();
+
+    let reloaded = store.get().unwrap().settings.compose;
+    assert!(reloaded.cc_pinned);
+    assert!(reloaded.bcc_pinned);
 }

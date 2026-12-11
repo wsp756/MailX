@@ -103,6 +103,18 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
+/** Per-account automatic mail rules. */
+export const ruleKeys = {
+  all: ['rules'] as const,
+  list: (accountId: string) => [...ruleKeys.all, 'list', accountId] as const,
+}
+
+/** Per-account local address book; only user edits change these entries. */
+export const addressBookKeys = {
+  all: ['address-book'] as const,
+  list: (accountId: string) => [...addressBookKeys.all, 'list', accountId] as const,
+}
+
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */
 export const translationKeys = {
   all: ['translation'] as const,

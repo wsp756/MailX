@@ -351,8 +351,8 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsS
     }
 }
 
-/// The Windows tray picture: the app tile, with a blue dot while there is
-/// unread mail, blinking for new mail when asked to. Every change runs on
+/// The Windows tray picture: the app tile, with a yellow envelope while there
+/// is unread mail, blinking for new mail when asked to. Every change runs on
 /// the main thread, so a flash tick and the stop that ends it cannot cross.
 #[cfg(target_os = "windows")]
 mod windows_icon {
@@ -378,7 +378,7 @@ mod windows_icon {
     struct Frames {
         size: u32,
         plain: Vec<u8>,
-        dotted: Vec<u8>,
+        envelope: Vec<u8>,
         blank: Vec<u8>,
     }
 
@@ -411,7 +411,7 @@ mod windows_icon {
                 let plain = unread_icons::downscale(image.rgba(), source, size);
                 Some(Frames {
                     size: size as u32,
-                    dotted: unread_icons::with_dot(&plain, size),
+                    envelope: unread_icons::envelope(size),
                     plain,
                     blank: unread_icons::blank(size),
                 })
@@ -421,7 +421,7 @@ mod windows_icon {
 
     fn steady(frames: &Frames, unread: u32) -> &[u8] {
         if unread > 0 {
-            &frames.dotted
+            &frames.envelope
         } else {
             &frames.plain
         }

@@ -502,6 +502,78 @@ export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<st
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
+export type RuleDirection = "incoming" | "outgoing";
+
+export type RuleMatchMode = "any" | "all";
+
+export type RuleConditionField = "subject" | "from" | "body";
+
+export type RuleConditionOperator = "contains" | "equals" | "notEquals" | "regex";
+
+export type RuleActionKind = "tag" | "move" | "star";
+
+export type RuleCondition = { id: string, field: RuleConditionField, operator: RuleConditionOperator, value: string, sortOrder: number, };
+
+export type RuleAction = { id: string, kind: RuleActionKind,
+/**
+ * Tag id for `tag`, folder id for `move`, empty for `star`.
+ */
+target: string, sortOrder: number, };
+
+export type MailRule = { id: string, accountId: string, name: string, enabled: boolean, direction: RuleDirection, matchMode: RuleMatchMode, sortOrder: number, conditions: Array<RuleCondition>, actions: Array<RuleAction>, createdAt: string, updatedAt: string, };
+
+export type RuleConditionInput = { field: RuleConditionField, operator: RuleConditionOperator, value: string, };
+
+export type RuleActionInput = { kind: RuleActionKind,
+/**
+ * Required for `tag` and `move`, ignored for `star`.
+ */
+target: string, };
+
+export type CreateMailRuleRequest = { accountId: string, name: string, direction: RuleDirection, matchMode: RuleMatchMode, conditions: Array<RuleConditionInput>, actions: Array<RuleActionInput>, };
+
+export type UpdateMailRuleRequest = { id: string, name?: string, direction?: RuleDirection, matchMode?: RuleMatchMode, conditions?: Array<RuleConditionInput>, actions?: Array<RuleActionInput>, };
+
+export type ReorderMailRulesRequest = { accountId: string, direction: RuleDirection, ruleIds: Array<string>, };
+
+export type SetMailRuleEnabledRequest = { id: string, enabled: boolean, };
+
+export type ApplyRulesToHistoryRequest = { accountId: string, direction: RuleDirection, };
+
+export type ApplyRulesOutcome = {
+/**
+ * Messages the rules were evaluated against.
+ */
+scanned: number,
+/**
+ * Messages at least one rule acted on.
+ */
+matched: number,
+/**
+ * Individual action executions that changed state.
+ */
+applied: number,
+/**
+ * Rules skipped because their pattern was invalid; safe to keep using others.
+ */
+invalidRules: number, };
+
+export type MailContact = { id: string, accountId: string, name: string, email: string, phone: string, address: string,
+/**
+ * Compatibility mirror of the first group in `group_names`.
+ */
+groupName: string,
+/**
+ * All groups this contact belongs to.
+ */
+groupNames: Array<string>, company: string, department: string, position: string, role: string, notes: string, createdAt: string, updatedAt: string, };
+
+export type MailContactFields = { name: string, email: string, phone: string, address: string, groupName: string, groupNames: Array<string>, company: string, department: string, position: string, role: string, notes: string, };
+
+export type CreateMailContactRequest = { accountId: string, name: string, email: string, phone: string, address: string, groupName: string, groupNames: Array<string>, company: string, department: string, position: string, role: string, notes: string, };
+
+export type UpdateMailContactRequest = { id: string, name: string, email: string, phone: string, address: string, groupName: string, groupNames: Array<string>, company: string, department: string, position: string, role: string, notes: string, };
+
 export type ContactSuggestion = {
 /**
  * The newest non-empty display name seen with the address, trimmed.
@@ -1056,7 +1128,17 @@ undoSendSeconds: number,
  * Where new mail, replies and continued drafts open. Files written
  * before the setting existed open a composer window.
  */
-openMode: ComposeOpenMode, };
+openMode: ComposeOpenMode,
+/**
+ * Keep the Cc row visible while the body is being written, even after
+ * the body takes focus. Independent of `bcc_pinned`.
+ */
+ccPinned: boolean,
+/**
+ * Keep the Bcc row visible while the body is being written, even after
+ * the body takes focus. Independent of `cc_pinned`.
+ */
+bccPinned: boolean, };
 
 export type McpSettings = {
 /**
@@ -1145,6 +1227,10 @@ trashVerificationMailAfterCopy: boolean,
  * Global default synchronization history depth; individual accounts may override.
  */
 syncWindow: SyncWindow,
+/**
+ * Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts.
+ */
+pop3PollIntervalSeconds: number,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */

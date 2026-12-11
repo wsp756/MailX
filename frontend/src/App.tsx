@@ -11,6 +11,7 @@ import { Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
 import { ErrorNotice } from '@/components/error-notice'
+import { NewMailToasts } from '@/features/mail/new-mail-toast'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { StartupGate } from '@/features/startup/startup-gate'
@@ -210,6 +211,7 @@ function AuthenticatedWorkbench({
                 </div>
               </UpdaterProvider>
             </div>
+            {transport !== 'http' && <NewMailToasts client={client} />}
             {transport === 'http' && <WebComposerModalOverlay />}
           </TooltipProvider>
         </TitleBarSlotsProvider>

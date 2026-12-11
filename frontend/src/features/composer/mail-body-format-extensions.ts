@@ -1,5 +1,6 @@
 import { Extension, Mark, Node, textblockTypeInputRule, type Command, type Editor } from '@tiptap/core'
-import { Selection } from '@tiptap/pm/state'
+import type { Mark as PMMark, MarkType as PMMarkType } from '@tiptap/pm/model'
+import { Plugin, PluginKey, Selection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import {
   isMailColor, isMailFont, isMailFontSize, isMailHighlight, isMailTextAlign,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
@@ -26,6 +27,11 @@ declare module '@tiptap/core' {
     mailSize: {
       setMailSize: (size: MailFontSize) => ReturnType
       unsetMailSize: () => ReturnType
+    }
+    mailFormatPainter: {
+      copyMailFormatPainter: () => ReturnType
+      applyMailFormatPainter: () => ReturnType
+      cancelMailFormatPainter: () => ReturnType
     }
   }
 }
@@ -74,6 +80,158 @@ export function selectionMarkState(editor: Editor, markName: string, attrName: s
   }
   return { value: first, mixed: false }
 }
+
+/** Format painter: only editor-owned formatting is copied, never variables or editor metadata. */
+const PAINTER_MARK_NAMES: ReadonlySet<string> = new Set([
+  'bold', 'italic', 'underline', 'strike', 'code', 'link',
+  'mailColor', 'mailHighlight', 'mailFont', 'mailSize',
+])
+
+type MailFormatPainterBlock = {
+  type: 'paragraph' | 'heading'
+  level?: number
+  textAlign: MailTextAlign | null
+}
+type MailFormatPainterValue = { marks: PMMark[]; block: MailFormatPainterBlock | null } | null
+type MailFormatPainterMeta =
+  | { action: 'copy'; value: MailFormatPainterValue }
+  | { action: 'clear' }
+
+export const mailFormatPainterKey = new PluginKey<MailFormatPainterValue>('mailxFormatPainter')
+
+export function isMailFormatPainterActive(editor: Editor): boolean {
+  return !editor.isDestroyed && Boolean(mailFormatPainterKey.getState(editor.state))
+}
+
+function painterMarks(state: EditorState): PMMark[] {
+  const { selection, storedMarks } = state
+  let marks: readonly PMMark[] = []
+  if (selection.empty) {
+    marks = storedMarks ?? selection.$from.marks()
+  } else {
+    state.doc.nodesBetween(selection.$from.pos, selection.$to.pos, (node) => {
+      if (node.isText || node.isInline) {
+        marks = node.marks
+        return false
+      }
+      return true
+    })
+  }
+  return marks.filter((mark) => PAINTER_MARK_NAMES.has(mark.type.name))
+}
+
+function painterBlock(state: EditorState): MailFormatPainterBlock | null {
+  const parent = state.selection.$from.parent
+  if (parent.type.name !== 'paragraph' && parent.type.name !== 'heading') return null
+  return {
+    type: parent.type.name,
+    ...(parent.type.name === 'heading' ? { level: Number(parent.attrs.level) || 1 } : {}),
+    textAlign: (parent.attrs.textAlign ?? null) as MailTextAlign | null,
+  }
+}
+
+function applyPainterBlock(tr: Transaction, block: MailFormatPainterBlock | null) {
+  if (!block) return
+  const targetType = tr.doc.type.schema.nodes[block.type]
+  if (!targetType) return
+  for (const range of tr.selection.ranges) {
+    tr.doc.nodesBetween(range.$from.pos, range.$to.pos, (node, position) => {
+      if (node.type.name !== 'paragraph' && node.type.name !== 'heading') return
+      const sameType = node.type === targetType
+      const sameAlign = (node.attrs.textAlign ?? null) === block.textAlign
+      const sameLevel = block.type !== 'heading' || (node.attrs.level ?? null) === block.level
+      if (sameType && sameAlign && sameLevel) return
+      const attrs: Record<string, unknown> = { ...node.attrs, textAlign: block.textAlign }
+      if (block.type === 'heading') attrs.level = block.level ?? 1
+      else delete attrs.level
+      tr.setNodeMarkup(position, targetType, attrs)
+    })
+  }
+}
+
+function applyPainterMarks(tr: Transaction, marks: PMMark[]) {
+  const { from, to, empty } = tr.selection
+  if (empty) {
+    tr.setStoredMarks(marks)
+    return
+  }
+  const markTypes = Array.from(PAINTER_MARK_NAMES)
+    .map((name) => tr.doc.type.schema.marks[name])
+    .filter((type): type is PMMarkType => Boolean(type))
+  for (const markType of markTypes) tr.removeMark(from, to, markType)
+  for (const mark of marks) tr.addMark(from, to, mark)
+}
+
+/**
+ * Word-style format painter. Click it with a source selection, then select or
+ * click in the target text; the painted marks land in one undoable step.
+ */
+export const MailFormatPainter = Extension.create({
+  name: 'mailFormatPainter',
+  addCommands() {
+    return {
+      copyMailFormatPainter: () => ({ state, tr, dispatch }) => {
+        const value: MailFormatPainterValue = { marks: painterMarks(state), block: painterBlock(state) }
+        if (dispatch) {
+          tr.setMeta(mailFormatPainterKey, { action: 'copy', value } satisfies MailFormatPainterMeta)
+          tr.setMeta('addToHistory', false)
+        }
+        return true
+      },
+      applyMailFormatPainter: () => ({ state, tr, dispatch }) => {
+        const value = mailFormatPainterKey.getState(state)
+        if (!value) return false
+        if (dispatch) {
+          applyPainterBlock(tr, value.block)
+          applyPainterMarks(tr, value.marks)
+          tr.setMeta(mailFormatPainterKey, { action: 'clear' } satisfies MailFormatPainterMeta)
+        }
+        return true
+      },
+      cancelMailFormatPainter: () => ({ tr, dispatch }) => {
+        if (dispatch) tr.setMeta(mailFormatPainterKey, { action: 'clear' } satisfies MailFormatPainterMeta)
+        return true
+      },
+    }
+  },
+  addKeyboardShortcuts() {
+    return {
+      Escape: () => isMailFormatPainterActive(this.editor) ? this.editor.commands.cancelMailFormatPainter() : false,
+    }
+  },
+  addProseMirrorPlugins() {
+    const editor = this.editor
+    return [new Plugin<MailFormatPainterValue>({
+      key: mailFormatPainterKey,
+      state: {
+        init: () => null,
+        apply(tr, value) {
+          const meta = tr.getMeta(mailFormatPainterKey) as MailFormatPainterMeta | undefined
+          if (meta?.action === 'copy') return meta.value
+          if (meta?.action === 'clear' || tr.docChanged) return null
+          return value
+        },
+      },
+      props: {
+        handleDOMEvents: {
+          mouseup: () => {
+            if (!editor.isEditable || !isMailFormatPainterActive(editor)) return false
+            return editor.commands.applyMailFormatPainter()
+          },
+          keyup: (_view, event) => {
+            if (!editor.isEditable || !isMailFormatPainterActive(editor)) return false
+            if (event.key === 'Escape') return editor.commands.cancelMailFormatPainter()
+            if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End'
+              || event.key === 'PageUp' || event.key === 'PageDown') {
+              return editor.commands.applyMailFormatPainter()
+            }
+            return false
+          },
+        },
+      },
+    })]
+  },
+})
 
 function alignText(alignment: MailTextAlign): Command {
   return ({ tr, dispatch }) => {

@@ -8,6 +8,7 @@
 
 pub mod accounts;
 pub mod action_items;
+pub mod address_book;
 pub mod ai;
 pub mod assistant;
 pub mod compose_assist;
@@ -17,6 +18,7 @@ pub mod emails;
 pub mod folders;
 pub mod identities;
 pub mod outbox;
+pub mod rules;
 pub mod settings;
 pub mod signatures;
 pub mod sync;
@@ -266,6 +268,14 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
+    // rules (7)
+    "rules_list",
+    "rules_create",
+    "rules_update",
+    "rules_delete",
+    "rules_set_enabled",
+    "rules_reorder",
+    "rules_apply_history",
     // sync (5)
     "sync_states",
     "sync_refresh",
@@ -278,6 +288,12 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "contacts_list_sender_rules",
     "contacts_set_sender_rule",
     "contacts_suggest",
+    // address book (5)
+    "address_book_list",
+    "address_book_create",
+    "address_book_update",
+    "address_book_delete",
+    "address_book_upsert",
     // translation (13)
     "translation_status",
     "translation_translate",
@@ -388,8 +404,10 @@ enum RpcDomain {
     Folders,
     Emails,
     Tags,
+    Rules,
     Sync,
     Contacts,
+    AddressBook,
     Translation,
     Ai,
     Assistant,
@@ -455,6 +473,14 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
             Some(RpcDomain::Tags)
         }
 
+        "rules_list"
+        | "rules_create"
+        | "rules_update"
+        | "rules_delete"
+        | "rules_set_enabled"
+        | "rules_reorder"
+        | "rules_apply_history" => Some(RpcDomain::Rules),
+
         "sync_states"
         | "sync_refresh"
         | "sync_backfill_tasks"
@@ -466,6 +492,12 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "contacts_list_sender_rules"
         | "contacts_set_sender_rule"
         | "contacts_suggest" => Some(RpcDomain::Contacts),
+
+        "address_book_list"
+        | "address_book_create"
+        | "address_book_update"
+        | "address_book_delete"
+        | "address_book_upsert" => Some(RpcDomain::AddressBook),
 
         "translation_status"
         | "translation_translate"
@@ -586,8 +618,10 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
+        RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
         RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,
+        RpcDomain::AddressBook => address_book::dispatch(ctx, command, payload).await,
         RpcDomain::Translation => translation::dispatch(ctx, command, payload).await,
         RpcDomain::Ai => ai::dispatch(ctx, command, payload).await,
         RpcDomain::Assistant => assistant::dispatch(ctx, command, payload).await,

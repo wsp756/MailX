@@ -347,6 +347,9 @@ impl Shared {
         let id = token.account_id.clone();
         let account_id = token.account_id.clone();
         let Ok(Some(mail)) = with_store(self, token, move |service| {
+            // Reading-first: rule failures are swallowed by the service and
+            // never stop the arrival from being announced.
+            let _ = service.apply_rules_to_arrivals(&id, &arrivals);
             let account = service.get(&id)?;
             service.prepare_new_mail(&account_id, account.display_name, arrivals)
         })

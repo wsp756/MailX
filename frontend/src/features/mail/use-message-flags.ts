@@ -11,10 +11,6 @@ import { SELECTION_LIMIT } from './use-list-selection'
 
 type Flag = 'read' | 'starred'
 
-/** What the user is told when a star can only be kept on this device. */
-const LOCAL_STAR_TITLE = 'mail:localStarTitle'
-const LOCAL_STAR_BODY = 'mail:localStarDescription'
-
 /** `EmailSummary` fields each flag drives. */
 const FIELD = { read: 'isRead', starred: 'isStarred' } as const
 
@@ -107,8 +103,8 @@ function patchEverywhere(
  * the reader gets these flags from) and the server is written in the background.
  * A rejected change puts the old value back and says so.
  *
- * One notice per starred change that stays local, because it would otherwise be
- * silently different from what the other devices show.
+ * Stars that can only be kept on this device are applied silently: the user
+ * asked not to be told about them when opening mail.
  */
 export function useMessageFlags(client: MailxClient) {
   const queryClient = useQueryClient()
@@ -129,9 +125,8 @@ export function useMessageFlags(client: MailxClient) {
       const outcome = await client.setFlag(email.id, flag, wanted)
       refreshCounts()
       if (outcome === 'localOnly') {
-        // Not pending: it is final. Tell the user, once for this change.
+        // Not pending: it is final. Applied without a toast by request.
         patchEverywhere(queryClient, email.id, (item) => ({ ...item, pendingChanges: false }))
-        if (wanted) toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
       }
     } catch (error) {
       refreshCounts()
@@ -143,8 +138,7 @@ export function useMessageFlags(client: MailxClient) {
   /**
    * The same change for the list selection, in one call. Every row shows the new
    * value at once; a message the host could not change gets its old value back
-   * and stays selected. One toast reports the batch (no undo), carrying the
-   * local-star notice when some stars stay on this device.
+   * and stays selected. One toast reports the batch (no undo).
    */
   const setFlags = useCallback(async (items: SelectedEmail[], flag: Flag, wanted: boolean, settle: BatchSettle) => {
     const field = FIELD[flag]
@@ -199,21 +193,17 @@ export function useMessageFlags(client: MailxClient) {
     const title = failed.length > 0
       ? t('mail:batchFlagPartial', { count: done.length, failed: failed.length })
       : t(flag === 'read' ? (wanted ? 'mail:batchMarkedRead' : 'mail:batchMarkedUnread') : (wanted ? 'mail:batchStarred' : 'mail:batchUnstarred'), { count: done.length })
-    const localNotice = flag === 'starred' && wanted && localStars.length > 0
-    toast.info(title, localNotice ? { description: t(LOCAL_STAR_BODY), timeout: 9000 } : undefined)
+    toast.info(title)
     settle({ done, failed })
   }, [client, queryClient])
 
   // A write-back round that confirmed something clears the "waiting" markers and
-  // may carry stars that turned out to be local-only.
-  useEffect(() => client.onFlagWriteBack((written) => {
+  // may carry stars that turned out to be local-only. Those are applied silently.
+  useEffect(() => client.onFlagWriteBack(() => {
     void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
     // The open message holds its own copy of "waiting"; re-read it as well.
     void queryClient.invalidateQueries({ queryKey: mailKeys.all, predicate: isEmailDetail })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
-    if (written.localOnlyStars > 0) {
-      toast.info(t(LOCAL_STAR_TITLE), { description: t(LOCAL_STAR_BODY), timeout: 9000 })
-    }
   }), [client, queryClient])
 
   return { setFlag, setFlags }

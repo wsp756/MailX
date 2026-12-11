@@ -3427,6 +3427,7 @@ dependencies = [
  "native-tls",
  "oauth2",
  "rcgen",
+ "regex",
  "resvg",
  "roxmltree 0.21.1",
  "rusqlite",

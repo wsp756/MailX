@@ -582,6 +582,7 @@ fn open_composer(
             .title(composer_title(app, subject))
             .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
             .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+            .maximized(true)
             .visible(false)
             // Nothing may navigate a composer away from the app page; its
             // links are plain text and never opened from here.

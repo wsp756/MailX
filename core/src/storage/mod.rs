@@ -37,12 +37,14 @@ pub(crate) mod pop3;
 pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
+pub(crate) mod address_book;
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;
 pub(crate) mod outbox;
 pub(crate) mod previews;
 mod removal;
+pub(crate) mod rules;
 pub(crate) mod search_index;
 pub(crate) mod sequenced;
 pub(crate) mod signatures;

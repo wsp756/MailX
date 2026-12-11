@@ -8,6 +8,7 @@ import {
   Delete02Icon,
   File01Icon,
   InboxIcon,
+  MailOpen01Icon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
@@ -18,6 +19,7 @@ import {
   SunriseIcon,
   Tag01Icon,
   UnavailableIcon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { FolderRole } from '@/generated/accounts'
 import {
@@ -115,7 +117,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const inboxes = folders.filter((folder) => folder.selectable && folder.role === 'inbox')
   const unifiedUnread = inboxes.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -166,6 +168,11 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
             mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
           />
         )}
+        <RailItem
+          icon={MailOpen01Icon} label={t('mail:unreadView')} name={withUnread(t('mail:unreadView'), unifiedUnread)}
+          active={mailbox.kind === 'unread'} onClick={choose({ kind: 'unread' })}
+          mark={unifiedUnread > 0 && <RailCount count={unifiedUnread} />}
+        />
         <RailItem icon={StarIcon} label={t('mail:starredView')} active={mailbox.kind === 'starred'} onClick={choose({ kind: 'starred' })} />
         {showSnoozed && (
           <RailItem
@@ -184,6 +191,9 @@ export function MailRail({ accounts, folders, syncStates, mailbox, onSelect, onO
           active={mailbox.kind === 'drafts'} onClick={choose({ kind: 'drafts' })}
         />
         <RailItem icon={SentIcon} label={t('mail:sent')} active={isUnified('sent')} onClick={choose({ kind: 'unified', role: 'sent' })} />
+        {onOpenContacts && (
+          <RailItem icon={UserMultiple02Icon} label={t('mail:contactsView')} active={contactsActive} onClick={onOpenContacts} />
+        )}
         {outboxCount > 0 && (
           <RailItem
             icon={MailUpload01Icon} label={t('mail:outbox')} name={`${t('mail:outbox')} · ${t('mail:outboxCount', { count: outboxCount })}`}

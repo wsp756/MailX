@@ -43,6 +43,7 @@ sha2 = "0.10"
 # NTLMv2 (including MIC/CBT) is delegated to SSPI, without its network clients
 # or platform credential discovery. XML is namespace-aware and rejects DTDs.
 sspi = { version = "0.23.1", default-features = false }
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 roxmltree = "0.21"
 x509-parser = { version = "0.18", default-features = false }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

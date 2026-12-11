@@ -15,6 +15,7 @@ import {
   Folder01Icon,
   FolderExportIcon,
   InboxIcon,
+  MailOpen01Icon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PaintBoardIcon,
@@ -27,6 +28,7 @@ import {
   SunriseIcon,
   Tick02Icon,
   UnavailableIcon,
+  UserMultiple02Icon,
 } from '@hugeicons/core-free-icons'
 import type { Account, AccountSyncState, Folder, FolderRole, MailTag, SyncFailure } from '@/generated/accounts'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -84,7 +86,7 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
@@ -340,6 +342,17 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
             <SidebarMenu>
               {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
               <SidebarMenuItem>
+                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })} className={unifiedUnread > 0 ? 'pr-8' : undefined}>
+                  <HugeiconsIcon icon={MailOpen01Icon} />
+                  <span>{t('mail:unreadView')}</span>
+                </SidebarMenuButton>
+                {(unifiedCountsKnown ? unifiedUnread > 0 : true) && (
+                  <SidebarMenuBadge aria-label={!unifiedCountsKnown ? t('mail:unreadCountUnknown') : t('mail:railUnread', { label: t('mail:unreadView'), count: unifiedUnread })}>
+                    {unifiedCountsKnown ? unifiedUnread : '—'}
+                  </SidebarMenuBadge>
+                )}
+              </SidebarMenuItem>
+              <SidebarMenuItem>
                 <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
                   <HugeiconsIcon icon={StarIcon} />
                   <span>{t('mail:starredView')}</span>
@@ -370,6 +383,14 @@ export function MailSidebar({ accounts, folders, loading, syncStates, mailbox, o
                 </SidebarMenuButton>
               </SidebarMenuItem>
               {roleRow('sent', SentIcon, t('mail:sent'))}
+              {onOpenContacts && (
+                <SidebarMenuItem>
+                  <SidebarMenuButton isActive={contactsActive} onClick={onOpenContacts}>
+                    <HugeiconsIcon icon={UserMultiple02Icon} />
+                    <span>{t('mail:contactsView')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
               {outboxCount > 0 && (
                 <SidebarMenuItem>
                   <SidebarMenuButton isActive={mailbox.kind === 'outbox'} onClick={() => onSelect({ kind: 'outbox' })}>

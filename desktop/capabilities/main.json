@@ -29,5 +29,17 @@
   "allow-tags-update",
   "allow-tags-delete",
   "allow-tags-reorder",
+  "allow-address-book-list",
+  "allow-address-book-create",
+  "allow-address-book-update",
+  "allow-address-book-delete",
+  "allow-address-book-upsert",
+  "allow-rules-list",
+  "allow-rules-create",
+  "allow-rules-update",
+  "allow-rules-delete",
+  "allow-rules-set-enabled",
+  "allow-rules-reorder",
+  "allow-rules-apply-history",
   "allow-updater-get-state", "allow-updater-acknowledge-installed", "allow-updater-check", "allow-updater-download", "allow-updater-cancel", "allow-updater-restart", "allow-mcp-get-status", "allow-mcp-set-enabled", "allow-mcp-set-allow-trash", "allow-mcp-client-config", "allow-mcp-agents", "allow-mcp-agent-setup", "allow-mcp-agent-remove", "allow-mcp-diagnose", "allow-diagnostics-report-ui-failure", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

@@ -32,6 +32,10 @@ export type MailSidebarProps = {
   syncStates: Record<string, AccountSyncState>
   mailbox: Mailbox
   onSelect: (mailbox: Mailbox) => void
+  /** Opens the local address book under Sent. */
+  onOpenContacts?: () => void
+  /** Whether the address book dialog is open. */
+  contactsActive?: boolean
   onOpenAccounts: (accountId?: string) => void
   onOpenSettings: () => void
   /** Shift-click passes `{ flip: true }`: this once, the other open mode. */

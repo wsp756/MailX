@@ -495,6 +495,18 @@ describe('starred messages', () => {
   })
 })
 
+describe('unread emphasis', () => {
+  it('renders unread senders and subjects heavier than read ones', () => {
+    const [unreadRow, readRow] = renderList([email('a', { isRead: false }), email('b', { isRead: true })], null)
+    const unreadSender = within(unreadRow).getByText('GitHub')
+    const readSender = within(readRow).getByText('GitHub')
+    expect(unreadSender).toHaveClass('font-semibold')
+    expect(readSender).toHaveClass('font-normal')
+    expect(within(unreadRow).getByText('主题 a').parentElement).toHaveClass('font-medium')
+    expect(within(readRow).getByText('主题 b').parentElement).not.toHaveClass('font-medium')
+  })
+})
+
 describe('row actions', () => {
   it.each([
     ['one', false], ['one', true], ['none', false], ['none', true],

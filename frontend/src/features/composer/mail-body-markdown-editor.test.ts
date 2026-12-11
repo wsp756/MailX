@@ -129,11 +129,13 @@ describe('official Tiptap Markdown integration', () => {
     expect(editor.getHTML()).not.toMatch(/class=|style=/)
   })
 
-  it('falls back to text when pasted Markdown only produces unsupported nodes', () => {
+  it('parses pasted Markdown tables into editable mail tables', () => {
     const editor = engine('<p>选中内容</p>')
     editor.commands.selectAll()
     paste(editor, '| A | B |\n| - | - |\n| 1 | 2 |')
-    expect(editor.getText()).toBe('| A | B |\n\n| - | - |\n\n| 1 | 2 |')
+    expect(editor.getHTML()).toContain('<table')
+    expect(editor.getHTML()).toContain('<th><p>A</p></th>')
+    expect(editor.getHTML()).toContain('<td><p>1</p></td>')
   })
 
   it('keeps 4-space and tab-indented plain text as paragraphs instead of code blocks on paste', () => {

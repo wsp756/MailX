@@ -7,7 +7,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon, CodeIcon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
   Link01Icon, ListIndentDecreaseIcon, ListIndentIncreaseIcon, MinusSignIcon, MoreHorizontalIcon,
-  PaintBoardIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TextAlignCenterIcon, TextAlignLeftIcon,
+  PaintBoardIcon, PaintbrushIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TableIcon, TextAlignCenterIcon, TextAlignLeftIcon,
   TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, Tick02Icon, UndoIcon,
 } from '@hugeicons/core-free-icons'
@@ -20,7 +20,7 @@ import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
-import { selectionMarkState } from './mail-body-format-extensions'
+import { isMailFormatPainterActive, selectionMarkState } from './mail-body-format-extensions'
 
 export type ToolbarPreset = 'full' | 'template' | 'signature'
 
@@ -85,6 +85,7 @@ const codeActions: FormatAction[] = [
   { get label() { return t('composer:toolbar.inlineCode') }, shortcut: 'E', icon: CodeIcon, mark: 'code', execute: (editor) => editor.commands.toggleCode() },
   { get label() { return t('composer:toolbar.codeBlock') }, icon: SourceCodeIcon, mark: 'codeBlock', execute: (editor) => editor.commands.toggleCodeBlock() },
   { get label() { return t('composer:toolbar.horizontalRule') }, icon: MinusSignIcon, execute: (editor) => editor.commands.setHorizontalRule() },
+  { get label() { return t('composer:toolbar.insertTable') }, icon: TableIcon, execute: (editor) => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
 ]
 
 const clearAction: FormatAction = {
@@ -95,6 +96,15 @@ const clearAction: FormatAction = {
     if (tr.selection.empty) tr.setStoredMarks([])
     return true
   }).unsetMailTextAlign().run(),
+}
+
+const formatPainterAction: FormatAction = {
+  get label() { return t('composer:toolbar.formatPainter') },
+  icon: PaintbrushIcon,
+  execute: (editor) => {
+    if (isMailFormatPainterActive(editor)) editor.commands.cancelMailFormatPainter()
+    else editor.commands.copyMailFormatPainter()
+  },
 }
 
 function popupButtons(container: HTMLElement) {
@@ -155,6 +165,7 @@ export function MailFormatToolbar({
       highlight: selectionMarkState(current, 'mailHighlight', 'highlight'),
       font: selectionMarkState(current, 'mailFont', 'font'),
       size: selectionMarkState(current, 'mailSize', 'size'),
+      painter: isMailFormatPainterActive(current),
       canIndent: current.can().sinkListItem('listItem'),
       canOutdent: current.can().liftListItem('listItem'),
       undo: current.can().undo(),
@@ -181,6 +192,12 @@ export function MailFormatToolbar({
       setFormatPopup(null)
     }
   }
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    editor.view.dom.classList.toggle('mail-format-painter-active', Boolean(state?.painter))
+    return () => { if (!editor.isDestroyed) editor.view.dom.classList.remove('mail-format-painter-active') }
+  }, [editor, state?.painter])
 
   function openLink() {
     if (!editor || !editor.isEditable) return
@@ -312,6 +329,27 @@ export function MailFormatToolbar({
         if (editor?.isEditable) { editor.view.focus(); action.execute(editor) }
       }}
     ><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
+  )
+
+  const formatPainterButton = (inMenu = false) => (
+    <IconButton
+      key="format-painter"
+      label={formatPainterAction.label}
+      tip={t('composer:toolbar.formatPainterTip')}
+      size="icon-sm"
+      disabled={readOnly || !editor}
+      aria-pressed={state?.painter ?? false}
+      className="mail-format-button"
+      role={inMenu ? 'menuitem' : undefined}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => {
+        dismissPopups()
+        if (editor?.isEditable) {
+          editor.view.focus()
+          formatPainterAction.execute(editor)
+        }
+      }}
+    ><HugeiconsIcon icon={PaintbrushIcon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
   )
 
   const indentButtons = (inMenu = false) => (
@@ -518,7 +556,7 @@ export function MailFormatToolbar({
           </div>
         )}
         {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}</div>}
-        <div className="mail-format-group mail-format-tertiary">{actionButton(clearAction)}</div>
+        <div className="mail-format-group mail-format-tertiary">{formatPainterButton()}{actionButton(clearAction)}</div>
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
           <IconButton label={t('composer:toolbar.more')} size="icon-sm" disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={moreOpen}
@@ -560,6 +598,7 @@ export function MailFormatToolbar({
           <div className="mail-format-group mail-menu-tertiary">
             {showBlocks && listActions.map((action) => actionButton(action, true))}
             {showBlocks && indentButtons(true)}
+            {formatPainterButton(true)}
             {actionButton(clearAction, true)}
           </div>
         </div>

@@ -426,6 +426,24 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["messages"],
         sql: include_str!("migrations/0064_list_unsubscribe.sql"),
     },
+    Migration {
+        version: 65,
+        description: "per-account automatic mail rules with conditions and actions",
+        required_tables: &["mail_rules", "mail_rule_conditions", "mail_rule_actions"],
+        sql: include_str!("migrations/0065_mail_rules.sql"),
+    },
+    Migration {
+        version: 66,
+        description: "per-account address book",
+        required_tables: &["address_book"],
+        sql: include_str!("migrations/0066_address_book.sql"),
+    },
+    Migration {
+        version: 67,
+        description: "multiple groups per address book contact",
+        required_tables: &["address_book"],
+        sql: include_str!("migrations/0067_contact_groups.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1015,7 +1033,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -1931,7 +1949,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            64
+            MIGRATIONS.last().unwrap().version
         );
     }
 
@@ -2158,7 +2176,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2358,7 +2376,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2427,7 +2445,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2470,7 +2488,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2494,7 +2512,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 64);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2504,6 +2522,134 @@ mod tests {
             .unwrap();
         assert!(has_column);
         apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_65_adds_mail_rules_tables_and_cascades() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(64)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','work@example.com','s','t','t')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO mail_rules(id,account_id,name,enabled,direction,match_mode,sort_order,created_at,updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111','a','Receipts',1,'incoming','any',0,'t','t')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO mail_rule_conditions(id,rule_id,field,operator,value,sort_order)
+             VALUES ('22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','subject','contains','receipt',0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO mail_rule_actions(id,rule_id,kind,target,sort_order)
+             VALUES ('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111','tag','44444444-4444-4444-8444-444444444444',0)",
+            [],
+        )
+        .unwrap();
+        for table in ["mail_rules", "mail_rule_conditions", "mail_rule_actions"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 1, "{table} did not keep its row");
+        }
+        db.execute(
+            "DELETE FROM mail_rules WHERE id = '11111111-1111-4111-8111-111111111111'",
+            [],
+        )
+        .unwrap();
+        for table in ["mail_rule_conditions", "mail_rule_actions"] {
+            let count: i64 = db
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table} kept an orphaned row");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_66_adds_address_book_with_account_cascade() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(65)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','work@example.com','s','t','t')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO address_book(id,account_id,name,email,created_at,updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111','a','Alice','alice@example.com','t','t')",
+            [],
+        )
+        .unwrap();
+        assert!(
+            db.execute(
+                "INSERT INTO address_book(id,account_id,name,email,created_at,updated_at)
+                 VALUES ('22222222-2222-4222-8222-222222222222','a','Duplicate','alice@example.com','t','t')",
+                [],
+            )
+            .is_err(),
+            "the same address must not be stored twice for one account"
+        );
+        assert!(
+            db.execute(
+                "INSERT INTO address_book(id,account_id,name,email,created_at,updated_at)
+                 VALUES ('33333333-3333-4333-8333-333333333333','a','Upper','Upper@EXAMPLE.COM','t','t')",
+                [],
+            )
+            .is_err(),
+            "stored addresses must be normalized to lowercase"
+        );
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM address_book", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        db.execute("DELETE FROM accounts WHERE id = 'a'", [])
+            .unwrap();
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM address_book", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "deleting an account must cascade to its contacts");
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_67_backfills_contact_groups_as_a_list() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(66)).unwrap();
+        db.execute(
+            "INSERT INTO accounts(id,revision,display_name,email_address,mailbox_source_id,created_at,updated_at)
+             VALUES ('a',1,'Work','work@example.com','s','t','t')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO address_book(id,account_id,name,email,group_name,created_at,updated_at)
+             VALUES ('11111111-1111-4111-8111-111111111111','a','Alice','alice@example.com','同事','t','t')",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let groups: String = db
+            .query_row(
+                "SELECT group_names FROM address_book WHERE email='alice@example.com'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(groups, r#"["同事"]"#);
     }
 
     #[test]

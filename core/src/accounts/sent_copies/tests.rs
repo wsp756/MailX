@@ -456,3 +456,47 @@ fn manual_retry_binds_only_a_missing_default_and_snapshot_survives_local_removal
     );
     assert!(service.outbox_mime(&id).is_err());
 }
+
+#[test]
+fn a_local_sent_copy_exports_its_frozen_snapshot_as_eml() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = AccountService::open(dir.path(), Arc::new(MemorySecrets::default())).unwrap();
+    let now = Utc::now();
+    let (id, _account, _folder) = accepted(&mut service, 143, json!({"kind":"direct"}), None, now);
+    let local_id = format!("local-sent:{id}");
+    let mime = service.outbox_mime(&id).unwrap();
+
+    // The local copy has no message_bodies row; export must still return the
+    // exact frozen MIME so "Save as .eml" works before the mail is opened.
+    let no_body_row: bool = service
+        .storage
+        .db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM message_bodies WHERE message_id=?1)",
+            [&local_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!no_body_row);
+
+    let blob = service.storage.export_message_blob(&local_id).unwrap();
+    assert_eq!(service.storage.read_blob(&blob).unwrap(), mime);
+
+    // Once the snapshot is released there is nothing left to export.
+    service
+        .storage
+        .db
+        .execute(
+            "UPDATE outbox SET snapshot_hash=NULL,snapshot_size=NULL WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .storage
+            .export_message_blob(&local_id)
+            .unwrap_err()
+            .code,
+        crate::ErrorCode::BodyNotCached
+    );
+}

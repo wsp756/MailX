@@ -10,6 +10,22 @@ export function draftHtmlIsEmpty(html: string): boolean {
   return !template.content.textContent?.trim() && !template.content.querySelector('a[href], img[src^="cid:"]')
 }
 
+/**
+ * Splits the editable body from its signature block. Source editors show only
+ * the authored part and append the untouched signature when converting back.
+ */
+export function splitSignatureHtml(html: string): { body: string; signature: string } {
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const block = Array.from(template.content.children).find((element) =>
+    element.matches('div[data-mailx-signature]'),
+  )
+  if (!block) return { body: html, signature: '' }
+  const signature = block.outerHTML
+  block.remove()
+  return { body: template.innerHTML, signature }
+}
+
 /** Extracts the first signature block's id and normalized inner HTML, or `null` if none exists. */
 export function extractSignatureBlock(html: string): { signatureId: string; innerHtml: string } | null {
   const template = document.createElement('template')

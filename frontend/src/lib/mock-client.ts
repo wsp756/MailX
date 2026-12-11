@@ -47,6 +47,15 @@ import type {
   UpdateMailTagRequest,
   SetEmailTagsRequest,
   SetEmailTagsOutcome,
+  MailRule,
+  MailContact,
+  CreateMailContactRequest,
+  UpdateMailContactRequest,
+  ApplyRulesOutcome,
+  CreateMailRuleRequest,
+  UpdateMailRuleRequest,
+  ReorderMailRulesRequest,
+  ApplyRulesToHistoryRequest,
   SenderRule,
   SenderRuleState,
   SenderRulesSnapshot,
@@ -157,6 +166,30 @@ function receivedBoundary(value: string | null | undefined, field: 'receivedAfte
   return time
 }
 
+function mockContactEmail(raw: string): string {
+  const email = raw.trim().toLowerCase()
+  if (!email.includes('@') || /\s/.test(email) || !email.split('@')[1]?.includes('.')) {
+    throw new MailxClientError({ code: 'validation', message: '邮箱地址无效。', field: 'email' })
+  }
+  return email
+}
+
+function mockContactFields(request: CreateMailContactRequest, email: string) {
+  return {
+    name: request.name.trim() || (email.split('@')[0] ?? email),
+    email,
+    phone: request.phone,
+    address: request.address,
+    groupName: request.groupNames?.[0] ?? request.groupName ?? '',
+    groupNames: request.groupNames?.length ? request.groupNames : (request.groupName ? [request.groupName] : []),
+    company: request.company,
+    department: request.department,
+    position: request.position,
+    role: request.role,
+    notes: request.notes,
+  }
+}
+
 export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const emptySeed = options.seed === 'empty'
   const dataset = options.seed === 'showcase' ? showcaseDataset() : DEFAULT_DATASET
@@ -196,7 +229,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
       && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window' }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { general: { language: cachedLanguage().language, autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ccPinned: false, bccPinned: false }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -207,7 +240,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: value.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -923,6 +956,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   /** Local mail tags and email -> tagIds bindings. */
   const mailTags: Array<{ id: string; name: string; color: string; sortOrder: number; createdAt: string; updatedAt: string }> = []
   const emailTagSets = new Map<string, Set<string>>()
+  /** Local automatic mail rules per account. */
+  const mailRules: MailRule[] = []
+  /** Local address-book entries per account. */
+  const mailContacts: MailContact[] = []
 
   const orderedTagIdsFor = (emailId: string): string[] => {
     const attached = emailTagSets.get(emailId)
@@ -1772,6 +1809,165 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       emitTagChange()
       return structuredClone(listMockTags())
     },
+    async listMailRules(accountId: string) {
+      return structuredClone(mailRules.filter((rule) => rule.accountId === accountId))
+    },
+    async createMailRule(request: CreateMailRuleRequest) {
+      const name = request.name.trim()
+      if (!name || name.length > 64) {
+        throw new MailxClientError({ code: 'validation', message: '规则名无效。', field: 'name' })
+      }
+      const timestamp = new Date().toISOString()
+      const sortOrder = mailRules
+        .filter((rule) => rule.accountId === request.accountId && rule.direction === request.direction)
+        .reduce((max, rule) => Math.max(max, rule.sortOrder), -1) + 1
+      const rule: MailRule = {
+        id: crypto.randomUUID(),
+        accountId: request.accountId,
+        name,
+        enabled: true,
+        direction: request.direction,
+        matchMode: request.matchMode,
+        sortOrder,
+        conditions: request.conditions.map((condition, index) => ({ ...condition, id: crypto.randomUUID(), sortOrder: index })),
+        actions: request.actions.map((action, index) => ({ ...action, id: crypto.randomUUID(), sortOrder: index })),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }
+      mailRules.push(rule)
+      return structuredClone(rule)
+    },
+    async updateMailRule(request: UpdateMailRuleRequest) {
+      const rule = mailRules.find((item) => item.id === request.id)
+      if (!rule) throw notFound()
+      if (request.name !== undefined) rule.name = request.name.trim()
+      if (request.direction !== undefined) rule.direction = request.direction
+      if (request.matchMode !== undefined) rule.matchMode = request.matchMode
+      if (request.conditions !== undefined) {
+        rule.conditions = request.conditions.map((condition, index) => ({ ...condition, id: crypto.randomUUID(), sortOrder: index }))
+      }
+      if (request.actions !== undefined) {
+        rule.actions = request.actions.map((action, index) => ({ ...action, id: crypto.randomUUID(), sortOrder: index }))
+      }
+      rule.updatedAt = new Date().toISOString()
+      return structuredClone(rule)
+    },
+    async deleteMailRule(id: string) {
+      const index = mailRules.findIndex((rule) => rule.id === id)
+      if (index < 0) throw notFound()
+      mailRules.splice(index, 1)
+    },
+    async setMailRuleEnabled(id: string, enabled: boolean) {
+      const rule = mailRules.find((item) => item.id === id)
+      if (!rule) throw notFound()
+      rule.enabled = enabled
+      rule.updatedAt = new Date().toISOString()
+    },
+    async reorderMailRules(request: ReorderMailRulesRequest) {
+      const ids = new Set(request.ruleIds)
+      for (const id of ids) {
+        if (!mailRules.some((rule) => rule.id === id)) throw notFound()
+      }
+      const timestamp = new Date().toISOString()
+      request.ruleIds.forEach((id, index) => {
+        const rule = mailRules.find((item) => item.id === id)
+        if (rule) {
+          rule.sortOrder = index
+          rule.updatedAt = timestamp
+        }
+      })
+      return structuredClone(mailRules.filter((rule) => rule.accountId === request.accountId && rule.direction === request.direction))
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+    },
+    async listMailContacts(accountId: string) {
+      return structuredClone(
+        mailContacts
+          .filter((contact) => contact.accountId === accountId)
+          .sort((a, b) => a.name.localeCompare(b.name) || a.email.localeCompare(b.email)),
+      )
+    },
+    async createMailContact(request: CreateMailContactRequest) {
+      const email = mockContactEmail(request.email)
+      if (mailContacts.some((item) => item.accountId === request.accountId && item.email === email)) {
+        throw new MailxClientError({ code: 'validation', message: '该邮箱已存在。', field: 'email' })
+      }
+      const timestamp = new Date().toISOString()
+      const contact: MailContact = {
+        id: crypto.randomUUID(),
+        accountId: request.accountId,
+        ...mockContactFields(request, email),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }
+      mailContacts.push(contact)
+      return structuredClone(contact)
+    },
+    async updateMailContact(request: UpdateMailContactRequest) {
+      const contact = mailContacts.find((item) => item.id === request.id)
+      if (!contact) throw notFound()
+      const email = request.email.trim().toLowerCase()
+      if (mailContacts.some((item) => item.id !== request.id && item.accountId === contact.accountId && item.email === email)) {
+        throw new MailxClientError({ code: 'validation', message: '该邮箱已存在。', field: 'email' })
+      }
+      Object.assign(contact, {
+        name: request.name.trim() || email.split('@')[0],
+        email,
+        phone: request.phone,
+        address: request.address,
+        groupName: request.groupNames?.[0] ?? request.groupName ?? '',
+        groupNames: request.groupNames?.length ? request.groupNames : (request.groupName ? [request.groupName] : []),
+        company: request.company,
+        department: request.department,
+        position: request.position,
+        role: request.role,
+        notes: request.notes,
+        updatedAt: new Date().toISOString(),
+      })
+      return structuredClone(contact)
+    },
+    async deleteMailContact(id: string) {
+      const index = mailContacts.findIndex((contact) => contact.id === id)
+      if (index < 0) throw notFound()
+      mailContacts.splice(index, 1)
+    },
+    async upsertMailContact(request: CreateMailContactRequest) {
+      const email = mockContactEmail(request.email)
+      const existing = mailContacts.find((item) => item.accountId === request.accountId && item.email === email)
+      if (existing) {
+        Object.assign(existing, mockContactFields(request, email), { updatedAt: new Date().toISOString() })
+        return structuredClone(existing)
+      }
+      const timestamp = new Date().toISOString()
+      const contact: MailContact = {
+        id: crypto.randomUUID(),
+        accountId: request.accountId,
+        ...mockContactFields(request, email),
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }
+      mailContacts.push(contact)
+      return structuredClone(contact)
+    },
+    async applyRulesToHistory(request: ApplyRulesToHistoryRequest) {
+      const outcome: ApplyRulesOutcome = { scanned: 0, matched: 0, applied: 0, invalidRules: 0 }
+      const rules = mailRules.filter((rule) => rule.accountId === request.accountId && rule.direction === request.direction && rule.enabled)
+      if (rules.length === 0) return outcome
+      for (const [emailId, tagIds] of emailTagSets) {
+        outcome.scanned += 1
+        for (const rule of rules) {
+          const tagActions = rule.actions.filter((action) => action.kind === 'tag')
+          for (const action of tagActions) {
+            if (!tagIds.has(action.target)) {
+              tagIds.add(action.target)
+              outcome.applied += 1
+            }
+          }
+        }
+        void emailId
+      }
+      if (outcome.applied > 0) emitTagChange()
+      return outcome
+    },
     async setEmailTags(request: SetEmailTagsRequest, partial = false): Promise<SetEmailTagsOutcome> {
       const addIds = [...new Set(request.addTagIds)]
       const removeIds = [...new Set(request.removeTagIds)]
@@ -2150,6 +2346,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         }
         for (const listener of mailStateListeners) listener(event)
       }
+    },
+    onNewMail() {
+      return () => undefined
     },
     onSnoozeDue(listener) {
       snoozeDueListeners.add(listener)
@@ -3052,7 +3251,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: next.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }

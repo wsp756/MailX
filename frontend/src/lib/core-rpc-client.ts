@@ -61,8 +61,18 @@ import type {
   MailCategory,
   MailOverview,
   MailOverviewQuery,
+  NewMail,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailContact,
+  CreateMailContactRequest,
+  UpdateMailContactRequest,
+  ApplyRulesOutcome,
+  CreateMailRuleRequest,
+  UpdateMailRuleRequest,
+  ReorderMailRulesRequest,
+  ApplyRulesToHistoryRequest,
   MarkReadScope,
   MarkScopeReadOutcome,
   MessagesDeleted,
@@ -147,6 +157,7 @@ export function clientFailureCode(error: unknown): ClientFailure['code'] {
 /** Host events (`mailx://...`) that the clients subscribe to. */
 export const HOST_EVENTS = {
   backfill: 'mailx://backfill',
+  newMail: 'mailx://new-mail',
   outbox: 'mailx://outbox',
   sentCopies: 'mailx://sent-copies',
   drafts: 'mailx://drafts',
@@ -302,6 +313,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     onSyncState: (listener: (state: AccountSyncState) => void) =>
       subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener),
+    onNewMail: (listener: (mail: NewMail) => void) =>
+      subscribe<NewMail>(HOST_EVENTS.newMail, listener),
 
     // --- Emails & Flags ---
     listEmails: (query: EmailListQuery) => call<EmailPage>('emails_list', { query }),
@@ -352,6 +365,24 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
+    listMailRules: (accountId: string) => call<MailRule[]>('rules_list', { accountId }),
+    createMailRule: (request: CreateMailRuleRequest) => call<MailRule>('rules_create', { request }),
+    updateMailRule: (request: UpdateMailRuleRequest) => call<MailRule>('rules_update', { request }),
+    deleteMailRule: (id: string) => call<void>('rules_delete', { id }),
+    setMailRuleEnabled: (id: string, enabled: boolean) =>
+      call<void>('rules_set_enabled', { request: { id, enabled } }),
+    reorderMailRules: (request: ReorderMailRulesRequest) => call<MailRule[]>('rules_reorder', { request }),
+    applyRulesToHistory: (request: ApplyRulesToHistoryRequest) =>
+      call<ApplyRulesOutcome>('rules_apply_history', { request }),
+    listMailContacts: (accountId: string) =>
+      call<MailContact[]>('address_book_list', { accountId }),
+    createMailContact: (request: CreateMailContactRequest) =>
+      call<MailContact>('address_book_create', { request }),
+    updateMailContact: (request: UpdateMailContactRequest) =>
+      call<MailContact>('address_book_update', { request }),
+    deleteMailContact: (id: string) => call<void>('address_book_delete', { id }),
+    upsertMailContact: (request: CreateMailContactRequest) =>
+      call<MailContact>('address_book_upsert', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),

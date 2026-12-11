@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::bodies::{StoredBlob, retire_blob_hashes};
 use super::{Storage, encode, folder_seq, search_index};
 use crate::error::{AppError, ErrorCode};
-use crate::mail::PROXY_GENERATION;
-use crate::mail::render::{Rendered, SANITIZER_VERSION, preview};
+use crate::mail::render::{MAX_MESSAGE_BYTES, Rendered, SANITIZER_VERSION, preview};
+use crate::mail::{LOCAL_SENT_PREFIX, PROXY_GENERATION};
 use crate::sync::headers::MessageRecord;
 
 /// What one imported message turned into.
@@ -295,7 +295,34 @@ impl Storage {
     }
 
     /// The stored raw MIME of a message whose body is complete.
+    ///
+    /// A local Sent copy has no `message_bodies` row: its exact MIME is the
+    /// frozen outbox snapshot the body renderer reads on demand. Export that
+    /// snapshot directly so saving a sent message as `.eml` works without
+    /// first opening it to materialise a body cache.
     pub(crate) fn export_message_blob(&self, email_id: &str) -> Result<StoredBlob, AppError> {
+        if let Some(outbox_id) = email_id.strip_prefix(LOCAL_SENT_PREFIX) {
+            let (sha256, size): (String, i64) = self
+                .db
+                .query_row(
+                    "SELECT snapshot_hash, snapshot_size FROM outbox
+                     WHERE id = ?1 AND snapshot_hash IS NOT NULL AND snapshot_released_at IS NULL",
+                    [outbox_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| AppError::new(ErrorCode::BodyNotCached))?;
+            let size = u64::try_from(size).map_err(|_| AppError::new(ErrorCode::BodyNotCached))?;
+            if sha256.len() != 64
+                || !sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || size > MAX_MESSAGE_BYTES as u64
+            {
+                return Err(AppError::new(ErrorCode::BodyNotCached));
+            }
+            return Ok(StoredBlob { sha256, size });
+        }
         self.db
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size FROM message_bodies b

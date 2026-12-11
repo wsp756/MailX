@@ -204,6 +204,7 @@ function PaletteBody({
   const views: [string, string, Entry['icon'], Mailbox][] = [
     ['now', t('mail:nowView'), SunriseIcon, { kind: 'now' }],
     ['inbox', t('mail:allInboxes'), InboxIcon, { kind: 'unified', role: 'inbox' }],
+    ['unread', t('mail:unreadView'), Mail01Icon, { kind: 'unread' }],
     ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
     ...(snoozedTotal > 0 ? [['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }] as [string, string, Entry['icon'], Mailbox]] : []),
     ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],

@@ -105,13 +105,12 @@ describe('read and starred changes', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('无法更改已读状态')
   })
 
-  it('tells the user once that a star stays on this device, and is not left "waiting"', async () => {
+  it('applies a local-only star silently, and is not left "waiting"', async () => {
     const { client, hook, listed } = setup()
     client.setFlag.mockResolvedValue('localOnly')
     await act(async () => { await hook.result.current.setFlag(listed(), 'starred', true) })
     expect(listed()).toMatchObject({ isStarred: true, pendingChanges: false })
-    await waitFor(() => expect(toasts()).toHaveLength(1))
-    expect(toasts()[0]).toHaveTextContent('星标仅保存在本机')
+    expect(toasts()).toHaveLength(0)
   })
 
   it('does not nag when a star is removed again', async () => {
@@ -122,7 +121,7 @@ describe('read and starred changes', () => {
     expect(toasts()).toHaveLength(0)
   })
 
-  it('refreshes the list when the host confirms a write-back and mentions kept-local stars', async () => {
+  it('refreshes the list on a write-back without toasting about kept-local stars', () => {
     let emit: (written: FlagWriteBack) => void = () => undefined
     const { queryClient } = setup(email(), (client) => {
       client.onFlagWriteBack.mockImplementation((listener) => { emit = listener; return () => undefined })
@@ -130,10 +129,8 @@ describe('read and starred changes', () => {
     const spy = vi.spyOn(queryClient, 'invalidateQueries')
     act(() => emit({ accountId: 'account-1', sent: 2, localOnlyStars: 0 }))
     expect(spy).toHaveBeenCalled()
-    expect(toasts()).toHaveLength(0)
     act(() => emit({ accountId: 'account-1', sent: 0, localOnlyStars: 1 }))
-    await waitFor(() => expect(toasts()).toHaveLength(1))
-    expect(toasts()[0]).toHaveTextContent('星标仅保存在本机')
+    expect(toasts()).toHaveLength(0)
   })
 })
 

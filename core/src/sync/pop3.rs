@@ -19,7 +19,11 @@ use std::{
 };
 
 use chrono::Utc;
-use tokio::{sync::Notify, task::JoinHandle, time::sleep};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+    time::sleep,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -34,11 +38,8 @@ use crate::{
     sync::headers::MessageRecord,
 };
 
-/// Wait between rounds while the app is in front.
+/// Wait between rounds while the app is in front, until the user chooses one.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
-/// Wait between rounds in the background. POP3 has no IDLE and every round
-/// logs in again, so it polls less often than IMAP.
-const BACKGROUND_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Retry delay after a transient failure.
 const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// Tombstones older than this are dropped from the ledger.
@@ -57,7 +58,8 @@ pub(crate) struct Pop3Manager {
     events: Events,
     retired: Mutex<HashSet<String>>,
     workers: Mutex<HashMap<String, Worker>>,
-    activity: tokio::sync::watch::Sender<crate::sync::cadence::Activity>,
+    activity: watch::Sender<crate::sync::cadence::Activity>,
+    poll_interval: watch::Sender<Duration>,
 }
 
 impl Pop3Manager {
@@ -72,7 +74,29 @@ impl Pop3Manager {
             events,
             retired: Mutex::new(HashSet::new()),
             workers: Mutex::new(HashMap::new()),
-            activity: tokio::sync::watch::channel(crate::sync::cadence::Activity::default()).0,
+            activity: watch::channel(crate::sync::cadence::Activity::default()).0,
+            poll_interval: watch::channel(ACTIVE_INTERVAL).0,
+        }
+    }
+
+    /// Sets the interval for every POP3 worker and restarts live workers so a
+    /// change takes effect without waiting out the old sleep.
+    pub(crate) fn set_poll_interval_seconds(&self, seconds: u32) {
+        const MIN: u32 = crate::settings::POP3_POLL_INTERVAL_MIN_SECONDS;
+        const MAX: u32 = crate::settings::POP3_POLL_INTERVAL_MAX_SECONDS;
+        let interval = Duration::from_secs(u64::from(seconds.clamp(MIN, MAX)));
+        if self.poll_interval.send(interval).is_err() {
+            return;
+        }
+        let account_ids: Vec<String> = self
+            .workers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        for account_id in account_ids {
+            self.restart(&account_id);
         }
     }
 
@@ -108,6 +132,7 @@ impl Pop3Manager {
             account_id.to_owned(),
             wake.clone(),
             self.activity.subscribe(),
+            self.poll_interval.subscribe(),
             self.events.clone(),
         ));
         workers.insert(account_id.to_owned(), Worker { task, wake });
@@ -192,22 +217,20 @@ async fn run(
     service: Arc<Mutex<AccountService>>,
     account_id: String,
     wake: Arc<Notify>,
-    mut activity: tokio::sync::watch::Receiver<crate::sync::cadence::Activity>,
+    mut activity: watch::Receiver<crate::sync::cadence::Activity>,
+    mut poll_interval: watch::Receiver<Duration>,
     events: Events,
 ) {
     let mut failures = 0u32;
     loop {
+        let interval = *poll_interval.borrow_and_update();
         let outcome = round(&service, &account_id, &events).await;
         let wait = match outcome {
             Round::Synced => {
                 failures = 0;
-                let cadence = if *activity.borrow_and_update()
-                    == crate::sync::cadence::Activity::Background
-                {
-                    BACKGROUND_INTERVAL
-                } else {
-                    ACTIVE_INTERVAL
-                };
+                // The user's interval is the same in front and in the
+                // background; POP3 has no push path, so both need fresh mail.
+                let cadence = interval;
                 // A user deletion is due in seconds; it must not wait out a
                 // full polling interval. The next round executes it offline
                 // before it reaches for the server.
@@ -231,6 +254,11 @@ async fn run(
                 if changed.is_ok()
                     && *activity.borrow_and_update() == crate::sync::cadence::Activity::Active
                 {
+                    continue;
+                }
+            }
+            changed = poll_interval.changed() => {
+                if changed.is_ok() {
                     continue;
                 }
             }

@@ -11,7 +11,9 @@
 pub(crate) const SIZE: u32 = 32;
 
 const OVERLAY_RED: [u8; 3] = [0xD9, 0x30, 0x25];
+#[cfg(test)]
 const TRAY_BLUE: [u8; 3] = [0x25, 0x63, 0xEB];
+const TRAY_YELLOW: [u8; 3] = [0xFF, 0xC2, 0x0C];
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
 /// 5×7 glyphs for the overlay, one row per byte, high bit on the left.
@@ -144,6 +146,7 @@ pub(crate) fn downscale(source: &[u8], source_size: usize, size: usize) -> Vec<u
 /// top-right corner, where the tile's rounded corner already leaves room.
 /// A one-pixel transparent edge keeps it apart from the logo on light and
 /// dark taskbars alike without eating into the letters.
+#[cfg(test)]
 pub(crate) fn with_dot(base: &[u8], size: usize) -> Vec<u8> {
     let mut pixels = base.to_vec();
     let unit = size as f32;
@@ -152,6 +155,81 @@ pub(crate) fn with_dot(base: &[u8], size: usize) -> Vec<u8> {
     cut_disc(&mut pixels, size, cx, cy, radius + (unit / 16.0).max(1.0));
     paint_disc(&mut pixels, size, cx, cy, radius, TRAY_BLUE);
     pixels
+}
+
+/// A small yellow envelope for the Windows tray while mail is unread. Drawn
+/// from shapes so the notification area has no extra brand artwork to keep in
+/// step with the app icon.
+pub(crate) fn envelope(size: usize) -> Vec<u8> {
+    let mut pixels = vec![0u8; size * size * 4];
+    let unit = size as f32;
+    let left = unit * 0.08;
+    let right = unit * 0.92;
+    let top = unit * 0.20;
+    let bottom = unit * 0.82;
+
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            if px >= left && px <= right && py >= top && py <= bottom {
+                blend(&mut pixels, size, x, y, TRAY_YELLOW, 1.0);
+            }
+        }
+    }
+
+    let stroke = (unit / 16.0).max(1.0);
+    let inset = unit * 0.12;
+    let mid_y = top + (bottom - top) * 0.56;
+    stroke_line(
+        &mut pixels,
+        size,
+        left + inset,
+        top,
+        right - inset,
+        top,
+        stroke,
+    );
+    stroke_line(
+        &mut pixels,
+        size,
+        left + inset,
+        bottom,
+        right - inset,
+        bottom,
+        stroke,
+    );
+    stroke_line(&mut pixels, size, left, top, left, bottom, stroke);
+    stroke_line(&mut pixels, size, right, top, right, bottom, stroke);
+    stroke_line(&mut pixels, size, left, top, unit * 0.5, mid_y, stroke);
+    stroke_line(&mut pixels, size, right, top, unit * 0.5, mid_y, stroke);
+    stroke_line(&mut pixels, size, left, bottom, unit * 0.5, mid_y, stroke);
+    stroke_line(&mut pixels, size, right, bottom, unit * 0.5, mid_y, stroke);
+    pixels
+}
+
+/// Paints a finite white line of `width` pixels by sampling each pixel centre.
+fn stroke_line(pixels: &mut [u8], size: usize, x0: f32, y0: f32, x1: f32, y1: f32, width: f32) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let length_squared = dx * dx + dy * dy;
+    if length_squared <= 0.0 {
+        return;
+    }
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = ((px - x0) * dx + (py - y0) * dy) / length_squared;
+            if !(0.0..=1.0).contains(&t) {
+                continue;
+            }
+            let distance = ((px - (x0 + t * dx)).powi(2) + (py - (y0 + t * dy)).powi(2)).sqrt();
+            if distance <= width / 2.0 {
+                blend(pixels, size, x, y, WHITE, 1.0);
+            }
+        }
+    }
 }
 
 /// An invisible picture: the "off" frame of a flashing tray icon.
@@ -196,6 +274,7 @@ fn paint_disc(pixels: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32, col
 }
 
 /// Makes the circle transparent, softly at its edge.
+#[cfg(test)]
 fn cut_disc(pixels: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32) {
     for y in 0..size {
         for x in 0..size {
@@ -326,6 +405,17 @@ mod tests {
             // Invisible, yet not all-zero alpha (see `blank`).
             assert!(blank.chunks(4).all(|p| p[3] <= 1));
             assert!(blank.chunks(4).any(|p| p[3] > 0));
+        }
+    }
+
+    #[test]
+    fn the_unread_envelope_is_yellow_with_white_strokes_and_clear_corners() {
+        for size in [16usize, 20, 24, 32] {
+            let pixels = envelope(size);
+            assert_eq!(pixels.len(), size * size * 4);
+            assert_eq!(at_size(&pixels, size, 0, 0)[3], 0);
+            assert!(pixels.chunks(4).any(|p| p == [0xFF, 0xC2, 0x0C, 255]));
+            assert!(pixels.chunks(4).any(|p| p == [255, 255, 255, 255]));
         }
     }
 

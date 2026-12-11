@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft, SenderIdentity, Signature } from '@/generated/accounts'
+import type { Account, Draft, MailContact, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -28,6 +28,11 @@ vi.mock('./mail-body-editor', async () => {
 
 const DRAFT_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 const account = exampleAccount({ senderName: '林薇' })
+const sidebarContact: MailContact = {
+  id: 'contact-1', accountId: account.id, name: '唐海娟', email: 'tanghj@star-net.cn',
+  phone: '', address: '', groupName: '同事', groupNames: ['同事'], company: '', department: '', position: '', role: '', notes: '',
+  createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z',
+}
 
 function draft(overrides: Partial<Draft> = {}): Draft {
   return {
@@ -36,10 +41,13 @@ function draft(overrides: Partial<Draft> = {}): Draft {
   }
 }
 
-function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[] } = {}) {
+function setup(initial: Draft = draft(), accounts: Account[] = [account], { identities, signatures, ccPinned, bccPinned, ...extra }: { headerActions?: React.ReactNode; dropAnywhere?: boolean; identities?: SenderIdentity[]; signatures?: Signature[]; ccPinned?: boolean; bccPinned?: boolean } = {}) {
   const client = testClient(accounts)
   if (identities) client.listIdentities.mockResolvedValue(identities)
   if (signatures) client.listSignatures.mockResolvedValue({ signatures, accountDefaults: [] })
+  if (ccPinned !== undefined || bccPinned !== undefined) {
+    void client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ccPinned: ccPinned ?? false, bccPinned: bccPinned ?? false } })
+  }
   let current = initial
   client.getDraft.mockImplementation(async () => structuredClone(current))
   client.updateDraft.mockImplementation(async (request) => {
@@ -82,6 +90,56 @@ describe('composer layout', () => {
     expect(status()).toHaveTextContent(/^$/)
     await userEvent.click(screen.getByRole('button', { name: '抄送' }))
     expect(screen.getByRole('combobox', { name: '抄送' })).toBeInTheDocument()
+  })
+
+  it('adds a sidebar contact to the selected recipient row', async () => {
+    const { client } = setup()
+    client.listMailContacts.mockResolvedValue([sidebarContact])
+    await body()
+    const sidebar = screen.getByRole('complementary', { name: '通讯录' })
+    await userEvent.click(within(sidebar).getByRole('button', { name: '添加到抄送' }))
+    await userEvent.click(await within(sidebar).findByRole('option', { name: /唐海娟/ }))
+    expect(headerRows()).toHaveTextContent('唐海娟')
+  })
+
+  it('applies a built-in template from the side panel', async () => {
+    setup()
+    await body()
+    const sidebar = screen.getByRole('complementary', { name: '通讯录' })
+    await userEvent.click(within(sidebar).getByRole('button', { name: '模板' }))
+    await userEvent.click(within(sidebar).getByRole('button', { name: '请假申请' }))
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '主题' })).toHaveValue('请假申请'))
+    expect(await body()).toHaveTextContent('领导您好')
+  })
+
+  it('keeps a pinned Cc row expanded while the body has focus, independently of Bcc', async () => {
+    setup(draft({ to: [{ name: '林薇', address: 'work@example.com' }] }), [account], { ccPinned: true })
+    const editor = await body()
+    await userEvent.click(editor)
+    expect(headerRows()).not.toHaveAttribute('data-collapsed')
+    expect(within(headerRows()).getByRole('combobox', { name: '抄送' })).toBeInTheDocument()
+    expect(within(headerRows()).queryByRole('combobox', { name: '密送' })).not.toBeInTheDocument()
+  })
+
+  it('keeps a pinned Bcc row expanded while the body has focus, independently of Cc', async () => {
+    setup(draft({ to: [{ name: '林薇', address: 'work@example.com' }] }), [account], { bccPinned: true })
+    const editor = await body()
+    await userEvent.click(editor)
+    expect(headerRows()).not.toHaveAttribute('data-collapsed')
+    expect(within(headerRows()).getByRole('combobox', { name: '密送' })).toBeInTheDocument()
+    expect(within(headerRows()).queryByRole('combobox', { name: '抄送' })).not.toBeInTheDocument()
+  })
+
+  it('pins and unpins a row from its own toggle', async () => {
+    setup(draft({ to: [{ name: '林薇', address: 'work@example.com' }] }), [account])
+    await body()
+    await userEvent.click(screen.getByRole('button', { name: '抄送' }))
+    // The Cc row carries its own pin control once it is visible.
+    expect(screen.getByRole('button', { name: '固定抄送行' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '固定抄送行' }))
+    expect(screen.getByRole('button', { name: '取消固定抄送行' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '取消固定抄送行' }))
+    expect(screen.getByRole('button', { name: '固定抄送行' })).toBeInTheDocument()
   })
 
   it('labels the draft 由 MCP 创建 only when MCP created it', async () => {
@@ -1071,10 +1129,11 @@ describe('recipient suggestions in the composer', () => {
     await body()
     client.suggestContacts.mockResolvedValue([{ name: null, address: 'li@example.org' }, { name: 'Lily', address: 'lily@example.com' }])
     await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'li')
-    const list = await screen.findByRole('listbox')
+    const suggestion = await screen.findByRole('option', { name: /Lily/ })
+    const list = suggestion.closest('[role="listbox"]') as HTMLElement
     expect(client.suggestContacts).toHaveBeenCalledWith('li', expect.any(Number))
     expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Lilylily@example.com'])
-    await userEvent.click(within(list).getByRole('option'))
+    await userEvent.click(suggestion)
     const to = screen.getByRole('combobox', { name: '收件人' }).closest('[data-slot="recipient-field"]') as HTMLElement
     expect(within(to).getByRole('button', { name: 'Lily' })).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: '收件人' })).toHaveFocus()

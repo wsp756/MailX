@@ -155,6 +155,11 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const group = email.senderGroup
   const categoryGroup = email.categoryGroup ?? null
   const isGroup = Boolean(group || categoryGroup)
+  // Unread rows read heavier in every mail view (Inbox, Unread, search), so the
+  // state is legible at a glance rather than only through the blue dot.
+  const unread = isGroup
+    ? (categoryGroup?.unread ?? group?.unread ?? 0) > 0
+    : !email.isRead
   const avatarSelectable = canSelect && !isGroup
   const selected = opened && !selectionMode && !isGroup
   const canChangeFlags = !selectionMode && !isGroup && Boolean(onFlag) && !email.localOnly
@@ -580,7 +585,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
                   <span className={cn(
-                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
+                    unread ? 'font-semibold text-foreground' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
                     {categoryTitle ?? (sentView ? recipientsLabel(email.to) : displayName(email.from))}
@@ -629,8 +634,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   </span>
                 )}
               </div>
-              {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+              {/* The blue dot marks unread rows; their sender and subject also read heavier. */}
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unread ? 'font-medium text-foreground' : 'text-foreground/75', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}

@@ -25,11 +25,13 @@ mod templates;
 mod translations;
 pub(crate) use drafts::{DraftSource, SourceMessage, local_offset};
 pub(crate) use outbox::{Next, SendAdmission};
+pub(crate) mod address_book;
 #[cfg(any(test, feature = "test-support"))]
 mod body_fixture;
 pub(crate) mod messages;
 pub(crate) mod model;
 pub(crate) mod pop3;
+pub(crate) mod rules;
 pub(crate) mod sync_plan;
 pub mod types;
 

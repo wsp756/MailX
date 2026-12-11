@@ -11,7 +11,8 @@ import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
-import { mailEditorOptions } from './mail-body-editor-schema'
+import { splitSignatureHtml } from './draft-html'
+import { htmlToMailHtml, mailEditorOptions, markdownToMailHtml } from './mail-body-editor-schema'
 import { MailFormatToolbar, type MailFormatToolbarHandle } from './mail-format-toolbar'
 import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quote-fold'
 import { hasFilledMarks, type ActiveVariable, type VariableHost } from './template-variable-node'
@@ -23,6 +24,8 @@ export type MailBodySelection = { from: number; to: number }
 const FILLED_HIGHLIGHT_MS = 1600
 /** Where a drop on the body would land: a document position and the caret to draw there (viewport pixels). */
 export type MailBodyDropTarget = { position: number; caret: { left: number; top: number; height: number } }
+type BodyMode = 'visual' | 'markdown' | 'html'
+const BODY_MODES: BodyMode[] = ['visual', 'markdown', 'html']
 export type MailBodyEditorHandle = {
   focus: (position?: 'start' | 'end') => void
   getSelection: () => MailBodySelection | null
@@ -59,6 +62,10 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   const [aiSlot, setAiSlot] = useState<HTMLDivElement | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const toolbarRef = useRef<MailFormatToolbarHandle>(null)
+  const sourceRef = useRef<HTMLTextAreaElement>(null)
+  const [mode, setMode] = useState<BodyMode>('visual')
+  const [source, setSource] = useState('')
+  const signatureRef = useRef('')
   const pasteImages = useRef(onPasteImages)
   useEffect(() => { pasteImages.current = onPasteImages }, [onPasteImages])
   const [images] = useState(() => new InlineImageController())
@@ -94,6 +101,26 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       },
       handleKeyDown(view, event) {
         if (event.isComposing || !view.editable) return false
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'a') {
+          // Select everything the user wrote, but leave the signature block out:
+          // deleting a whole draft should not mean re-adding the signature.
+          const ranges: Array<{ from: number; to: number }> = []
+          editor.state.doc.descendants((node, position) => {
+            if (node.type.name === 'signatureBlock' || node.type.name === 'sourceSignatureBlock') {
+              ranges.push({ from: position, to: position + node.nodeSize })
+              return false
+            }
+            return ranges.length === 0
+          })
+          if (ranges.length === 0) return false
+          const first = ranges[0]
+          const selection = first.from > 1
+            ? { from: 0, to: first.from - 1 }
+            : { from: first.to, to: editor.state.doc.content.size }
+          event.preventDefault()
+          editor.commands.setTextSelection(selection)
+          return true
+        }
         if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'k') {
           event.preventDefault()
           toolbarRef.current?.openLink()
@@ -123,6 +150,32 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
       },
     },
   })
+  const sourceToHtml = (text: string, from: Exclude<BodyMode, 'visual'>) => {
+    const rendered = from === 'markdown' ? markdownToMailHtml(text) : htmlToMailHtml(text)
+    return signatureRef.current ? `${rendered}${signatureRef.current}` : rendered
+  }
+
+  const switchMode = (next: BodyMode) => {
+    if (next === mode) return
+    if (mode !== 'visual') {
+      const html = sourceToHtml(source, mode)
+      onChange(html)
+      if (editor && !editor.isDestroyed) editor.commands.setContent(html, { emitUpdate: false })
+    } else {
+      const current = editor && !editor.isDestroyed ? editor.getHTML() : value
+      const split = splitSignatureHtml(current)
+      signatureRef.current = split.signature
+      if (next === 'markdown' && editor && !editor.isDestroyed) {
+        editor.commands.setContent(split.body, { emitUpdate: false })
+        setSource(editor.getMarkdown())
+        editor.commands.setContent(current, { emitUpdate: false })
+      } else {
+        setSource(split.body)
+      }
+    }
+    setMode(next)
+  }
+
   const quoteWidget = useEditorState({
     editor,
     selector: ({ editor: current }) => current && !current.isDestroyed
@@ -133,6 +186,10 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
 
   useImperativeHandle(editorRef, () => ({
     focus: (position) => {
+      if (mode !== 'visual') {
+        sourceRef.current?.focus()
+        return
+      }
       if (!editor || editor.isDestroyed) return
       if (position) editor.commands.setTextSelection((position === 'start' ? Selection.atStart(editor.state.doc) : Selection.atEnd(editor.state.doc)).from)
       editor.view.focus()
@@ -167,7 +224,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         return null
       }
     },
-  }), [editor])
+  }), [editor, mode])
 
   useEffect(() => {
     // EditorContent is briefly detached by StrictMode/Suspense. Focus only the
@@ -223,15 +280,50 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
 
   return (
     <div ref={root} className="mail-body-editor">
-      <MailFormatToolbar
-        editor={editor}
-        preset="full"
-        readOnly={readOnly}
-        onInsertImage={onInsertImage}
-        leadingSlot={ai ? <div ref={setAiSlot} className="mail-format-group mail-ai-slot" /> : undefined}
-        toolbarRef={toolbarRef}
-      />
-      <EditorContent editor={editor} className="mail-body-surface" />
+      {!readOnly && (
+        <div className="mail-source-modes" role="group" aria-label={t('composer:sourceMode.label')}>
+          {BODY_MODES.map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              onClick={() => switchMode(value)}
+              className={mode === value ? 'is-active' : undefined}
+            >
+              {t(`composer:sourceMode.${value}`)}
+            </button>
+          ))}
+        </div>
+      )}
+      {mode === 'visual' ? (
+        <>
+          <MailFormatToolbar
+            editor={editor}
+            preset="full"
+            readOnly={readOnly}
+            onInsertImage={onInsertImage}
+            leadingSlot={ai ? <div ref={setAiSlot} className="mail-format-group mail-ai-slot" /> : undefined}
+            toolbarRef={toolbarRef}
+          />
+          <EditorContent editor={editor} className="mail-body-surface" />
+        </>
+      ) : (
+        <div className="mail-source-surface">
+          <p className="mail-source-hint">{t(mode === 'markdown' ? 'composer:sourceMode.markdownHint' : 'composer:sourceMode.htmlHint')}</p>
+          <textarea
+            ref={sourceRef}
+            value={source}
+            spellCheck={false}
+            aria-label={t('composer:field.body')}
+            placeholder={t('composer:sourceMode.placeholder', { mode: mode.toUpperCase() })}
+            onChange={(event) => {
+              const next = event.target.value
+              setSource(next)
+              onChange(sourceToHtml(next, mode))
+            }}
+          />
+        </div>
+      )}
       <VariablePopover
         active={readOnly ? null : activeVariable}
         mode="draft"

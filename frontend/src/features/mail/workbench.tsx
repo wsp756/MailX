@@ -12,7 +12,7 @@ import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
+import { addressBookKeys, composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -42,6 +42,7 @@ import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMail
 import { AvatarSourceProvider } from './sender-avatar'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
+import { AddressBookDialog } from './address-book-dialog'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
@@ -149,6 +150,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (navEntranceTimer.current !== null) window.clearTimeout(navEntranceTimer.current)
   }, [])
   const [mailbox, setMailbox] = useState<Mailbox>(INITIAL_MAILBOX)
+  const [contactsOpen, setContactsOpen] = useState(false)
   const [filter, setFilter] = useState<ListFilter>('all')
   // Messages opened in one Unread view; see `keptIds` below.
   const [kept, setKept] = useState<{ view: string; ids: string[] }>({ view: '', ids: NO_IDS })
@@ -459,6 +461,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
   const starredView = activeMailbox.kind === 'starred'
+  const unreadView = activeMailbox.kind === 'unread'
   const blockedView = activeMailbox.kind === 'blocked'
   const tagView = activeMailbox.kind === 'tag'
   const activeTagId = activeMailbox.kind === 'tag' ? activeMailbox.tagId : null
@@ -502,7 +505,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const scopedFolders = folders.filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : folderId ? folder.id === folderId
-      : (starredView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+      : (starredView || unreadView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
@@ -548,6 +551,17 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
+  }) : unreadView ? emailQuery({
+    archive: 'include',
+    snooze: 'include',
+    excludeFolderRoles: STARRED_EXCLUDED_ROLES,
+    unread: true,
+    ...(listPriorityFilter ? { priority: true } : {}),
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
+    groupSenders: false,
+    limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
     folderRole,
@@ -566,7 +580,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, snoozedView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
+  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, snoozedView, starredView, unreadView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -1223,14 +1237,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [assistantUsable, assistantEnabled])
 
-  // A listed message opened in the Unread view stays in it once read; see `keptIds`.
+  // A listed message opened in an unread view stays in it once read; see `keptIds`.
   const keepListed = useCallback((id: string) => {
-    if (filter !== 'unread' || !emails.some((email) => email.id === id)) return
+    if (filter !== 'unread' && !unreadView) return
+    if (!emails.some((email) => email.id === id)) return
     setKept((current) => {
       const ids = current.view === viewKey ? current.ids : NO_IDS
       return ids.includes(id) ? current : { view: viewKey, ids: [...ids, id].slice(-MAX_KEPT) }
     })
-  }, [emails, filter, viewKey])
+  }, [emails, filter, unreadView, viewKey])
   // Activating a message inside the open conversation focuses it for shortcuts,
   // translation, AI summary, and reply without changing the thread session key.
   const activateInThread = useCallback((email: EmailSummary) => {
@@ -1307,6 +1322,29 @@ export function Workbench({ client }: { client: MailxClient }) {
         prefill: { to: [sanitized] },
       })
     },
+    onAddContact: (person, accountId) => {
+      const email = person.address.trim()
+      if (!email) return
+      const fields = {
+        name: person.name?.trim() || email.split('@')[0] || email,
+        email,
+        phone: '',
+        address: '',
+        groupName: '',
+        groupNames: [],
+        company: '',
+        department: '',
+        position: '',
+        role: '',
+        notes: '',
+      }
+      void client.upsertMailContact({ accountId, ...fields })
+        .then(() => {
+          toast.success(t('mail:addressCardContactAdded'))
+          void queryClient.invalidateQueries({ queryKey: addressBookKeys.all })
+        })
+        .catch((cause) => toast.error(t('mail:addressCardContactAddFailed'), { description: errorText(cause) }))
+    },
     onViewContact: (person) => {
       openContactView(person)
       if (oneAtATime) closeReader()
@@ -1343,6 +1381,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }), [
     blockAddress,
     categoryOverrideOf,
+    client,
     closeReader,
     compose,
     contact,
@@ -1359,6 +1398,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     oneAtATime,
     openContactView,
     opened?.accountId,
+    queryClient,
     selectedAccountId,
     setCategoryOverride,
     setPriority,
@@ -1615,6 +1655,13 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const dialog = (
     <>
+      <AddressBookDialog
+        open={contactsOpen}
+        client={client}
+        accountId={selectedAccountId}
+        accounts={displayAccounts.map((account) => ({ id: account.id, displayName: account.displayName, emailAddress: account.emailAddress }))}
+        onClose={() => setContactsOpen(false)}
+      />
       <SettingsDialog
         client={client}
         target={settings}
@@ -1799,6 +1846,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     syncStates: currentSyncStates,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
+    onOpenContacts: () => setContactsOpen(true),
+    contactsActive: contactsOpen,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),

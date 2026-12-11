@@ -52,11 +52,13 @@ mod body_fixture;
 mod draft_bodies;
 mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
+mod address_book;
 mod flags;
 mod local_files;
 mod oauth;
 mod organize;
 mod overview;
+mod rules;
 mod snooze;
 mod translation;
 pub use oauth::{
@@ -258,6 +260,7 @@ impl MailxCore {
             .map(|snap| snap.settings.mail)
             .unwrap_or_default();
         sync.set_global_sync_window(initial_mail.sync_window);
+        pop3.set_poll_interval_seconds(initial_mail.pop3_poll_interval_seconds);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
@@ -1642,6 +1645,11 @@ impl MailxCore {
     pub fn set_activity(&self, activity: Activity) {
         self.sync.set_activity(activity);
         self.pop3.follow_activity(activity);
+    }
+
+    /// Applies a user-chosen POP3 polling interval to every POP3 worker.
+    pub fn set_pop3_poll_interval_seconds(&self, seconds: u32) {
+        self.pop3.set_poll_interval_seconds(seconds);
     }
 
     /// What the sync workers were last told about how the app is used.

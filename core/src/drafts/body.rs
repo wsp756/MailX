@@ -52,6 +52,11 @@ const TAGS: &[&str] = &[
     "mark",
     "img",
 ];
+/// Tables are allowed in authored bodies and source signatures, but not in
+/// quoted mail or visual signatures, which keep the strict historical profile.
+const TABLE_TAGS: &[&str] = &[
+    "table", "caption", "colgroup", "col", "thead", "tbody", "tfoot", "tr", "td", "th",
+];
 const MAX_ALT_CHARS: usize = 256;
 const MAX_IMAGE_EDGE: u32 = 10_000;
 const DROP_CONTENT: &[&str] = &[
@@ -702,10 +707,21 @@ fn normalize_run(raw: &str) -> String {
 }
 
 fn sanitize(html: &str) -> String {
-    sanitize_with_signature(html, true)
+    // A run that still carries a signature marker is a signature that did not
+    // earn its own profile; keep the strict rules there. Ordinary authored
+    // runs may contain tables.
+    let has_signature_marker = Html::parse_fragment(html)
+        .tree
+        .nodes()
+        .filter_map(ElementRef::wrap)
+        .any(|element| {
+            element.value().name() == "div"
+                && element.value().attr("data-mailx-signature").is_some()
+        });
+    sanitize_with_signature(html, true, !has_signature_marker)
 }
 
-fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
+fn sanitize_with_signature(html: &str, allow_signature_block: bool, allow_tables: bool) -> String {
     let mut tag_attrs = [
         ("a", HashSet::from(["href"])),
         ("ol", HashSet::from(["start"])),
@@ -727,6 +743,18 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
         ),
         ("mark", HashSet::from(["data-highlight"])),
         ("img", HashSet::from(["src", "alt", "width", "height"])),
+        (
+            "table",
+            HashSet::from(["border", "cellpadding", "cellspacing", "width", "align"]),
+        ),
+        (
+            "td",
+            HashSet::from(["width", "height", "align", "valign", "colspan", "rowspan"]),
+        ),
+        (
+            "th",
+            HashSet::from(["width", "height", "align", "valign", "colspan", "rowspan"]),
+        ),
     ]
     .into_iter()
     .collect::<HashMap<_, _>>();
@@ -736,8 +764,12 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             HashSet::from(["data-mailx-signature", "data-mailx-signature-mode"]),
         );
     }
+    let mut tags: Vec<&str> = TAGS.to_vec();
+    if allow_tables {
+        tags.extend(TABLE_TAGS.iter().copied());
+    }
     Builder::new()
-        .tags(TAGS.iter().copied().collect())
+        .tags(tags.into_iter().collect())
         .generic_attributes(HashSet::new())
         .tag_attributes(tag_attrs)
         .clean_content_tags(DROP_CONTENT.iter().copied().collect())
@@ -775,6 +807,18 @@ fn sanitize_with_signature(html: &str, allow_signature_block: bool) -> String {
             ("img", "src") => cid_of(value).map(|_| Cow::Borrowed(value)),
             ("img", "alt") => Some(Cow::Owned(image_alt(value))),
             ("img", "width" | "height") => image_edge(value).map(|n| Cow::Owned(n.to_string())),
+            ("table", "border") => bounded_digits(value, 0, 100),
+            ("table", "cellpadding" | "cellspacing") => bounded_digits(value, 0, 1000),
+            ("table" | "td" | "th", "width" | "height") => {
+                signature_dimension(value).map(Cow::Owned)
+            }
+            ("table" | "td" | "th", "align") => alignment(value).map(Cow::Borrowed),
+            ("td" | "th", "valign") => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "top" | "middle" | "bottom" | "baseline"
+            )
+            .then(|| Cow::Borrowed(value.trim())),
+            ("td" | "th", "colspan" | "rowspan") => bounded_digits(value, 1, 1000),
             _ => None,
         })
         .clean(html)
@@ -822,7 +866,7 @@ fn normalize_fragment(
     if html.len() > max_bytes || html.contains('\0') {
         return Err(AppError::validation(field));
     }
-    let clean = sanitize_with_signature(html, false);
+    let clean = sanitize_with_signature(html, false, false);
     let document = Html::parse_fragment(&clean);
     let html = serialize(&document, Mode::Draft, None, usize::MAX, None, None);
     if html.len() > max_bytes {
@@ -925,14 +969,18 @@ fn quote(
     let document = Html::parse_fragment(truncate(html, crate::mail::render::MAX_BODY_BYTES));
     let mut budget = MAX_QUOTE_BYTES;
     loop {
-        let output = sanitize(&serialize(
-            &document,
-            Mode::Quote(locale, keep_images),
-            links,
-            budget,
-            None,
-            images,
-        ));
+        let output = sanitize_with_signature(
+            &serialize(
+                &document,
+                Mode::Quote(locale, keep_images),
+                links,
+                budget,
+                None,
+                images,
+            ),
+            false,
+            false,
+        );
         if output.len() <= MAX_QUOTE_BYTES {
             // Anything the renderer could not fit is a cut too: the loop only
             // stops shrinking once the output fits, so a shrinking budget means
@@ -1257,7 +1305,7 @@ fn serialize_nodes(
             if quoting && matches!(tag, "div" | "td" | "th") && !has_block_children(element) {
                 open.push_str("<p>");
                 close.push_str("</p>");
-            } else if TAGS.contains(&tag)
+            } else if (TAGS.contains(&tag) || (!quoting && TABLE_TAGS.contains(&tag)))
                 && (tag != "div" || signature_attr.is_some())
                 && (tag != "span"
                     || color.is_some()
@@ -1398,6 +1446,8 @@ fn serialize_nodes(
                             "margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex"
                         }
                         "ul" | "ol" => "margin-top:0;margin-bottom:0",
+                        "table" => "border-collapse:collapse;width:100%;margin:8px 0",
+                        "td" | "th" => "border:1px solid #d1d5db;padding:6px 8px;text-align:left;vertical-align:top",
                         "img" => "max-width: 100%; height: auto",
                         _ => "",
                     }
@@ -2287,6 +2337,23 @@ mod tests {
         );
         assert!(html.len() <= MAX_QUOTE_BYTES);
         assert!(html.ends_with("</p></blockquote>"));
+    }
+
+    #[test]
+    fn authored_tables_round_trip_and_project_to_email() {
+        let body = normalize("<table border='1' cellpadding='6'><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Alice</td></tr></tbody></table>")
+            .unwrap();
+        assert!(body.html.contains("<table"), "{}", body.html);
+        assert!(body.html.contains("<th>Name</th>"), "{}", body.html);
+        assert_eq!(normalize(&body.html).unwrap(), body);
+        assert!(
+            body.text.contains("Name") && body.text.contains("Alice"),
+            "{}",
+            body.text
+        );
+        let html = email_document(&body.html);
+        assert!(html.contains("border-collapse:collapse"));
+        assert!(html.contains("border:1px solid #d1d5db"));
     }
 
     #[test]

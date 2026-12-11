@@ -22,7 +22,7 @@ describe('mock account display preferences', () => {
     const content = { to: [], cc: [], bcc: [], subject: '', bodyHtml: '' }
     const draft = await main.createDraft({ ...content, accountId: null, clientMutationId: 'display-order-fallback' })
     expect(draft.accountId).toBe(ids[0])
-    await main.updateSettings({ compose: { defaultAccountId: ids[1], undoSendSeconds: 0, openMode: 'window' }, layout: { accountOrder: ids } })
+    await main.updateSettings({ compose: { defaultAccountId: ids[1], undoSendSeconds: 0, openMode: 'window', ccPinned: false, bccPinned: false }, layout: { accountOrder: ids } })
     expect((await main.createDraft({ ...content, accountId: null, clientMutationId: 'display-order-default' })).accountId).toBe(ids[1])
     expect((await main.getDraft(draft.id)).accountId).toBe(ids[0])
   })
@@ -388,7 +388,7 @@ describe('mock drafts and sending', () => {
 
   it('cancels during the undo window and unlocks the draft', async () => {
     const client = createMockClient({ sendStepMs: 5 })
-    await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 5, openMode: 'window' } })
+    await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 5, openMode: 'window', ccPinned: false, bccPinned: false } })
     const draft = await client.createDraft({ accountId: null, ...content, clientMutationId: 'm1' })
     const draftChanges: string[] = []
     client.onDrafts((change) => draftChanges.push(change.change))

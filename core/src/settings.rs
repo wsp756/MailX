@@ -1137,7 +1137,7 @@ fn repair_translation(value: &mut serde_json::Value) {
 pub const UNDO_SEND_SECONDS: [u32; 5] = [0, 5, 10, 20, 30];
 
 /// Writing and sending mail.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ComposeSettings {
     /// Account used for new mail outside any account's folders; `""` for none.
@@ -1150,6 +1150,24 @@ pub struct ComposeSettings {
     /// Where new mail, replies and continued drafts open. Files written
     /// before the setting existed open a composer window.
     pub open_mode: ComposeOpenMode,
+    /// Keep the Cc row visible while the body is being written, even after
+    /// the body takes focus. Independent of `bcc_pinned`.
+    pub cc_pinned: bool,
+    /// Keep the Bcc row visible while the body is being written, even after
+    /// the body takes focus. Independent of `cc_pinned`.
+    pub bcc_pinned: bool,
+}
+
+impl Default for ComposeSettings {
+    fn default() -> Self {
+        Self {
+            default_account_id: String::new(),
+            undo_send_seconds: 0,
+            open_mode: ComposeOpenMode::Window,
+            cc_pinned: false,
+            bcc_pinned: false,
+        }
+    }
 }
 
 /// Where the composer opens (sending.md section 17.7).
@@ -1262,6 +1280,12 @@ pub struct GeneralSettings {
 }
 
 /// How far back in time each account's folders are synchronized.
+/// Shortest and longest POP3 polling interval a user may choose.
+pub const POP3_POLL_INTERVAL_MIN_SECONDS: u32 = 15;
+pub const POP3_POLL_INTERVAL_MAX_SECONDS: u32 = 3600;
+/// Current built-in POP3 cadence: one round a minute while the app is in front.
+pub const POP3_POLL_INTERVAL_DEFAULT_SECONDS: u32 = 60;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncWindow {
@@ -1346,6 +1370,8 @@ pub struct MailSettings {
     pub trash_verification_mail_after_copy: bool,
     /// Global default synchronization history depth; individual accounts may override.
     pub sync_window: SyncWindow,
+    /// Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts.
+    pub pop3_poll_interval_seconds: u32,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
     /// Action for a left swipe on a message in the mail list. Defaults to archive.
@@ -1371,6 +1397,7 @@ impl Default for MailSettings {
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
+            pop3_poll_interval_seconds: POP3_POLL_INTERVAL_DEFAULT_SECONDS,
             detect_action_items: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
@@ -1518,6 +1545,11 @@ impl AppSettings {
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
         }
+        if !(POP3_POLL_INTERVAL_MIN_SECONDS..=POP3_POLL_INTERVAL_MAX_SECONDS)
+            .contains(&self.mail.pop3_poll_interval_seconds)
+        {
+            return Err(AppError::validation("mail.pop3PollIntervalSeconds"));
+        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)
@@ -1635,6 +1667,8 @@ impl AppSettings {
                 ComposeOpenMode::Invalid => ComposeOpenMode::Window,
                 mode => mode,
             },
+            cc_pinned: self.compose.cc_pinned,
+            bcc_pinned: self.compose.bcc_pinned,
         };
         Self {
             mail: MailSettings {
@@ -1642,6 +1676,10 @@ impl AppSettings {
                     SyncWindow::Invalid => SyncWindow::Days30,
                     window => window,
                 },
+                pop3_poll_interval_seconds: self.mail.pop3_poll_interval_seconds.clamp(
+                    POP3_POLL_INTERVAL_MIN_SECONDS,
+                    POP3_POLL_INTERVAL_MAX_SECONDS,
+                ),
                 ..self.mail
             },
             general: if valid_language(&self.general.language) {
@@ -2319,6 +2357,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("syncWindow");
+                }
+                if mail
+                    .get("pop3PollIntervalSeconds")
+                    .is_some_and(|value| !value.is_u64())
+                {
+                    mail.remove("pop3PollIntervalSeconds");
                 }
             } else {
                 settings.remove("mail");

@@ -3,12 +3,14 @@ import { generateHTML, mergeAttributes, Node, type EditorOptions } from '@tiptap
 import HardBreak from '@tiptap/extension-hard-break'
 import Link from '@tiptap/extension-link'
 import { Markdown } from '@tiptap/markdown'
+import { marked } from 'marked'
 import { DOMParser, Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
+import { TableKit } from '@tiptap/extension-table'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import { isMailTextAlign } from './mail-body-format'
-import { MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { MailCodeBlock, MailFormatPainter, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
 
@@ -251,6 +253,21 @@ export function filterClipboardHtml(html: string): string {
   return template.innerHTML
 }
 
+/** Converts Markdown source into the same mail-safe subset the rest of the editor uses. */
+export function markdownToMailHtml(markdown: string): string {
+  const rendered = String(marked.parse(markdown, { async: false, gfm: true, breaks: true }))
+    .replace(/<h[456]\b/gi, '<h3')
+    .replace(/<\/h[456]>/gi, '</h3>')
+    .replace(/<input\b[^>]*\bchecked\b[^>]*>/gi, '☑ ')
+    .replace(/<input\b[^>]*>/gi, '☐ ')
+  return filterClipboardHtml(rendered)
+}
+
+/** HTML source follows the same boundary as pasted HTML: active content is removed. */
+export function htmlToMailHtml(html: string): string {
+  return filterClipboardHtml(html)
+}
+
 // The official extension supplies parsing/serialization, but no clipboard
 // plugin. This bridge uses its parser and the same mail paste boundary as HTML.
 const MailMarkdown = Markdown.extend({
@@ -303,6 +320,9 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       MailCodeBlock,
       MailListIndent,
       MailLink,
+      TableKit.configure({
+        table: { resizable: false, HTMLAttributes: { border: '1', cellpadding: '6', cellspacing: '0' } },
+      }),
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),
       SignatureBlock,
@@ -314,6 +334,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       MailTextHighlight,
       MailTextFont,
       MailTextSize,
+      MailFormatPainter,
       TemplateVariableNode.configure({ host: variables }),
       FilledVariableMark,
       LinkedVariableMark,

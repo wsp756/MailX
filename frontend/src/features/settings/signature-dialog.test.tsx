@@ -109,7 +109,7 @@ describe('signature dialog text color', () => {
     render(<SignatureDialog client={client} editing={signature} onClose={() => undefined} />)
 
     expect(screen.queryByRole('button', { name: /^段落样式：/ })).toBeNull()
-    expect(screen.queryByRole('button', { name: '高亮' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '文字背景色' })).toBeNull()
 
     const body = await screen.findByRole('textbox', { name: '内容' })
     await userEvent.click(body)

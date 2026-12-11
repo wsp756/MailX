@@ -6,6 +6,7 @@ use ts_rs::TS;
 
 pub mod action_detect;
 pub mod action_items;
+pub mod address_book;
 pub mod body_source;
 pub mod calendar;
 pub mod category;
@@ -14,16 +15,29 @@ pub mod filename;
 pub(crate) mod mbox;
 pub mod preview;
 pub mod render;
+pub mod rules;
 pub mod tags;
 pub mod unsubscribe;
 pub mod verification_code;
 
+pub use address_book::{
+    CreateMailContactRequest, MAX_CONTACT_EMAIL_CHARS, MAX_CONTACT_NAME_CHARS,
+    MAX_CONTACT_NOTES_CHARS, MAX_CONTACT_TEXT_CHARS, MailContact, MailContactFields,
+    UpdateMailContactRequest, UpsertMailContactRequest,
+};
 pub use body_source::{
     BODY_TOKEN_LIFETIME, BodySource, DARK_BODY_CSS, body_dark_css, prune_body_tokens,
     render_body_css,
 };
 pub use category::{
     ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+};
+pub use rules::{
+    ApplyRulesOutcome, ApplyRulesToHistoryRequest, CreateMailRuleRequest, MAX_RULE_PARTS,
+    MAX_RULES_PER_ACCOUNT, MailRule, ReorderMailRulesRequest, RuleAction, RuleActionInput,
+    RuleActionKind, RuleCandidate, RuleCondition, RuleConditionField, RuleConditionInput,
+    RuleConditionOperator, RuleDirection, RuleMatchMode, RuleMessageFields,
+    SetMailRuleEnabledRequest, UpdateMailRuleRequest,
 };
 pub use tags::{
     CreateMailTagRequest, MAX_TAG_BATCH, MAX_TAG_NAME_CHARS, MailTag, ReorderMailTagsRequest,

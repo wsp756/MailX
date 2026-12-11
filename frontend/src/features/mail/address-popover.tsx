@@ -50,6 +50,8 @@ import { SenderAvatar } from './sender-avatar'
 
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
+  /** Saves this address into the account's local address book. */
+  onAddContact?: (person: MailAddress, accountId: string) => void
   onViewContact?: (person: MailAddress) => void
   viewingContact?: string | null
   onSearchAddress?: (address: string) => void
@@ -290,6 +292,7 @@ function AddressPopoverBody({
   const senderBlocked = Boolean(actions?.isBlocked?.(canonical))
   const senderPriority = !senderBlocked && Boolean(actions?.isPriority?.(canonical))
   const ownAddress = Boolean(actions?.isOwnAddress?.(canonical))
+  const canAddContact = Boolean(actions?.onAddContact && canonical && !ownAddress)
   const canPriority = Boolean(actions?.isPriority && actions?.onSetPriority)
   const canUnblock = senderBlocked && Boolean(actions?.onUnblock)
   const canBlock = !senderBlocked && !ownAddress && Boolean(actions?.onBlock)
@@ -468,7 +471,7 @@ function AddressPopoverBody({
         </Button>
       </div>
 
-      {(canCompose || canViewContact || canSearch) && (
+      {(canCompose || canAddContact || canViewContact || canSearch) && (
         <div className="flex flex-col gap-0.5">
           {canCompose && draftRecipient && (
             <ActionRow
@@ -477,6 +480,16 @@ function AddressPopoverBody({
               onClick={(event) => {
                 onClose()
                 actions?.onComposeTo?.(draftRecipient, openIntent(event), accountId)
+              }}
+            />
+          )}
+          {canAddContact && (
+            <ActionRow
+              icon={UserMultiple02Icon}
+              label={t('mail:addressCardAddContact')}
+              onClick={() => {
+                onClose()
+                actions?.onAddContact?.(address, accountId)
               }}
             />
           )}

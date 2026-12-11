@@ -1,0 +1,83 @@
+import { describe, expect, it, vi } from 'vitest'
+import { act, render, screen, waitFor } from '@/test/render'
+import userEvent from '@testing-library/user-event'
+import type { NewMail, NewMailMessage } from '@/generated/accounts'
+import { testClient } from '@/features/accounts/test-fixtures'
+import { NewMailToasts } from './new-mail-toast'
+
+const message = (id: string, name: string, subject: string): NewMailMessage => ({
+  emailId: id,
+  from: { name, address: `${id}@example.com` },
+  subject,
+  receivedAt: '2026-12-10T08:00:00.000Z',
+})
+
+const arrival = (messages: NewMailMessage[]): NewMail => ({
+  accountId: 'acc-1',
+  accountName: '工作邮箱',
+  count: messages.length,
+  messages,
+})
+
+function setup() {
+  let emit: (value: NewMail) => void = () => undefined
+  const client = {
+    ...testClient(),
+    onNewMail: vi.fn((listener: (value: NewMail) => void) => {
+      emit = listener
+      return () => undefined
+    }),
+  }
+  render(<NewMailToasts client={client} />)
+  return { client, emit: (value: NewMail) => act(() => emit(value)) }
+}
+
+describe('new mail toast', () => {
+  it('shows each arrival with its sender and subject, and marks one read', async () => {
+    const { client, emit } = setup()
+    await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
+    emit(arrival([message('e1', '林', '周报'), message('e2', '陈', '周会纪要')]))
+
+    expect(await screen.findByText('周报')).toBeTruthy()
+    // Sender name appears once as the row label (and also as the avatar initial).
+    expect(screen.getAllByText('林').length).toBeGreaterThan(0)
+    expect(screen.getByText('周会纪要')).toBeTruthy()
+    expect(screen.getAllByText('陈').length).toBeGreaterThan(0)
+
+    const markRead = screen.getAllByRole('button', { name: '标为已读' })
+    await userEvent.click(markRead[0])
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e1', 'read', true))
+    expect(client.setFlag).toHaveBeenCalledTimes(1)
+    // The remaining row stays in the digest.
+    expect(screen.getByText('周会纪要')).toBeTruthy()
+  })
+
+  it('keeps only a few rows and offers to mark the hidden remainder read', async () => {
+    const { client, emit } = setup()
+    await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
+    const messages = Array.from({ length: 6 }, (_, index) => message(`e${index}`, `发件人${index}`, `主题${index}`))
+    emit(arrival(messages))
+
+    expect(await screen.findByText('发件人0')).toBeTruthy()
+    expect(screen.getByText('发件人3')).toBeTruthy()
+    expect(screen.queryByText('发件人4')).toBeNull()
+    expect(screen.getByText('还有 2 封新邮件')).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '全部标为已读' }))
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e4', 'read', true))
+    expect(client.setFlag).toHaveBeenCalledWith('e5', 'read', true)
+    expect(screen.queryByText('还有 2 封新邮件')).toBeNull()
+  })
+
+  it('deletes just the arrival whose delete button was clicked', async () => {
+    const { client, emit } = setup()
+    await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
+    emit(arrival([message('e1', '林', '周报'), message('e2', '陈', '周会纪要')]))
+
+    const deletes = screen.getAllByRole('button', { name: '删除' })
+    await userEvent.click(deletes[1])
+    await waitFor(() => expect(client.deleteEmails).toHaveBeenCalledWith(['e2'], false))
+    expect(screen.getByText('周报')).toBeTruthy()
+    expect(screen.queryByText('周会纪要')).toBeNull()
+  })
+})

@@ -65,7 +65,7 @@ async function setup({ mode = 'inline', saved = [], readingMode = 'split' }: { m
     return structuredClone(next)
   })
   client.deleteDraft.mockImplementation(async (id) => { drafts.delete(id) })
-  await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: mode }, layout: { readingMode } })
+  await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: mode, ccPinned: false, bccPinned: false }, layout: { readingMode } })
   client.updateSettings.mockClear()
   const user = userEvent.setup()
   render(withTitleBar(<><Toaster /><Workbench client={client} /></>))

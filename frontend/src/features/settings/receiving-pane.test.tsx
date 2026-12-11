@@ -152,6 +152,19 @@ describe('receiving settings', () => {
     expect(screen.queryByRole('switch', { name: '提前下载近期收件箱邮件' })).not.toBeInTheDocument()
   })
 
+  it('persists the POP3 polling interval', async () => {
+    const { client } = show()
+    const interval = await screen.findByRole('combobox', { name: 'POP3 轮询间隔' })
+    await waitFor(() => expect(interval).toBeEnabled())
+    expect(interval).toHaveTextContent('1 分钟')
+
+    await userEvent.click(interval)
+    await userEvent.click(await screen.findByRole('option', { name: '30 秒' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, pop3PollIntervalSeconds: 30 },
+    }))
+  })
+
   it('shows a centered load error with retry when settings fail to load', async () => {
     const client = testClient()
     client.getSettings.mockRejectedValueOnce(new Error('disk offline'))

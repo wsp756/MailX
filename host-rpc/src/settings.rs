@@ -25,6 +25,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
     let mut prefetch_started = false;
     if changes_mail {
         let window = snapshot.settings.mail.sync_window;
+        let pop3_poll_interval_seconds = snapshot.settings.mail.pop3_poll_interval_seconds;
         let mark_read_on_archive_or_delete = snapshot.settings.mail.mark_read_on_archive_or_delete;
         let unread_counts_main_list_only = snapshot.settings.mail.unread_counts_main_list_only;
         let prefetch = snapshot.settings.mail.prefetch_inbox_bodies;
@@ -35,6 +36,7 @@ pub async fn apply_settings_patch<C: HostRpcContext>(
                 core.set_unread_counts_main_list_only(unread_counts_main_list_only);
                 let changed = core.set_inbox_prefetch(prefetch, revision)?;
                 let _ = core.set_sync_window(window);
+                core.set_pop3_poll_interval_seconds(pop3_poll_interval_seconds);
                 Ok(changed && prefetch)
             })
             .await
