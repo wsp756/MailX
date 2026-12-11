@@ -177,6 +177,9 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     bodyImagePreview: vi.fn<NonNullable<MailxClient['bodyImagePreview']>>().mockResolvedValue(
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
     ),
+    attachmentRead: vi.fn<NonNullable<MailxClient['attachmentRead']>>().mockResolvedValue(
+      new TextEncoder().encode('mock attachment content').buffer,
+    ),
     revealSavedAttachment: vi.fn<MailxClient['revealSavedAttachment']>().mockResolvedValue(undefined),
     openAttachment: vi.fn<NonNullable<MailxClient['openAttachment']>>().mockResolvedValue({
       status: 'saved',

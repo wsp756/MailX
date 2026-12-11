@@ -17,8 +17,9 @@ import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type Mai
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
-import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { classifyAttachmentPreview, classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
+import { AttachmentPreviewDialog } from './attachment-preview-dialog'
 
 type SaveState =
   | { kind: 'idle' }
@@ -113,6 +114,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   const [selected, setSelected] = useState<string[]>([])
   const [save, setSave] = useSaveState()
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+  const [previewDoc, setPreviewDoc] = useState<AttachmentSummary | null>(null)
 
   const loadAttachmentImage = useCallback(async (item: PreviewAttachmentItem) => {
     if (!client.attachmentImagePreview) throw new Error('unavailable')
@@ -146,15 +148,32 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
       setSave({ kind: 'failed', failure: clientFailure(error) })
     })
   }
-  const openPreview = (attachmentId: string) => {
-    const idx = previewableImages.findIndex((item) => item.id === attachmentId)
-    if (idx >= 0) setPreviewIndex(idx)
+  const previewOf = (attachment: AttachmentSummary): { label: string; open: () => void } | null => {
+    const imageIdx = previewableImages.findIndex((item) => item.id === attachment.id)
+    if (imageIdx >= 0) return { label: t('mail:attachmentMenuPreview'), open: () => setPreviewIndex(imageIdx) }
+    if (client.attachmentRead && classifyAttachmentPreview(attachment)) {
+      return { label: t('mail:attachmentMenuPreviewDoc'), open: () => setPreviewDoc(attachment) }
+    }
+    return null
+  }
+  const saveDoc = (attachment: AttachmentSummary) => {
+    client.saveAttachment(emailId, attachment.id).then(
+      (outcome) => setSave(toSavedState(outcome)),
+      (error: unknown) => setSave({ kind: 'failed', failure: clientFailure(error) }),
+    )
+  }
+  const openDocSystem = (attachment: AttachmentSummary) => {
+    if (!client.openAttachment) return
+    client.openAttachment(emailId, attachment.id).then(
+      (outcome) => setSave(toSavedState(outcome)),
+      (error: unknown) => setSave({ kind: 'failed', failure: clientFailure(error) }),
+    )
   }
 
   const items = (
     <ul className="flex flex-wrap gap-2">
       {listed.map((attachment) => {
-        const canPreview = previewableImages.some((item) => item.id === attachment.id)
+        const preview = previewOf(attachment)
         return (
           <AttachmentItem
             key={attachment.id}
@@ -162,7 +181,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             emailId={emailId}
             attachment={attachment}
             directSave={directSave}
-            onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
+            preview={preview}
           />
         )
       })}
@@ -227,16 +246,25 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
           />
         </FailureBoundary>
       )}
+      <AttachmentPreviewDialog
+        client={client}
+        emailId={emailId}
+        attachment={previewDoc}
+        open={previewDoc !== null}
+        onOpenChange={(next) => { if (!next) setPreviewDoc(null) }}
+        onSave={saveDoc}
+        onOpenSystem={client.openAttachment ? openDocSystem : undefined}
+      />
     </section>
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: {
+function AttachmentItem({ client, emailId, attachment, directSave, preview }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
-  onPreview?: () => void
+  preview?: { label: string; open: () => void } | null
 }) {
   useTranslation()
   const filename = attachment.filename || t('mail:unnamedAttachment')
@@ -276,10 +304,10 @@ function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: 
   )
   const row = (
     <div className="flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]">
-      {onPreview ? (
+      {preview ? (
         <button
           type="button"
-          onClick={onPreview}
+          onClick={preview.open}
           aria-label={t('mail:previewAttachment', { filename })}
           title={filename}
           className="flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
@@ -292,12 +320,12 @@ function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: 
         </div>
       )}
       <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
-        {onPreview && (
+        {preview && (
           <button
             type="button"
-            onClick={onPreview}
-            aria-label={t('mail:imagePreviewTitle')}
-            title={t('mail:imagePreviewTitle')}
+            onClick={preview.open}
+            aria-label={preview.label}
+            title={preview.label}
             className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
@@ -349,10 +377,10 @@ function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: 
           onContextMenu={(event) => { anchorContextMenuAt(event, event.currentTarget) }}
         />
         <ContextMenuContent aria-label={filename} className="min-w-48">
-          {onPreview && (
-            <ContextMenuItem onClick={onPreview}>
+          {preview && (
+            <ContextMenuItem onClick={preview.open}>
               <HugeiconsIcon icon={ViewIcon} />
-              {t('mail:attachmentMenuPreview')}
+              {preview.label}
             </ContextMenuItem>
           )}
           <ContextMenuItem disabled={!client.openAttachment} onClick={open}>

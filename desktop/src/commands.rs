@@ -1137,6 +1137,25 @@ struct AttachmentImagePreviewArgs {
     attachment_id: String,
 }
 
+/// Returns the decoded raw bytes of an attachment from the local raw copy, for
+/// in-app previewing of documents (PDF, Word, Excel, text, HTML, Markdown). The
+/// webview already holds the trusted mime/filename metadata; this command only
+/// hands over bytes, keeping the same body-stamp validation as saving/preview.
+#[tauri::command]
+pub(crate) async fn attachments_read(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, AppError> {
+    authorize(&window, "attachments_read")?;
+    let args = parse::<AttachmentImagePreviewArgs>(request.body())?;
+    let core = state.core()?;
+    let file = core
+        .attachment_content(args.email_id, args.attachment_id)
+        .await?;
+    Ok(tauri::ipc::Response::new(file.bytes))
+}
+
 /// Returns a validated, static raster preview (JPEG or PNG) of an image
 /// attachment from the local raw copy for the in-app lightbox.
 #[tauri::command]

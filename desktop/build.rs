@@ -140,6 +140,7 @@ fn main() {
             "attachments_reveal",
             "attachments_preview_image",
             "attachments_open",
+            "attachments_read",
             "emails_preview_body_image",
             "avatars_get",
             "image_cache_clear",

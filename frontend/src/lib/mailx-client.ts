@@ -475,6 +475,8 @@ export interface MailxClient {
   openAttachment?(emailId: string, attachmentId: string): Promise<AttachmentSaveOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Main window. Raw decoded bytes of an attachment for the in-app document preview. */
+  attachmentRead?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
   bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
   /** Deletes cached avatars, site icons and downloaded message images. */
@@ -964,6 +966,14 @@ export function createDesktopClient(): MailxClient {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
         return await invoke<ArrayBuffer>('attachments_preview_image', { emailId, attachmentId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    async attachmentRead(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('attachments_read', { emailId, attachmentId })
       } catch (cause) {
         throw new MailxClientError(rawFailure(cause))
       }

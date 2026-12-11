@@ -53,6 +53,48 @@ function fileExtension(filename: string | null | undefined): string {
   return trimmed.slice(dot + 1).toLowerCase()
 }
 
+/** Formats the in-app document preview can render without a system program. */
+export type AttachmentPreviewKind =
+  | 'pdf'
+  | 'html'
+  | 'markdown'
+  | 'text'
+  | 'docx'
+  | 'spreadsheet'
+
+const DOCX_EXTENSIONS = new Set(['docx'])
+const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd'])
+const HTML_EXTENSIONS = new Set(['html', 'htm', 'xhtml'])
+const SPREADSHEET_PREVIEW_EXTENSIONS = new Set(['xlsx', 'xls', 'csv', 'tsv', 'ods'])
+
+/**
+ * Classifies an attachment for the in-app preview. Images are handled by the
+ * existing lightbox and are intentionally excluded here. `null` means the
+ * format cannot be rendered in-app and should fall back to the system program.
+ */
+export function classifyAttachmentPreview(
+  attachment: Pick<AttachmentSummary, 'filename' | 'mimeType'>,
+): AttachmentPreviewKind | null {
+  const ext = fileExtension(attachment.filename)
+  const mime = (attachment.mimeType || '').trim().toLowerCase()
+
+  if (ext === 'pdf' || mime === 'application/pdf') return 'pdf'
+  if (HTML_EXTENSIONS.has(ext) || mime === 'text/html' || mime === 'application/xhtml+xml') return 'html'
+  if (MARKDOWN_EXTENSIONS.has(ext) || mime === 'text/markdown' || mime === 'text/x-markdown') return 'markdown'
+  if (DOCX_EXTENSIONS.has(ext) || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx'
+  if (
+    SPREADSHEET_PREVIEW_EXTENSIONS.has(ext)
+    || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    || mime === 'application/vnd.ms-excel'
+    || mime === 'text/csv'
+  ) return 'spreadsheet'
+  // Any remaining textual payload can be shown as plain text. SVG is excluded:
+  // it is an active document and would need its own sanitizer.
+  if (ext === 'svg' || mime === 'image/svg+xml') return null
+  if (mime.startsWith('text/') || CODE_EXTENSIONS.has(ext)) return 'text'
+  return null
+}
+
 export function isPreviewableImageAttachment(attachment: Pick<AttachmentSummary, 'filename' | 'mimeType'>): boolean {
   const mime = (attachment.mimeType || '').trim().toLowerCase()
   if (mime === 'image/svg+xml') return false

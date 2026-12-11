@@ -22,6 +22,7 @@
   "allow-attachments-reveal",
   "allow-attachments-preview-image",
   "allow-attachments-open",
+  "allow-attachments-read",
   "allow-emails-preview-body-image",
   "allow-settings-list-system-fonts",
   "allow-settings-pick-download-directory",
