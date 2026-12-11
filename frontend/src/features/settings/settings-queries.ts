@@ -40,6 +40,7 @@ function useSettingsSection<K extends keyof AppSettings>(client: MailxClient, se
       // Layout is shared by account ordering and independent width writers in
       // multiple windows. Let the core merge only the fields actually edited.
       if (section === 'layout') return client.updateSettings({ layout: change as Partial<LayoutSettings> })
+      if (section === 'profiles') return client.updateSettings({ profiles: change as SettingsPatch['profiles'] })
       const current = committedSettings(queryClient)?.[section]
       return client.updateSettings({ [section]: { ...defaults, ...current, ...change } } as SettingsPatch)
     },
@@ -63,6 +64,7 @@ export const DEFAULT_SECURITY: SecuritySettings = {
 }
 export const useUpdateSecurity = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY)
 export const useUpdateSecurityImmediate = (client: MailxClient) => useSettingsSection(client, 'security', DEFAULT_SECURITY, false)
+export const useUpdateProfiles = (client: MailxClient) => useSettingsSection(client, 'profiles', { profiles: [], activeProfileId: null, shortcutSlots: [] }, false)
 export const useUpdateLayout = (client: MailxClient) => useSettingsSection(client, 'layout', DEFAULT_LAYOUT)
 export const useUpdateNotifications = (client: MailxClient) => useSettingsSection(client, 'notifications', DEFAULT_NOTIFICATIONS)
 export const useUpdateBadge = (client: MailxClient) => useSettingsSection(client, 'badge', DEFAULT_BADGE)
@@ -83,7 +85,7 @@ export const DEFAULT_ASSISTANT: AssistantSettings = {
 /** The core ignores `consented` in a write; consent changes only through the assistant's own commands. */
 export const useUpdateAssistant = (client: MailxClient) => useSettingsSection(client, 'assistant', DEFAULT_ASSISTANT)
 export const useUpdateMailSettings = (client: MailxClient) => useSettingsSection(client, 'mail', DEFAULT_MAIL_SETTINGS, false)
-export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
+export const useUpdateGeneral = (client: MailxClient) => useSettingsSection(client, 'general', { language: 'system', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'now', downloadDirectory: null, askDownloadLocation: true }, false)
 
 export function usePickDownloadDirectory(client: MailxClient) {
   const queryClient = useQueryClient()

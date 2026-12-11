@@ -95,7 +95,7 @@ const clearAction: FormatAction = {
     // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
     if (tr.selection.empty) tr.setStoredMarks([])
     return true
-  }).unsetMailTextAlign().run(),
+  }).unsetMailTextAlign().unsetMailIndent().run(),
 }
 
 const formatPainterAction: FormatAction = {
@@ -139,6 +139,7 @@ export function MailFormatToolbar({
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
+  const leadingSlotEl = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const linkComposing = useRef(false)
@@ -154,23 +155,28 @@ export function MailFormatToolbar({
 
   const state = useEditorState({
     editor,
-    selector: ({ editor: current }) => current && !current.isDestroyed ? {
-      active: [...markActions, ...listActions, quoteAction, ...codeActions]
-        .filter((action) => action.mark && current.isActive(action.mark))
-        .map((action) => action.mark),
-      link: current.isActive('link'),
-      heading: ([1, 2, 3] as const).find((level) => current.isActive('heading', { level })) ?? 0,
-      align: current.isActive({ textAlign: 'center' }) ? 'center' : current.isActive({ textAlign: 'right' }) ? 'right' : 'left',
-      color: selectionMarkState(current, 'mailColor', 'color'),
-      highlight: selectionMarkState(current, 'mailHighlight', 'highlight'),
-      font: selectionMarkState(current, 'mailFont', 'font'),
-      size: selectionMarkState(current, 'mailSize', 'size'),
-      painter: isMailFormatPainterActive(current),
-      canIndent: current.can().sinkListItem('listItem'),
-      canOutdent: current.can().liftListItem('listItem'),
-      undo: current.can().undo(),
-      redo: current.can().redo(),
-    } : null,
+    selector: ({ editor: current }) => {
+      if (!current || current.isDestroyed) return null
+      const inList = current.isActive('listItem')
+      return {
+        active: [...markActions, ...listActions, quoteAction, ...codeActions]
+          .filter((action) => action.mark && current.isActive(action.mark))
+          .map((action) => action.mark),
+        link: current.isActive('link'),
+        heading: ([1, 2, 3] as const).find((level) => current.isActive('heading', { level })) ?? 0,
+        align: current.isActive({ textAlign: 'center' }) ? 'center' : current.isActive({ textAlign: 'right' }) ? 'right' : 'left',
+        color: selectionMarkState(current, 'mailColor', 'color'),
+        highlight: selectionMarkState(current, 'mailHighlight', 'highlight'),
+        font: selectionMarkState(current, 'mailFont', 'font'),
+        size: selectionMarkState(current, 'mailSize', 'size'),
+        painter: isMailFormatPainterActive(current),
+        inList,
+        canIndent: inList ? current.can().sinkListItem('listItem') : current.can().indentMailBlock(),
+        canOutdent: inList ? current.can().liftListItem('listItem') : current.can().outdentMailBlock(),
+        undo: current.can().undo(),
+        redo: current.can().redo(),
+      }
+    },
   })
 
   // Close stale popups whenever the document changes underneath (e.g. conflict reload).
@@ -219,7 +225,11 @@ export function MailFormatToolbar({
   useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !popup.current?.contains(event.target) && !toolbarEl.current?.contains(event.target)) {
+      if (
+        event.target instanceof Node
+        && !popup.current?.contains(event.target)
+        && (!toolbarEl.current?.contains(event.target) || Boolean(leadingSlotEl.current?.contains(event.target)))
+      ) {
         setLinkPopup(null)
         setMoreOpen(false)
         setFormatPopup(null)
@@ -356,25 +366,39 @@ export function MailFormatToolbar({
     <>
       <IconButton
         label={t('composer:toolbar.indent')}
-        tip={t('composer:toolbar.indentShortcut')}
+        tip={state?.inList ? t('composer:toolbar.indentListShortcut') : t('composer:toolbar.indentShortcut', { mod: MOD_KEY })}
         size="icon-sm"
         disabled={readOnly || !state?.canIndent}
         role={inMenu ? 'menuitem' : undefined}
         className="mail-format-button"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => { dismissPopups(); if (editor?.isEditable) { editor.view.focus(); editor.commands.sinkListItem('listItem') } }}
+        onClick={() => {
+          dismissPopups()
+          if (editor?.isEditable) {
+            editor.view.focus()
+            if (editor.isActive('listItem')) editor.commands.sinkListItem('listItem')
+            else editor.commands.indentMailBlock()
+          }
+        }}
       >
         <HugeiconsIcon icon={ListIndentIncreaseIcon} strokeWidth={1.8} aria-hidden="true" />
       </IconButton>
       <IconButton
         label={t('composer:toolbar.outdent')}
-        tip={t('composer:toolbar.outdentShortcut')}
+        tip={state?.inList ? t('composer:toolbar.outdentListShortcut') : t('composer:toolbar.outdentShortcut', { mod: MOD_KEY })}
         size="icon-sm"
         disabled={readOnly || !state?.canOutdent}
         role={inMenu ? 'menuitem' : undefined}
         className="mail-format-button"
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => { dismissPopups(); if (editor?.isEditable) { editor.view.focus(); editor.commands.liftListItem('listItem') } }}
+        onClick={() => {
+          dismissPopups()
+          if (editor?.isEditable) {
+            editor.view.focus()
+            if (editor.isActive('listItem')) editor.commands.liftListItem('listItem')
+            else editor.commands.outdentMailBlock()
+          }
+        }}
       >
         <HugeiconsIcon icon={ListIndentDecreaseIcon} strokeWidth={1.8} aria-hidden="true" />
       </IconButton>
@@ -509,7 +533,11 @@ export function MailFormatToolbar({
   return (
     <>
       <div ref={toolbarEl} role="toolbar" aria-label={t('composer:toolbar.format')} data-preset={preset} className="mail-format-toolbar">
-        {leadingSlot}
+        {leadingSlot && (
+          <div ref={leadingSlotEl} className="contents" onPointerDownCapture={dismissPopups}>
+            {leadingSlot}
+          </div>
+        )}
         {showParagraph && (
           <div className="mail-format-group">
             <IconButton

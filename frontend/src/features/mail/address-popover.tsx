@@ -53,9 +53,9 @@ export type AddressActions = {
   /** Saves this address into the account's local address book. */
   onAddContact?: (person: MailAddress, accountId: string) => void
   onViewContact?: (person: MailAddress) => void
-  viewingContact?: string | null
+  viewingContact?: string | { address: string; senderName?: string | null } | null
   onSearchAddress?: (address: string) => void
-  isAggregated?: (address: string) => boolean
+  isAggregated?: (target: MailAddress | string) => boolean
   onAggregate?: (person: MailAddress, aggregate: boolean) => void
   isPriority?: (address: string) => boolean
   onSetPriority?: (person: MailAddress, priority: boolean) => void
@@ -284,9 +284,17 @@ function AddressPopoverBody({
   const name = address.name?.trim() || null
   const draftRecipient = sanitizeDraftRecipient(address)
   const canCompose = Boolean(actions?.onComposeTo && draftRecipient)
-  const canViewContact = Boolean(
-    actions?.onViewContact && canonicalLower !== actions.viewingContact?.trim().toLowerCase(),
-  )
+  const viewingAddr = typeof actions?.viewingContact === 'string'
+    ? actions.viewingContact.trim().toLowerCase()
+    : actions?.viewingContact?.address.trim().toLowerCase() ?? null
+  const viewingSender = typeof actions?.viewingContact === 'object' && actions.viewingContact !== null
+    ? (actions.viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
+    : null
+  const currentSenderKey = name?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const sameViewedContact = viewingAddr !== null
+    && canonicalLower === viewingAddr
+    && (viewingSender === null || viewingSender === currentSenderKey)
+  const canViewContact = Boolean(actions?.onViewContact && !sameViewedContact)
   const canSearch = Boolean(actions?.onSearchAddress)
   const canAggregate = Boolean(actions?.isAggregated && actions?.onAggregate)
   const senderBlocked = Boolean(actions?.isBlocked?.(canonical))
@@ -541,7 +549,7 @@ function AddressPopoverBody({
             icon={UserMultiple02Icon}
             label={t('mail:addressCardGroupMail')}
             hint={t('mail:addressCardGroupHint')}
-            checked={actions.isAggregated!(canonical)}
+            checked={actions.isAggregated!(address)}
             onCheckedChange={(checked) => actions.onAggregate!(address, checked)}
           />
         )}

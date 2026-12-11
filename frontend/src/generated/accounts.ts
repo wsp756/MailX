@@ -1,6 +1,6 @@
 // Generated from Rust by `cargo run -p mailx-core --example export_types`. Do not edit.
 
-export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
+export type ErrorCode = "validation" | "notFound" | "conflict" | "idempotencyConflict" | "draftLocked" | "senderUnavailable" | "forbidden" | "alreadySending" | "confirmationRequired" | "authoritativeDestroyConfirmationRequired" | "alreadyDeleting" | "alreadyMoving" | "bodyNotCached" | "attachmentTooLarge" | "tooManyAttachments" | "unsupportedImage" | "unsupported" | "oauthNetwork" | "oauthProxy" | "oauthTls" | "oauthRateLimited" | "oauthServerUnavailable" | "oauthTimeout" | "oauthAuthorizationDenied" | "oauthSessionExpired" | "oauthInvalidResponse" | "oauthReauthorizationRequired" | "oauthMailboxRefused" | "oauthUsePersonalEntry" | "oauthUseOrganizationEntry" | "translationNotConfigured" | "translationConsentRequired" | "translationKeyRejected" | "translationQuotaExceeded" | "translationRateLimited" | "translationNetwork" | "translationProxy" | "translationTimeout" | "translationUnavailable" | "translationInvalidResponse" | "translationLanguageUnsupported" | "translationTooLarge" | "translationCancelled" | "aiNotConfigured" | "aiKeyRejected" | "aiQuotaExceeded" | "aiModelNotFound" | "aiRateLimited" | "aiRequestRejected" | "aiUnavailable" | "aiNetwork" | "aiProxy" | "aiTimeout" | "aiInvalidResponse" | "assistantDisabled" | "assistantBusy" | "assistantContextFull" | "syncNotConfigured" | "syncLocked" | "syncPassphraseInvalid" | "syncVaultIncompatible" | "syncCorruptData" | "syncRemoteConflict" | "syncAuthFailed" | "syncNetwork" | "syncProxy" | "syncTls" | "syncCertificate" | "syncTimeout" | "syncUnavailable" | "storageUnavailable" | "storageIncompatible" | "alreadyOpen" | "secretStoreLocked" | "secretStoreUnavailable" | "secretMissing" | "coreNotReady" | "internal";
 
 export type AppError = { code: ErrorCode, message: string, field: string | null,
 /**
@@ -436,7 +436,21 @@ export type SenderGroup = {
 /**
  * Normalized (ASCII lowercase) sender address.
  */
-address: string, total: number, unread: number, };
+address: string,
+/**
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * Effective display title (`customName` -> rule `senderName` ->
+ * single-sender `from_name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * User-defined custom display name for this group, if set.
+ */
+customName?: string, total: number, unread: number, };
 
 export type ContactAggregation = {
 /**
@@ -444,13 +458,64 @@ export type ContactAggregation = {
  */
 address: string,
 /**
- * Display name of the newest visible message from this address.
+ * Display name of the newest visible message matching this rule.
  */
 name: string | null,
 /**
- * Visible messages from this address in every account, outside junk and trash.
+ * Trimmed sender display name when scoped to `(address + senderName)`;
+ * `None` for address-wide rules.
+ */
+senderName?: string,
+/**
+ * User-defined custom display name, if set.
+ */
+customName?: string,
+/**
+ * Effective display title (`customName` -> `senderName` -> single-sender
+ * `name`, or `address` when multi-sender).
+ */
+displayName?: string,
+/**
+ * True when the underlying `address` has multiple distinct non-empty sender names.
+ */
+multiSenderAddress?: boolean,
+/**
+ * Visible messages matching this rule in every account, outside junk and trash.
  */
 messageCount: number, latestReceivedAt: string | null, createdAt: string, };
+
+export type SavedContactAggregation = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string, senderName?: string, customName?: string, };
+
+export type ContactSenderPreview = {
+/**
+ * Normalized (ASCII lowercase) sender address.
+ */
+address: string,
+/**
+ * Up to five recent distinct non-empty display names seen on this address.
+ */
+distinctSenderNames: Array<string>,
+/**
+ * Total distinct non-empty display names seen on this address (capped at 50).
+ */
+distinctSenderCount: number,
+/**
+ * True when the address has multiple senders, existing sub-sender rules,
+ * or matches a shared notification relay address with an individual sender name.
+ */
+isSharedAddress: boolean,
+/**
+ * Count of existing sub-sender (`address + senderName`) aggregation rules on this address.
+ */
+existingSubRuleCount: number,
+/**
+ * True if an address-wide aggregation rule currently exists on this address.
+ */
+hasAddressRule: boolean, };
 
 export type SenderRuleState = { isPriority: boolean, isBlocked: boolean, categoryOverride?: MailCategory, showInMainList?: boolean, };
 
@@ -485,6 +550,10 @@ senders: Array<string>, };
 export type CategoryUnreadCounts = { notifications: number, newsletters: number, };
 
 export type ArchiveInboxCategoryRequest = { category: MailCategory, accountId?: string,
+/**
+ * Omit for all accounts. An empty list matches no accounts.
+ */
+accountIds?: Array<string> | null,
 /**
  * When true, archive only folded items (excluding main-list passthrough items).
  */
@@ -628,6 +697,11 @@ starred: boolean | null, priority?: boolean | null, blocked?: BlockedScope | nul
  */
 fromAddress: string | null,
 /**
+ * Optional sender display name filter paired with `from_address` (trimmed,
+ * ASCII case-insensitive). Rejected when `from_address` is `None`.
+ */
+fromSenderName?: string | null,
+/**
  * Collapse messages of aggregated senders into one row each. Ignored in
  * a text search and together with `from_address`.
  */
@@ -662,7 +736,11 @@ since: string | null,
  * Day `i` runs to the next start, the last day to now. Omitted or `null`
  * asks for no activity section.
  */
-dayStarts?: Array<string>, };
+dayStarts?: Array<string>,
+/**
+ * Omitted or null includes all accounts. An empty selection includes none.
+ */
+accountIds?: Array<string> | null, };
 
 export type AccountMailCount = { accountId: string, count: number, };
 
@@ -1157,6 +1235,8 @@ export type SupportedLocale = "zh-CN" | "en";
 
 export type CloseBehavior = "ask" | "background" | "quit";
 
+export type UpdateSource = "github" | "cnb";
+
 export type StartupView = "inbox" | "now";
 
 export type GeneralSettings = { language: LanguagePreference,
@@ -1165,6 +1245,11 @@ export type GeneralSettings = { language: LanguagePreference,
  * exit. Update checks always run; the desktop never restarts by itself.
  */
 autoUpdate: boolean,
+/**
+ * Preferred host for desktop update checks and downloads (`github` by
+ * default, or `cnb` mirror); the other source acts as fallback.
+ */
+updateSource: UpdateSource,
 /**
  * Ask until the user chooses whether closing should keep MailX running.
  * The desktop host applies platform and tray availability constraints.
@@ -1260,9 +1345,27 @@ focusedInbox?: boolean,
  */
 unreadCountsMainListOnly?: boolean, };
 
-export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, };
+export type MailProfile = { id: string, name: string, color: string, accountIds: string[], defaultSenderAccountId: string | null, };
 
-export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, };
+export type ProfilesSettings = { profiles: Array<MailProfile>,
+/**
+ * `None` selects the built-in All Accounts view.
+ */
+activeProfileId: string | null,
+/**
+ * Index zero is Command-1. Empty positions keep their number after deletion.
+ */
+shortcutSlots: (string | null)[], };
+
+export type ProfilesSettingsPatch = { profiles?: Array<MailProfile>,
+/**
+ * Omit to preserve the current selection. Send null to select All Accounts.
+ */
+activeProfileId?: string | null, shortcutSlots?: (string | null)[], };
+
+export type AppSettings = { general: GeneralSettings, mail: MailSettings, appearance: AppearanceSettings, security: SecuritySettings, layout: LayoutSettings, notifications: NotificationSettings, badge: BadgeSettings, compose: ComposeSettings, mcp: McpSettings, translation: TranslationSettings, assistant: AssistantSettings, now: NowSettings, profiles: ProfilesSettings, };
+
+export type SettingsPatch = { general?: GeneralSettings, mail?: MailSettings, appearance?: AppearanceSettings, security?: SecuritySettings, layout?: LayoutSettingsPatch, notifications?: NotificationSettings, badge?: BadgeSettings, compose?: ComposeSettings, translation?: TranslationSettings, assistant?: AssistantSettings, now?: NowSettings, profiles?: ProfilesSettingsPatch, };
 
 export type SettingsSnapshot = { settings: AppSettings,
 /**
@@ -2264,7 +2367,7 @@ export type CachedEmailActionItems = { items: Array<DetectedActionItem>,
  */
 updatedAt: string, };
 
-export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard";
+export type UiArea = "app" | "readingPane" | "summary" | "actionItems" | "verificationCode" | "translation" | "imageStatus" | "providerHelp" | "assistant" | "contactCard" | "e2eeSync";
 
 export type StartRun = { kind: RunKind, };
 
@@ -2533,3 +2636,49 @@ export type ConversationDetail = { id: string, title: string, createdAt: string,
 export type ConversationChange = "saved" | "deleted" | "cleared";
 
 export type ConversationsChanged = { conversationId: string | null, change: ConversationChange, };
+
+export type E2eeSyncCategories = { accounts: boolean,
+/**
+ * Explicitly opt-in: syncs non-OAuth passwords and API keys as separate records.
+ */
+secrets: boolean, composeAssets: boolean, organize: boolean, preferences: boolean, };
+
+export type E2eeBackendKind = "webdav" | "s3" | "githubGist" | "gitee" | "gitea" | "gitlab" | "cnb";
+
+export type E2eeDocumentSource = "cloudSync" | "manualBackup" | "safetySnapshot";
+
+export type E2eeBackendConfigInput = { "kind": "webdav", url: string, remotePath: string, username: string, password: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, secretAccessKey: SecretUpdate, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, apiUrl: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitee", gistId: string, filename: string, apiUrl: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitea", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitlab", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "cnb", serverUrl: string, repo: string, filePath: string, token: SecretUpdate, allowInsecureHttp: boolean, trustedCertificate: string | null, };
+
+export type E2eeBackendSummary = { "kind": "webdav", url: string, remotePath: string, username: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "s3", endpoint: string, region: string, bucket: string, prefix: string, accessKeyId: string, credentialConfigured: boolean, pathStyle: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "githubGist", gistId: string, filename: string, apiUrl: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitee", gistId: string, filename: string, apiUrl: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitea", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "gitlab", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, } | { "kind": "cnb", serverUrl: string, repo: string, filePath: string, credentialConfigured: boolean, allowInsecureHttp: boolean, trustedCertificate: string | null, };
+
+export type E2eeSyncConfigInput = { backend: E2eeBackendConfigInput | null, categories: E2eeSyncCategories, autoSync: boolean, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestInput = { backend: E2eeBackendConfigInput, route: ServiceRoute, routePassword: SecretUpdate, };
+
+export type E2eeConnectionTestResult = { reachable: boolean, remoteVaultExists: boolean, remoteVaultId: string | null, remoteFormatVersion?: number, remoteAppVersion: string | null, remoteUpdatedAtMs?: number, remoteIncompatibleFormat: boolean, certificateRejected: CertificateDetails | null, error: AppError | null, };
+
+export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
+
+export type E2eeSetupOrUnlockRequest = { passphrase: string, confirmMerge: E2eeMergeStrategy | null, };
+
+export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
+
+export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatus, } | { "state": "needsMergeConfirmation", preview: E2eeMergePreview, };
+
+export type E2eeChangePassphraseRequest = { currentPassphrase?: string, newPassphrase: string, };
+
+export type E2eeSyncPhase = "unconfigured" | "locked" | "idle" | "debouncing" | "syncing" | "error";
+
+export type E2eeSyncStatus = { phase: E2eeSyncPhase, autoSync: boolean, categories: E2eeSyncCategories, backend: E2eeBackendSummary | null, route: ServiceRoute, routePasswordConfigured: boolean, deviceId: string | null, vaultId: string | null, remoteAppVersion: string | null, remoteUpdatedByDevice: string | null, remoteUpdatedAtMs?: number, pendingChanges: number, lastSyncAt: string | null, lastError: AppError | null, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, skippedAttachmentsCount: number, };
+
+export type E2eeBackupExportRequest = { passphrase: string, includeSecrets: boolean, };
+
+export type E2eePickedBackup = { backupToken: string, fileName: string, sizeBytes: number, };
+
+export type E2eeBackupPreviewRequest = { backupToken: string, passphrase: string, };
+
+export type E2eeBackupImportRequest = { backupToken: string, passphrase: string, strategy: E2eeMergeStrategy, };
+
+export type E2eeBackupImportOutcome = { appliedRecords: number, accountsNeedingOauth: Array<string>, accountsNeedingSecurityConfirmation: Array<string>, };
+
+export type E2eeSyncChanged = { status: E2eeSyncStatus, appliedRecords: number, settingsRevision?: number, };

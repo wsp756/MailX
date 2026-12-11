@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod assistant;
 mod now;
+mod profiles;
 pub use assistant::{
     ActionItemSettings, AssistantMode, AssistantSendMode, AssistantSettings, EmailSummarySettings,
     MAX_INSTRUCTIONS_CHARS, MAX_SUMMARY_SENDERS, SummaryLanguage, SummaryStyle,
@@ -28,6 +29,7 @@ use assistant::{canonical_address, repair_assistant};
 
 use now::repair_now;
 pub use now::{NowArrangement, NowSettings};
+pub use profiles::{MailProfile, ProfilesSettings, ProfilesSettingsPatch};
 
 pub const SETTINGS_FILE_NAME: &str = "settings.json";
 const BACKUP_FILE_NAME: &str = "settings.json.bak";
@@ -1232,6 +1234,15 @@ pub enum CloseBehavior {
     Quit,
 }
 
+/// Preferred host for desktop update checks and downloads; the other acts as fallback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateSource {
+    #[default]
+    Github,
+    Cnb,
+}
+
 /// The view the main window opens with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1252,6 +1263,9 @@ pub struct GeneralSettings {
     /// Download new versions automatically and install on a normal application
     /// exit. Update checks always run; the desktop never restarts by itself.
     pub auto_update: bool,
+    /// Preferred host for desktop update checks and downloads (`github` by
+    /// default, or `cnb` mirror); the other source acts as fallback.
+    pub update_source: UpdateSource,
     /// Ask until the user chooses whether closing should keep MailX running.
     /// The desktop host applies platform and tray availability constraints.
     pub close_behavior: CloseBehavior,
@@ -1423,6 +1437,7 @@ impl Default for GeneralSettings {
         Self {
             language: "system".into(),
             auto_update: true,
+            update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
@@ -1478,6 +1493,8 @@ pub struct SettingsPatch {
     pub assistant: Option<AssistantSettings>,
     #[ts(optional)]
     pub now: Option<NowSettings>,
+    #[ts(optional)]
+    pub profiles: Option<ProfilesSettingsPatch>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1495,6 +1512,7 @@ pub struct AppSettings {
     pub translation: TranslationSettings,
     pub assistant: AssistantSettings,
     pub now: NowSettings,
+    pub profiles: ProfilesSettings,
     /// Only the AI commands change it; `SettingsPatch` has no such field. The
     /// interface reads it through `ai_state`, so it is not part of the
     /// generated settings type.
@@ -1625,6 +1643,7 @@ impl AppSettings {
             compose,
             mcp: self.mcp,
             now: self.now.normalized(),
+            profiles: self.profiles.normalized()?,
             translation: self.translation.normalized()?,
             assistant: self.assistant.normalized()?,
             ai: self.ai.normalized()?,
@@ -1704,6 +1723,7 @@ impl AppSettings {
             compose,
             mcp: self.mcp,
             now: self.now.normalized(),
+            profiles: self.profiles.normalized().unwrap_or_default(),
             translation: self.translation.sanitized(),
             assistant: self.assistant.sanitized(),
             ai: self.ai.sanitized(),
@@ -1883,7 +1903,7 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 
@@ -2029,6 +2049,10 @@ impl SettingsStore {
                 None => state.settings.assistant.clone(),
             },
             now: patch.now.unwrap_or_else(|| state.settings.now.clone()),
+            profiles: match patch.profiles {
+                Some(profiles) => profiles.merge(&state.settings.profiles)?,
+                None => state.settings.profiles.clone(),
+            },
             ai: state.settings.ai.clone(),
         }
         .normalized()?;
@@ -2040,6 +2064,28 @@ impl SettingsStore {
             recovered: false,
         };
         Ok((previous_security, state.snapshot(self.system_locale)))
+    }
+
+    /// Removes a deleted account from profiles and clears that sender default.
+    pub fn remove_account_from_profiles(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<SettingsSnapshot>, AppError> {
+        let account_id =
+            Uuid::parse_str(account_id).map_err(|_| AppError::validation("accountId"))?;
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut settings = state.settings.clone();
+        if !settings.profiles.remove_account(account_id) {
+            return Ok(None);
+        }
+        write_file(&self.directory, &settings)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings,
+            stored: true,
+            recovered: false,
+        };
+        Ok(Some(state.snapshot(self.system_locale)))
     }
 
     /// Remembers the native close prompt's choice without replacing a general
@@ -2190,6 +2236,54 @@ impl SettingsStore {
             recovered: false,
         };
         Ok(result)
+    }
+
+    /// Applies cross-device synced preference groups while keeping strictly
+    /// device-local settings (`layout`, `mcp`, `notifications`, `badge`,
+    /// `general.download_directory`, `translation.route`, `ai.route`) untouched.
+    pub(crate) fn apply_synced_settings(
+        &self,
+        mutate: impl FnOnce(&mut AppSettings),
+    ) -> Result<SettingsSnapshot, AppError> {
+        let mut state = self.state.lock().map_err(|_| storage_error())?;
+        let mut next = state.settings.clone();
+        let local_download_dir = state.settings.general.download_directory.clone();
+        let local_close_behavior = state.settings.general.close_behavior;
+        let local_release_ui = state.settings.general.release_ui_in_background;
+        let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
+        let local_hide_dock = state.settings.general.hide_dock_in_background;
+        let local_silent_start = state.settings.general.silent_start;
+        let local_layout = state.settings.layout.clone();
+        let local_mcp = state.settings.mcp;
+        let local_notifications = state.settings.notifications.clone();
+        let local_badge = state.settings.badge.clone();
+        let local_translation_route = state.settings.translation.route.clone();
+        let local_ai_route = state.settings.ai.route.clone();
+
+        mutate(&mut next);
+
+        next.general.download_directory = local_download_dir;
+        next.general.close_behavior = local_close_behavior;
+        next.general.release_ui_in_background = local_release_ui;
+        next.general.show_menu_bar_icon = local_menu_bar_icon;
+        next.general.hide_dock_in_background = local_hide_dock;
+        next.general.silent_start = local_silent_start;
+        next.layout = local_layout;
+        next.mcp = local_mcp;
+        next.notifications = local_notifications;
+        next.badge = local_badge;
+        next.translation.route = local_translation_route;
+        next.ai.route = local_ai_route;
+
+        let normalized = next.normalized()?;
+        write_file(&self.directory, &normalized)?;
+        *state = State {
+            revision: state.revision.saturating_add(1),
+            settings: normalized,
+            stored: true,
+            recovered: false,
+        };
+        Ok(state.snapshot(self.system_locale))
     }
 
     /// Changes only the `assistant` section under the store lock; used by the
@@ -2403,6 +2497,11 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 settings.remove("now");
             }
         }
+        if settings.get("profiles").is_some_and(|profiles| {
+            serde_json::from_value::<ProfilesSettings>(profiles.clone()).is_err()
+        }) {
+            settings.remove("profiles");
+        }
         if let Some(assistant) = settings.get_mut("assistant") {
             if assistant.is_object() {
                 repair_assistant(assistant);
@@ -2473,6 +2572,11 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     }) {
                         general.remove("startupView");
                     }
+                    if general.get("updateSource").is_some_and(|value| {
+                        serde_json::from_value::<UpdateSource>(value.clone()).is_err()
+                    }) {
+                        general.remove("updateSource");
+                    }
                 }
             }
         }
@@ -2489,6 +2593,9 @@ fn write_file(directory: &Path, settings: &AppSettings) -> Result<(), AppError> 
     })
     .map_err(|_| AppError::new(ErrorCode::Internal))?;
     text.push('\n');
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(storage_error());
+    }
     let temporary = directory.join(format!(".{SETTINGS_FILE_NAME}.{}.tmp", Uuid::new_v4()));
     let result = (|| {
         let mut file = OpenOptions::new()

@@ -129,7 +129,9 @@ import type {
   EmailSelection,
   FlagBatchOutcome,
   ContactAggregation,
+  ContactSenderPreview,
   ContactSuggestion,
+  SavedContactAggregation,
   SenderRuleState,
   SenderRulesSnapshot,
   MailOverview,
@@ -141,6 +143,20 @@ import type {
   TranslationStatus,
   TranslationTest,
   DiscoverEwsSettings,
+  E2eeBackupExportRequest,
+  E2eeBackupImportOutcome,
+  E2eeBackupImportRequest,
+  E2eeBackupPreviewRequest,
+  E2eeChangePassphraseRequest,
+  E2eeConnectionTestInput,
+  E2eeConnectionTestResult,
+  E2eeMergePreview,
+  E2eePickedBackup,
+  E2eeSetupOrUnlockOutcome,
+  E2eeSetupOrUnlockRequest,
+  E2eeSyncChanged,
+  E2eeSyncConfigInput,
+  E2eeSyncStatus,
   EwsSettingsDiscovery,
   UiArea,
 } from '@/generated/accounts'
@@ -197,6 +213,11 @@ export interface AutostartSnapshot {
   enabled: boolean
   available: boolean
 }
+
+export type BodyImageSource =
+  | { kind: 'part'; cid: string }
+  | { kind: 'partIndex'; index: number }
+  | { kind: 'remote'; index: number }
 
 export type AttachmentSaveOutcome =
   | {
@@ -342,7 +363,7 @@ export interface MailxClient {
   /** Adds and/or removes local tags on up to 500 messages at once. */
   setEmailTags(request: SetEmailTagsRequest, partial?: boolean): Promise<SetEmailTagsOutcome>
   /** Lists all local mail tags in display order with unread and total counts. */
-  listMailTags(): Promise<MailTag[]>
+  listMailTags(accountIds?: string[] | null): Promise<MailTag[]>
   /** Creates a local mail tag. */
   createMailTag(request: CreateMailTagRequest): Promise<MailTag>
   /** Renames and/or recolors a local mail tag. */
@@ -376,7 +397,7 @@ export interface MailxClient {
   /** Adds an address-book entry from a mail address, updating an existing email. */
   upsertMailContact(request: CreateMailContactRequest): Promise<MailContact>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
-  markScopeRead(scope: MarkReadScope): Promise<MarkScopeReadOutcome>
+  markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
   selectEmails(query: EmailListQuery): Promise<EmailSelection>
   /** Global priority and blocked sender rules alongside own addresses. */
@@ -390,8 +411,23 @@ export interface MailxClient {
   ): Promise<SenderRuleState>
   /** The senders whose mail collapses into one row in inbox lists, with their visible message counts. */
   listContactAggregations(): Promise<ContactAggregation[]>
-  /** Starts or stops aggregating a sender address (case-insensitive, all accounts); idempotent. */
-  setContactAggregation(address: string, aggregated: boolean): Promise<void>
+  /**
+   * Starts, updates, or stops aggregating a sender address or `(address + senderName)`
+   * pair across all accounts, returning the replaced/removed rules for single-step undo.
+   */
+  setContactAggregation(
+    address: string,
+    aggregated: boolean,
+    options?: { senderName?: string | null; customName?: string | null },
+  ): Promise<SavedContactAggregation[]>
+  /** Updates or clears the local custom display name of an existing aggregation rule. */
+  renameContactAggregation(
+    address: string,
+    customName: string | null,
+    senderName?: string | null,
+  ): Promise<ContactAggregation>
+  /** Inspects distinct sender names and active rules on `address` before choosing scope. */
+  inspectContactAggregation(address: string, senderName?: string | null): Promise<ContactSenderPreview>
   /**
    * Recipient suggestions for a composer address field, from mail already on this device:
    * people you wrote to first. `limit` defaults to 8, at most 20; a blank query returns none.
@@ -435,6 +471,10 @@ export interface MailxClient {
   saveAttachment(emailId: string, attachmentId: string, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Reveals a recently saved attachment in the system file manager using an opaque token. */
   revealSavedAttachment(token: string): Promise<void>
+  /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
+  attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
+  /** Main window. Validated raster image bound to an active body document token for the lightbox. */
+  bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -795,6 +835,27 @@ export interface MailxClient {
   onMcpStatus(listener: (status: McpStatus) => void): () => void
   /** Every change of the update state. */
   onUpdateState(listener: (snapshot: UpdateSnapshot) => void): () => void
+
+  // --- End-to-End Encrypted Config Sync & Backup (docs/architecture/e2ee-sync.md) ---
+  e2eeSyncStatus(): Promise<E2eeSyncStatus>
+  e2eeSyncSaveConfig(request: E2eeSyncConfigInput): Promise<E2eeSyncStatus>
+  e2eeSyncTestConnection(request: E2eeConnectionTestInput): Promise<E2eeConnectionTestResult>
+  e2eeSyncSetupOrUnlock(request: E2eeSetupOrUnlockRequest): Promise<E2eeSetupOrUnlockOutcome>
+  e2eeSyncRunNow(): Promise<E2eeSyncStatus>
+  e2eeSyncRestoreFromRemote(): Promise<E2eeSyncStatus>
+  e2eeSyncLock(): Promise<E2eeSyncStatus>
+  e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
+  e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>
+  e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
+  onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
+  /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
+  e2eeBackupExport(request: E2eeBackupExportRequest): Promise<LocalSaveOutcome>
+  /** Desktop native open dialog: stages a `.mailxbak` file behind an opaque token. */
+  e2eeBackupPick(): Promise<E2eePickedBackup | null>
+  /** Decrypts a staged `.mailxbak` file and previews counts without writing local state. */
+  e2eeBackupPreview(request: E2eeBackupPreviewRequest): Promise<E2eeMergePreview>
+  /** Imports a staged `.mailxbak` file using the chosen merge strategy. */
+  e2eeBackupImport(request: E2eeBackupImportRequest): Promise<E2eeBackupImportOutcome>
 }
 
 /** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
@@ -889,6 +950,22 @@ export function createDesktopClient(): MailxClient {
     saveAttachment: (emailId, attachmentId, options) =>
       call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, attachmentId, prompt: true } : { emailId, attachmentId }),
     revealSavedAttachment: (token) => call<void>('attachments_reveal', { token }),
+    async attachmentImagePreview(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('attachments_preview_image', { emailId, attachmentId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    async bodyImagePreview({ emailId, documentToken, source }) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('emails_preview_body_image', { emailId, documentToken, source })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
 
     // --- Desktop Event Transport & Body Sandbox ---
     // The desktop host delivers events over IPC with no resumable stream.
@@ -1045,6 +1122,12 @@ export function createDesktopClient(): MailxClient {
     diagnoseMcp: () => call<McpDiagnostic>('mcp_diagnose'),
     reportUiFailure: (area) => call<void>('diagnostics_report_ui_failure', { area }),
     onMcpStatus: (listener) => subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
+
+    // --- Desktop Native Encrypted Backup Dialogs ---
+    e2eeBackupExport: (request) => call<LocalSaveOutcome>('e2ee_backup_export', { request }),
+    e2eeBackupPick: () => call<E2eePickedBackup | null>('e2ee_backup_pick'),
+    e2eeBackupPreview: (request) => call<E2eeMergePreview>('e2ee_backup_preview', { request }),
+    e2eeBackupImport: (request) => call<E2eeBackupImportOutcome>('e2ee_backup_import', { request }),
   }
 }
 

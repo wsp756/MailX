@@ -10,6 +10,7 @@ fn appearance(accent_color: &str, interface_font: &str) -> AppSettings {
         notifications: NotificationSettings::default(),
         badge: BadgeSettings::default(),
         now: NowSettings::default(),
+        profiles: ProfilesSettings::default(),
         mcp: McpSettings::default(),
         compose: ComposeSettings::default(),
         translation: TranslationSettings::default(),
@@ -102,6 +103,270 @@ fn missing_file_yields_defaults_without_creating_anything() {
     assert!(!snapshot.stored);
     assert!(!snapshot.recovered);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn profiles_persist_switches_and_keep_empty_profile_after_account_removal() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let open = || SettingsStore::open(directory.path()).unwrap();
+    let store = open();
+    assert_eq!(
+        store.get().unwrap().settings.profiles,
+        ProfilesSettings::default()
+    );
+
+    let id = Uuid::new_v4();
+    let account_id = Uuid::new_v4();
+    let patch = |value| serde_json::from_value::<SettingsPatch>(value).unwrap();
+    let make_patch = serde_json::json!({"profiles":{
+        "activeProfileId": id,
+        "profiles":[{
+            "id": id,
+            "name": " Work ",
+            "color": "#2563EB",
+            "accountIds": [account_id, account_id],
+            "defaultSenderAccountId": account_id
+        }]
+    }});
+    let saved = store.patch(patch(make_patch)).unwrap().settings.profiles;
+    assert_eq!(saved.active_profile_id, Some(id));
+    assert_eq!(saved.profiles[0].account_ids, [account_id]);
+    assert_eq!(saved.profiles[0].name, "Work");
+    assert_eq!(saved.profiles[0].color, "#2563eb");
+    let store = open();
+    let snapshot = store.get().unwrap();
+    assert_eq!(snapshot.settings.profiles, saved);
+    assert_eq!(snapshot.settings.appearance.theme, ThemeMode::Dark);
+    assert!(!snapshot.recovered);
+
+    let mut renamed = saved.profiles.clone();
+    renamed[0].name = "Office".into();
+    let snapshot = store
+        .patch(patch(serde_json::json!({"profiles":{"profiles":renamed}})))
+        .unwrap();
+    assert_eq!(snapshot.settings.profiles.active_profile_id, Some(id));
+
+    let cleaned = store
+        .remove_account_from_profiles(&account_id.to_string())
+        .unwrap()
+        .unwrap()
+        .settings
+        .profiles;
+    assert_eq!(cleaned.active_profile_id, Some(id));
+    assert_eq!(cleaned.profiles[0].name, "Office");
+    assert!(cleaned.profiles[0].account_ids.is_empty());
+    assert!(cleaned.profiles[0].default_sender_account_id.is_none());
+    assert_eq!(open().get().unwrap().settings.profiles, cleaned);
+
+    let snapshot = store
+        .patch(patch(
+            serde_json::json!({"profiles":{"activeProfileId":null}}),
+        ))
+        .unwrap();
+    assert!(snapshot.settings.profiles.active_profile_id.is_none());
+    assert_eq!(snapshot.settings.profiles.profiles, cleaned.profiles);
+    let snapshot = store
+        .patch(patch(
+            serde_json::json!({"profiles":{"activeProfileId":id}}),
+        ))
+        .unwrap();
+    assert_eq!(snapshot.settings.profiles.active_profile_id, Some(id));
+    let snapshot = store
+        .patch(patch(serde_json::json!({"profiles":{"profiles":[]}})))
+        .unwrap();
+    assert!(snapshot.settings.profiles.profiles.is_empty());
+    assert_eq!(snapshot.settings.profiles.active_profile_id, None);
+    assert_eq!(snapshot.settings.profiles.shortcut_slots, [None]);
+}
+
+#[test]
+fn profile_shortcut_slots_survive_legacy_upgrade_reorder_and_restart() {
+    let directory = TempDir::new().unwrap();
+    let account = Uuid::new_v4();
+    let profiles: Vec<_> = (0..7)
+        .map(|i| MailProfile {
+            id: Uuid::new_v4(),
+            name: format!("Profile {i}"),
+            color: "#2563eb".into(),
+            account_ids: vec![account],
+            default_sender_account_id: None,
+        })
+        .collect();
+    let original_slots: Vec<_> = profiles.iter().take(6).map(|p| Some(p.id)).collect();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        serde_json::json!({"version":1,"settings":{"profiles":{"profiles":profiles}}}).to_string(),
+    )
+    .unwrap();
+    let open = || SettingsStore::open(directory.path()).unwrap();
+    let store = open();
+    assert_eq!(
+        store.get().unwrap().settings.profiles.shortcut_slots,
+        original_slots
+    );
+
+    let mut reordered = profiles.clone();
+    reordered.reverse();
+    reordered[5].name = "Renamed".into();
+    let patch = |value| {
+        serde_json::from_value::<SettingsPatch>(serde_json::json!({"profiles":value})).unwrap()
+    };
+    let snapshot = store
+        .patch(patch(serde_json::json!({"profiles":reordered})))
+        .unwrap();
+    assert_eq!(snapshot.settings.profiles.shortcut_slots, original_slots);
+    let store = open();
+    assert_eq!(
+        store.get().unwrap().settings.profiles,
+        snapshot.settings.profiles
+    );
+
+    reordered.retain(|p| p.id != profiles[1].id);
+    reordered.push(MailProfile {
+        id: Uuid::new_v4(),
+        name: "New profile".into(),
+        ..profiles[1].clone()
+    });
+    let mut vacant_slots = original_slots;
+    vacant_slots[1] = None;
+    let snapshot = store
+        .patch(patch(serde_json::json!({"profiles":reordered})))
+        .unwrap();
+    assert_eq!(snapshot.settings.profiles.shortcut_slots, vacant_slots);
+    for invalid in [
+        vec![Some(profiles[0].id), Some(profiles[0].id)],
+        vec![Some(profiles[1].id)],
+        vec![None; 7],
+    ] {
+        let err = store
+            .patch(patch(serde_json::json!({"shortcutSlots":invalid})))
+            .unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("profiles.shortcutSlots"));
+        assert_eq!(store.get().unwrap().revision, snapshot.revision);
+    }
+
+    vacant_slots[1] = Some(profiles[6].id);
+    store
+        .patch(patch(serde_json::json!({"shortcutSlots":vacant_slots})))
+        .unwrap();
+    assert_eq!(
+        open().get().unwrap().settings.profiles.shortcut_slots,
+        vacant_slots
+    );
+    let shortened = store
+        .patch(patch(serde_json::json!({"shortcutSlots":[]})))
+        .unwrap();
+    assert_eq!(shortened.settings.profiles.shortcut_slots, [None; 6]);
+}
+
+#[test]
+fn invalid_profile_patches_leave_settings_untouched() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let account_id = Uuid::new_v4();
+    let profile = MailProfile {
+        id: Uuid::new_v4(),
+        name: "Work".into(),
+        color: "#2563eb".into(),
+        account_ids: vec![account_id],
+        default_sender_account_id: None,
+    };
+    let revision = store.get().unwrap().revision;
+    for (profiles, field) in [
+        (
+            vec![MailProfile {
+                name: " ".into(),
+                ..profile.clone()
+            }],
+            "profiles.name",
+        ),
+        (
+            vec![MailProfile {
+                name: "all accounts".into(),
+                ..profile.clone()
+            }],
+            "profiles.name",
+        ),
+        (
+            vec![
+                profile.clone(),
+                MailProfile {
+                    id: Uuid::new_v4(),
+                    name: "WORK".into(),
+                    ..profile.clone()
+                },
+            ],
+            "profiles.name",
+        ),
+        (
+            vec![
+                profile.clone(),
+                MailProfile {
+                    name: "Other".into(),
+                    ..profile.clone()
+                },
+            ],
+            "profiles.id",
+        ),
+        (
+            vec![MailProfile {
+                color: "currentColor".into(),
+                ..profile.clone()
+            }],
+            "profiles.color",
+        ),
+        (
+            vec![MailProfile {
+                account_ids: vec![],
+                ..profile.clone()
+            }],
+            "profiles.accountIds",
+        ),
+        (
+            vec![MailProfile {
+                default_sender_account_id: Some(Uuid::new_v4()),
+                ..profile.clone()
+            }],
+            "profiles.defaultSenderAccountId",
+        ),
+    ] {
+        let error = store
+            .patch(SettingsPatch {
+                profiles: Some(ProfilesSettingsPatch {
+                    profiles: Some(profiles),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(error.field.as_deref(), Some(field));
+    }
+    let snapshot = store.get().unwrap();
+    assert_eq!(snapshot.revision, revision);
+    assert!(!snapshot.stored);
+    assert_eq!(snapshot.settings.profiles, ProfilesSettings::default());
+}
+
+#[test]
+fn malformed_saved_profiles_preserve_unrelated_preferences() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"profiles":{"profiles":false},"appearance":{"theme":"dark"}}}"#,
+    )
+    .unwrap();
+    let snapshot = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(snapshot.settings.profiles, ProfilesSettings::default());
+    assert_eq!(snapshot.settings.appearance.theme, ThemeMode::Dark);
+    assert!(!snapshot.recovered);
 }
 
 #[test]
@@ -620,8 +885,8 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "direct" } },
-                "general": { "language": "system", "autoUpdate": true, "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
-                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "pop3PollIntervalSeconds": 60, "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
+                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
                     "accentColor": "",
@@ -655,6 +920,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
+                "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
                 "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "ccPinned": false, "bccPinned": false },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
@@ -1956,6 +2222,7 @@ fn saved_background_preferences_recover_independently() {
             GeneralSettings {
                 language: language.into(),
                 auto_update,
+                update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
@@ -1975,6 +2242,7 @@ fn saved_background_preferences_recover_independently() {
         general: GeneralSettings {
             language: "invalid".into(),
             auto_update: false,
+            update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
             show_menu_bar_icon: true,
@@ -2154,6 +2422,71 @@ fn startup_view_defaults_to_now_recovers_and_persists() {
     assert!(
         serde_json::from_value::<SettingsPatch>(
             serde_json::json!({"general": {"startupView": "home"}})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn update_source_defaults_to_github_recovers_and_persists() {
+    for (value, expected) in [
+        (
+            serde_json::json!({"language": "en", "showMenuBarIcon": false}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": "invalid"}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": 1}),
+            UpdateSource::Github,
+        ),
+        (
+            serde_json::json!({"language": "en", "updateSource": "cnb"}),
+            UpdateSource::Cnb,
+        ),
+    ] {
+        let directory = TempDir::new().unwrap();
+        fs::write(
+            directory.path().join(SETTINGS_FILE_NAME),
+            serde_json::json!({"version":1,"settings":{"general":value,"appearance":{"theme":"dark"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::open(directory.path()).unwrap();
+        let snapshot = store.get().unwrap();
+        assert_eq!(snapshot.settings.general.update_source, expected, "{value}");
+        assert_eq!(snapshot.settings.general.language, "en");
+        assert_eq!(snapshot.settings.appearance.theme, ThemeMode::Dark);
+        assert!(!snapshot.recovered);
+    }
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let snapshot = store.get().unwrap();
+    assert_eq!(
+        snapshot.settings.general.update_source,
+        UpdateSource::Github
+    );
+    let mut general = snapshot.settings.general;
+    general.update_source = UpdateSource::Cnb;
+    store
+        .patch(SettingsPatch {
+            general: Some(general),
+            ..Default::default()
+        })
+        .unwrap();
+    let persisted: serde_json::Value =
+        serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
+    assert_eq!(persisted["settings"]["general"]["updateSource"], "cnb");
+    let restored = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(restored.settings.general.update_source, UpdateSource::Cnb);
+    assert!(
+        serde_json::from_value::<SettingsPatch>(
+            serde_json::json!({"general": {"updateSource": "invalid"}})
         )
         .is_err()
     );

@@ -100,7 +100,6 @@ pub(crate) fn url_allowed(url: &tauri::Url) -> bool {
 
 /// Commands only the main window may call.
 const MAIN_ONLY: &[&str] = &[
-    "diagnostics_report_ui_failure",
     "app_get_startup_status",
     "app_retry_startup",
     "app_get_lifecycle",
@@ -198,10 +197,14 @@ const MAIN_ONLY: &[&str] = &[
     "address_book_upsert",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
+    "contacts_rename_aggregation",
+    "contacts_inspect_aggregation",
     "contacts_list_sender_rules",
     "contacts_set_sender_rule",
     "attachments_save",
     "attachments_reveal",
+    "attachments_preview_image",
+    "emails_preview_body_image",
     "avatars_get",
     "image_cache_clear",
     "translation_status",
@@ -314,6 +317,20 @@ const MAIN_ONLY: &[&str] = &[
     "mcp_agent_setup",
     "mcp_agent_remove",
     "mcp_diagnose",
+    "e2ee_sync_status",
+    "e2ee_sync_save_config",
+    "e2ee_sync_test_connection",
+    "e2ee_sync_setup_or_unlock",
+    "e2ee_sync_run_now",
+    "e2ee_sync_restore_from_remote",
+    "e2ee_sync_lock",
+    "e2ee_sync_disconnect",
+    "e2ee_sync_change_passphrase",
+    "e2ee_sync_clear_remote_secrets",
+    "e2ee_backup_export",
+    "e2ee_backup_pick",
+    "e2ee_backup_preview",
+    "e2ee_backup_import",
 ];
 
 /// Commands both kinds may call.
@@ -359,6 +376,8 @@ const BOTH: &[&str] = &[
     "links_open_external",
     // Files dropped on the window: a composer's own draft, or main's inline one.
     "attachments_add_dropped",
+    // FailureBoundary diagnostics (area name only, never mail content).
+    "diagnostics_report_ui_failure",
 ];
 
 /// Commands only a composer window may call.
@@ -679,6 +698,8 @@ mod tests {
             ("links_kind", true, false),
             ("attachments_save", true, false),
             ("attachments_reveal", true, false),
+            ("attachments_preview_image", true, false),
+            ("emails_preview_body_image", true, false),
             ("avatars_get", true, false),
             ("image_cache_clear", true, false),
             ("translation_status", true, false),
@@ -769,6 +790,8 @@ mod tests {
             ("address_book_upsert", true, false),
             ("contacts_list_aggregations", true, false),
             ("contacts_set_aggregation", true, false),
+            ("contacts_rename_aggregation", true, false),
+            ("contacts_inspect_aggregation", true, false),
             ("contacts_list_sender_rules", true, false),
             ("contacts_set_sender_rule", true, false),
             ("contacts_suggest", true, true),
@@ -869,7 +892,21 @@ mod tests {
             ("updater_cancel", true, false),
             ("updater_restart", true, false),
             ("links_open_external", true, true),
-            ("diagnostics_report_ui_failure", true, false),
+            ("diagnostics_report_ui_failure", true, true),
+            ("e2ee_sync_status", true, false),
+            ("e2ee_sync_save_config", true, false),
+            ("e2ee_sync_test_connection", true, false),
+            ("e2ee_sync_setup_or_unlock", true, false),
+            ("e2ee_sync_run_now", true, false),
+            ("e2ee_sync_restore_from_remote", true, false),
+            ("e2ee_sync_lock", true, false),
+            ("e2ee_sync_disconnect", true, false),
+            ("e2ee_sync_change_passphrase", true, false),
+            ("e2ee_sync_clear_remote_secrets", true, false),
+            ("e2ee_backup_export", true, false),
+            ("e2ee_backup_pick", true, false),
+            ("e2ee_backup_preview", true, false),
+            ("e2ee_backup_import", true, false),
         ];
         for (command, by_main, by_composer) in table {
             assert_eq!(command_allowed(main, command), by_main, "main {command}");
