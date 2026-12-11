@@ -610,6 +610,7 @@ describe('MailBodyEditor', () => {
     const body = await screen.findByRole('textbox', { name: '正文' })
     expect(body.querySelector('table')).not.toBeNull()
     expect(body.querySelectorAll('tr')).toHaveLength(3)
+  })
 
   it('supports paragraph and heading block indentation via toolbar, shortcuts, Backspace, clear formatting, and list conversion', async () => {
     renderEditor('<p>First</p><h2>Heading</h2>')
