@@ -2632,6 +2632,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ]).buffer,
     revealSavedAttachment: async () => undefined,
+    openAttachment: async () => ({
+      status: 'saved' as const,
+      revealToken: 'mock-open-file',
+      usedDefaultDirectory: true,
+      fallbackFromMissingDirectory: false,
+    }),
     clearImageCache: async () => undefined,
     translationStatus: async (emailId) => translationStatusOf(emailId),
     async translateEmail(emailId, targetLanguage) {

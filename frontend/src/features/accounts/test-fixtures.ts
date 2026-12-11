@@ -178,6 +178,12 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
       new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]).buffer,
     ),
     revealSavedAttachment: vi.fn<MailxClient['revealSavedAttachment']>().mockResolvedValue(undefined),
+    openAttachment: vi.fn<NonNullable<MailxClient['openAttachment']>>().mockResolvedValue({
+      status: 'saved',
+      revealToken: 'reveal-open-1',
+      usedDefaultDirectory: true,
+      fallbackFromMissingDirectory: false,
+    }),
     clearImageCache: vi.fn<MailxClient['clearImageCache']>().mockResolvedValue(undefined),
     translationStatus: vi.fn<MailxClient['translationStatus']>().mockImplementation(async (emailId) => ({ emailId, targetLanguage: 'en', detectedLanguage: null, detectionReliable: false, suggested: false, autoTranslate: false, translation: null })),
     translateEmail: vi.fn<MailxClient['translateEmail']>().mockRejectedValue(new Error('not configured')),

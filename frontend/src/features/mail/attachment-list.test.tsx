@@ -36,6 +36,22 @@ function setup(save?: (client: ReturnType<typeof testClient>) => void) {
 afterEach(() => vi.useRealTimers())
 
 describe('attachment list', () => {
+  it('opens an attachment with the system program without saving it first', async () => {
+    const client = setup()
+    await userEvent.click(screen.getAllByRole('button', { name: '打开查看' })[0])
+    expect(client.openAttachment).toHaveBeenCalledWith('mail-1', report.id)
+    expect(client.saveAttachment).not.toHaveBeenCalled()
+    expect(await screen.findByText('在文件夹中显示')).toBeInTheDocument()
+  })
+
+  it('reports a failure when opening the attachment is rejected', async () => {
+    setup((mock) => mock.openAttachment.mockRejectedValue(new MailxClientError({
+      code: 'storageUnavailable', field: null, message: 'open failed detail',
+    })))
+    await userEvent.click(screen.getAllByRole('button', { name: '打开查看' })[0])
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法读写本地数据')
+  })
+
   it('switches existing labels and failures without changing attachment data or saving again', async () => {
     const client = setup((mock) => mock.saveAttachment.mockRejectedValue(new MailxClientError({
       code: 'storageUnavailable', field: null, message: 'legacy message must not be shown',

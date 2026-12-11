@@ -3,6 +3,7 @@
 mod action_items;
 mod app_menu;
 mod assistant;
+mod attachment_preview;
 mod attachment_save;
 mod auto_copy;
 mod autostart;
@@ -478,6 +479,7 @@ fn main() {
             commands::attachments_save,
             commands::attachments_reveal,
             commands::attachments_preview_image,
+            commands::attachments_open,
             commands::emails_preview_body_image,
             commands::avatars_get,
             commands::image_cache_clear,

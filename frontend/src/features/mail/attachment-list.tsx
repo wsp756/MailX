@@ -4,6 +4,9 @@ import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
+import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
+import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
+import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
 import { FailureBoundary } from '@/components/failure-boundary'
@@ -255,6 +258,14 @@ function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: 
       setState({ kind: 'failed', failure: clientFailure(error) })
     })
   }
+  const open = () => {
+    if (busy || !client.openAttachment) return
+    setState({ kind: 'saving' })
+    client.openAttachment(emailId, attachment.id).then(
+      (outcome) => setState(toSavedState(outcome)),
+      (error: unknown) => setState({ kind: 'failed', failure: clientFailure(error) }),
+    )
+  }
   const icon = state.kind === 'saved' ? Tick02Icon : state.kind === 'failed' ? Alert02Icon : Download04Icon
   const labelContent = (
     <>
@@ -263,63 +274,111 @@ function AttachmentItem({ client, emailId, attachment, directSave, onPreview }: 
       <span className="shrink-0 text-muted-foreground tabular-nums">{formatSize(attachment.size)}</span>
     </>
   )
-  return (
-    <li className="flex max-w-full flex-col gap-1">
-      <div className="flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]">
-        {onPreview ? (
+  const row = (
+    <div className="flex max-w-full items-center gap-1.5 rounded-lg bg-muted/55 py-1.5 pr-1.5 pl-2.5 text-xs transition-colors hover:bg-muted/85 dark:bg-white/[0.05] dark:hover:bg-white/[0.09]">
+      {onPreview ? (
+        <button
+          type="button"
+          onClick={onPreview}
+          aria-label={t('mail:previewAttachment', { filename })}
+          title={filename}
+          className="flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
+        >
+          {labelContent}
+        </button>
+      ) : (
+        <div className="flex min-w-0 items-center gap-2" title={filename}>
+          {labelContent}
+        </div>
+      )}
+      <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
+        {onPreview && (
           <button
             type="button"
             onClick={onPreview}
-            aria-label={t('mail:previewAttachment', { filename })}
-            title={filename}
-            className="flex min-w-0 items-center gap-2 rounded-sm text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
+            aria-label={t('mail:imagePreviewTitle')}
+            title={t('mail:imagePreviewTitle')}
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            {labelContent}
+            <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
           </button>
-        ) : (
-          <div className="flex min-w-0 items-center gap-2">
-            {labelContent}
-          </div>
         )}
-        <div className="ml-0.5 flex shrink-0 items-center gap-0.5">
-          {onPreview && (
-            <button
-              type="button"
-              onClick={onPreview}
-              aria-label={t('mail:imagePreviewTitle')}
-              title={t('mail:imagePreviewTitle')}
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-            >
-              <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
-            </button>
+        <button
+          type="button"
+          onClick={open}
+          disabled={busy || !client.openAttachment}
+          aria-label={t('mail:attachmentMenuOpen')}
+          title={t('mail:attachmentMenuOpenHint')}
+          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
+        >
+          <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => save(false)}
+          disabled={busy}
+          aria-label={t('mail:saveAttachment', { filename })}
+          title={directSave ? t('mail:saveToDefaultFolder') : t('mail:saveTo')}
+          className={cn(
+            'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
+            state.kind === 'failed' && 'text-destructive',
           )}
+        >
+          {busy ? <Spinner className="size-3.5" aria-label={t('mail:saving')} /> : <HugeiconsIcon icon={icon} className="size-3.5" />}
+        </button>
+        {directSave && (
           <button
             type="button"
-            onClick={() => save(false)}
+            onClick={() => save(true)}
             disabled={busy}
-            aria-label={t('mail:saveAttachment', { filename })}
-            title={directSave ? t('mail:saveToDefaultFolder') : t('mail:saveTo')}
-            className={cn(
-              'flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none',
-              state.kind === 'failed' && 'text-destructive',
-            )}
+            aria-label={t('mail:saveAttachmentAs', { filename })}
+            title={t('mail:saveTo')}
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
           >
-            {busy ? <Spinner className="size-3.5" aria-label={t('mail:saving')} /> : <HugeiconsIcon icon={icon} className="size-3.5" />}
+            <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
           </button>
-          {directSave && (
-            <button
-              type="button"
-              onClick={() => save(true)}
-              disabled={busy}
-              aria-label={t('mail:saveAttachmentAs', { filename })}
-              title={t('mail:saveTo')}
-              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none"
-            >
-              <HugeiconsIcon icon={Folder01Icon} className="size-3.5" />
-            </button>
-          )}
-        </div>
+        )}
       </div>
+    </div>
+  )
+  return (
+    <li className="flex max-w-full flex-col gap-1">
+      <ContextMenuPrimitive.Root>
+        <ContextMenuPrimitive.Trigger
+          render={row}
+          onContextMenu={(event) => { anchorContextMenuAt(event, event.currentTarget) }}
+        />
+        <ContextMenuContent aria-label={filename} className="min-w-48">
+          {onPreview && (
+            <ContextMenuItem onClick={onPreview}>
+              <HugeiconsIcon icon={ViewIcon} />
+              {t('mail:attachmentMenuPreview')}
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem disabled={!client.openAttachment} onClick={open}>
+            <HugeiconsIcon icon={ViewIcon} />
+            {t('mail:attachmentMenuOpen')}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem disabled={busy} onClick={() => save(false)}>
+            <HugeiconsIcon icon={Download04Icon} />
+            {t('mail:attachmentMenuSave')}
+          </ContextMenuItem>
+          <ContextMenuItem disabled={busy} onClick={() => save(true)}>
+            <HugeiconsIcon icon={Folder01Icon} />
+            {t('mail:attachmentMenuSaveAs')}
+          </ContextMenuItem>
+          {state.kind === 'saved' && state.revealToken && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => reveal(state.revealToken!)}>
+                <HugeiconsIcon icon={Folder01Icon} />
+                {t('mail:showInFolder')}
+              </ContextMenuItem>
+            </>
+          )}
+        </ContextMenuContent>
+      </ContextMenuPrimitive.Root>
       {state.kind === 'saved' && <SavedStatus state={state} onReveal={reveal} className="px-1" />}
       {state.kind === 'started' && <DownloadStarted className="px-1" />}
       {state.kind === 'failed' && <span role="alert" className="px-1 text-xs text-destructive">{errorText(state.failure)}</span>}
