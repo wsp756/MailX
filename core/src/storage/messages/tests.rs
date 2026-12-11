@@ -289,6 +289,44 @@ fn ready_queries_return_safe_body_metadata_preview_and_non_inline_attachments() 
 }
 
 #[test]
+fn legacy_inline_attachment_without_content_id_is_returned_as_a_file() {
+    let mut f = setup();
+    put(&mut f, &[record(9)]);
+    let id = f.service.list_emails(&inbox_query()).unwrap().items[0]
+        .id
+        .clone();
+    f.db.execute(
+        "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text,
+         sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, ?2, 20, 'body', '<p>body</p>', 1, '[]', 0, 0, '2026-12-11')",
+        params![id, "b".repeat(64)],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts(message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 4, NULL, ?2, 'application/pdf', 929729, 1)",
+        params![id, "K米组织架构调整及聘任决定.pdf"],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE messages SET body_state = 'ready' WHERE id = ?1",
+        [&id],
+    )
+    .unwrap();
+    let detail = f.service.get_email(&id).unwrap();
+    let pdf = detail
+        .attachments
+        .iter()
+        .find(|part| part.filename.contains("K米"))
+        .expect("the previously cached PDF is still returned");
+    assert!(
+        !pdf.is_inline,
+        "a named file without Content-ID must show in the attachment list"
+    );
+    assert_eq!(pdf.size, 929729);
+}
+
+#[test]
 fn failed_and_in_progress_queries_never_expose_previous_ready_content() {
     use crate::mail::BodyFailureCode;
 

@@ -651,6 +651,25 @@ fn attachment_labelled_parts_and_cid_case_differences_still_resolve() {
 }
 
 #[test]
+fn inline_named_binary_without_cid_is_an_attachment_not_a_body_asset() {
+    let raw = email(
+        "multipart/related; boundary=m",
+        "--m\r\nContent-Type: text/html\r\n\r\n<p>see attachment</p>\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: inline; filename=\"notice.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m--\r\n",
+    );
+    let result = render(&raw, "owner").unwrap();
+    let pdf = result
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("notice.pdf"))
+        .expect("the inline PDF part is parsed");
+    assert!(pdf.content_id.is_none());
+    assert!(
+        !pdf.is_inline,
+        "a named file without Content-ID is not a body asset"
+    );
+}
+
+#[test]
 fn relative_and_content_location_references_resolve_to_parts() {
     let raw = email(
         "multipart/related; boundary=m",

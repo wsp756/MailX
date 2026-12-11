@@ -1893,7 +1893,7 @@ impl Storage {
                     list_unsubscribe = extracted;
                 }
                 let mut statement = self.db.prepare(
-                    "SELECT part_index, filename, mime_type, size, is_inline FROM message_parts
+                    "SELECT part_index, filename, mime_type, size, is_inline, content_id FROM message_parts
                      WHERE message_id = ?1 ORDER BY part_index",
                 )?;
                 let attachments = statement
@@ -1909,12 +1909,23 @@ impl Storage {
                                 crate::mail::filename::repair_folded_extension(&name, &mime_type)
                             })
                             .unwrap_or_default();
+                        let mut is_inline: bool = row.get(4)?;
+                        let content_id = row.get::<_, Option<String>>(5)?;
+                        // Legacy rows: some webmail clients mark real attachments as
+                        // inline even though the body has no Content-ID to reference.
+                        // Keep them in the attachment list.
+                        if is_inline
+                            && !filename.is_empty()
+                            && content_id.map_or(true, |cid| cid.trim().is_empty())
+                        {
+                            is_inline = false;
+                        }
                         Ok(AttachmentSummary {
                             id: format!("{id}:{index}"),
                             filename,
                             mime_type,
                             size,
-                            is_inline: row.get(4)?,
+                            is_inline,
                         })
                     })?
                     .collect::<Result<Vec<_>, _>>()?;

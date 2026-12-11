@@ -487,11 +487,19 @@ fn is_inline(part: &MessagePart<'_>) -> bool {
         if disposition.ctype().eq_ignore_ascii_case("attachment") {
             return false;
         }
-        if disposition.ctype().eq_ignore_ascii_case("inline") {
-            return true;
-        }
     }
-    part.content_id().is_some() || matches!(part.body, PartType::InlineBinary(_))
+    // Content-ID parts are referenced from the HTML body (inline images).
+    if part.content_id().is_some() {
+        return true;
+    }
+    // A named binary part with no Content-ID cannot be rendered in the body.
+    // Foxmail/NetEase sometimes mark real file attachments (e.g. PDFs) as
+    // `Content-Disposition: inline`; they must still be listed as files.
+    let filename = part_filename(part, &mime_type(part));
+    if filename.map_or(false, |name| !name.trim().is_empty()) {
+        return false;
+    }
+    matches!(part.body, PartType::InlineBinary(_))
 }
 
 fn part_bytes<'a>(part: &'a MessagePart<'a>) -> &'a [u8] {

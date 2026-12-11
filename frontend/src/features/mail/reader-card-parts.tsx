@@ -125,6 +125,7 @@ export function MessageCardHeader({
   onHeaderClick,
   setImageDetailsSlot,
   trailingActions,
+  detailsExpanded = false,
 }: {
   summary: EmailSummary
   email: EmailDetail | null
@@ -146,10 +147,13 @@ export function MessageCardHeader({
   onHeaderClick?: (event: React.MouseEvent<HTMLDivElement>) => void
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
   trailingActions?: ReactNode
+  /** Reader pane shows the full envelope block by default, like webmail clients. */
+  detailsExpanded?: boolean
 }) {
   useTranslation()
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
-  const recipientsOpen = expandedForId === summary.id
+  const [detailCollapsed, setDetailCollapsed] = useState(false)
+  const recipientsOpen = detailsExpanded ? !detailCollapsed : expandedForId === summary.id
   const localOnly = summary.localOnly === true
   const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
   const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
@@ -209,7 +213,11 @@ export function MessageCardHeader({
                 onClick={(event) => {
                   event.stopPropagation()
                   onActivate?.()
-                  setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
+                  if (detailsExpanded) {
+                    setDetailCollapsed((curr) => !curr)
+                  } else {
+                    setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
+                  }
                 }}
                 className="group/recipients inline-flex min-w-0 items-center gap-0.5 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
               >
@@ -289,7 +297,7 @@ export function MessageCardHeader({
               client={client}
               address={summary.from}
               resetKey={summary.id}
-              className="max-w-full truncate"
+              className="max-w-full"
             >
               <AddressChip
                 client={client}

@@ -480,6 +480,7 @@ function EmailCardContent({
               addressActions={props.addressActions}
               onMailto={props.onMailto}
               setImageDetailsSlot={setImageDetailsSlot}
+              detailsExpanded
             />
 
             <div className="flex flex-col gap-2 pb-1 text-sm">
