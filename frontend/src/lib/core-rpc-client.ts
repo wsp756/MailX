@@ -376,24 +376,24 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
-    listMailRules: (accountId: string) => call<MailRule[]>('rules_list', { accountId }),
-    createMailRule: (request: CreateMailRuleRequest) => call<MailRule>('rules_create', { request }),
-    updateMailRule: (request: UpdateMailRuleRequest) => call<MailRule>('rules_update', { request }),
-    deleteMailRule: (id: string) => call<void>('rules_delete', { id }),
+    listMailRules: (accountId: string) => call<MailRule[]>('local_rules_list', { accountId }),
+    createMailRule: (request: CreateMailRuleRequest) => call<MailRule>('local_rules_create', { request }),
+    updateMailRule: (request: UpdateMailRuleRequest) => call<MailRule>('local_rules_update', { request }),
+    deleteMailRule: (id: string) => call<void>('local_rules_delete', { id }),
     setMailRuleEnabled: (id: string, enabled: boolean) =>
-      call<void>('rules_set_enabled', { request: { id, enabled } }),
-    reorderMailRules: (request: ReorderMailRulesRequest) => call<MailRule[]>('rules_reorder', { request }),
+      call<void>('local_rules_set_enabled', { request: { id, enabled } }),
+    reorderMailRules: (request: ReorderMailRulesRequest) => call<MailRule[]>('local_rules_reorder', { request }),
     applyRulesToHistory: (request: ApplyRulesToHistoryRequest) =>
-      call<ApplyRulesOutcome>('rules_apply_history', { request }),
+      call<ApplyRulesOutcome>('local_rules_apply_history', { request }),
     listMailContacts: (accountId: string) =>
-      call<MailContact[]>('address_book_list', { accountId }),
+      call<MailContact[]>('local_ab_list', { accountId }),
     createMailContact: (request: CreateMailContactRequest) =>
-      call<MailContact>('address_book_create', { request }),
+      call<MailContact>('local_ab_create', { request }),
     updateMailContact: (request: UpdateMailContactRequest) =>
-      call<MailContact>('address_book_update', { request }),
-    deleteMailContact: (id: string) => call<void>('address_book_delete', { id }),
+      call<MailContact>('local_ab_update', { request }),
+    deleteMailContact: (id: string) => call<void>('local_ab_delete', { id }),
     upsertMailContact: (request: CreateMailContactRequest) =>
-      call<MailContact>('address_book_upsert', { request }),
+      call<MailContact>('local_ab_upsert', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),

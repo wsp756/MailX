@@ -12,7 +12,7 @@ pub async fn dispatch<C: HostRpcContext>(
     payload: Value,
 ) -> Option<Result<Value, AppError>> {
     match command {
-        "address_book_list" => Some(
+        "local_ab_list" => Some(
             async {
                 let args: AccountIdArgs = parse_args(payload)?;
                 to_json(
@@ -22,7 +22,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "address_book_create" => Some(
+        "local_ab_create" => Some(
             async {
                 let args: WriteArgs<CreateMailContactRequest> = parse_args(payload)?;
                 to_json(
@@ -32,7 +32,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "address_book_update" => Some(
+        "local_ab_update" => Some(
             async {
                 let args: WriteArgs<UpdateMailContactRequest> = parse_args(payload)?;
                 to_json(
@@ -42,7 +42,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "address_book_delete" => Some(
+        "local_ab_delete" => Some(
             async {
                 let args: IdArgs = parse_args(payload)?;
                 ctx.run_core(move |core| core.delete_mail_contact(&args.id))
@@ -51,7 +51,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "address_book_upsert" => Some(
+        "local_ab_upsert" => Some(
             async {
                 let args: WriteArgs<UpsertMailContactRequest> = parse_args(payload)?;
                 to_json(

@@ -270,13 +270,13 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_delete",
     "tags_reorder",
     // rules (7)
-    "rules_list",
-    "rules_create",
-    "rules_update",
-    "rules_delete",
-    "rules_set_enabled",
-    "rules_reorder",
-    "rules_apply_history",
+    "local_rules_list",
+    "local_rules_create",
+    "local_rules_update",
+    "local_rules_delete",
+    "local_rules_set_enabled",
+    "local_rules_reorder",
+    "local_rules_apply_history",
     // sync (5)
     "sync_states",
     "sync_refresh",
@@ -292,11 +292,11 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "contacts_set_sender_rule",
     "contacts_suggest",
     // address book (5)
-    "address_book_list",
-    "address_book_create",
-    "address_book_update",
-    "address_book_delete",
-    "address_book_upsert",
+    "local_ab_list",
+    "local_ab_create",
+    "local_ab_update",
+    "local_ab_delete",
+    "local_ab_upsert",
     // translation (13)
     "translation_status",
     "translation_translate",
@@ -488,13 +488,13 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
             Some(RpcDomain::Tags)
         }
 
-        "rules_list"
-        | "rules_create"
-        | "rules_update"
-        | "rules_delete"
-        | "rules_set_enabled"
-        | "rules_reorder"
-        | "rules_apply_history" => Some(RpcDomain::Rules),
+        "local_rules_list"
+        | "local_rules_create"
+        | "local_rules_update"
+        | "local_rules_delete"
+        | "local_rules_set_enabled"
+        | "local_rules_reorder"
+        | "local_rules_apply_history" => Some(RpcDomain::Rules),
 
         "sync_states"
         | "sync_refresh"
@@ -510,11 +510,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "contacts_set_sender_rule"
         | "contacts_suggest" => Some(RpcDomain::Contacts),
 
-        "address_book_list"
-        | "address_book_create"
-        | "address_book_update"
-        | "address_book_delete"
-        | "address_book_upsert" => Some(RpcDomain::AddressBook),
+        "local_ab_list" | "local_ab_create" | "local_ab_update" | "local_ab_delete"
+        | "local_ab_upsert" => Some(RpcDomain::AddressBook),
 
         "translation_status"
         | "translation_translate"

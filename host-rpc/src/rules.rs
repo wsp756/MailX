@@ -13,7 +13,7 @@ pub async fn dispatch<C: HostRpcContext>(
     payload: Value,
 ) -> Option<Result<Value, AppError>> {
     match command {
-        "rules_list" => Some(
+        "local_rules_list" => Some(
             async {
                 let args: AccountIdArgs = parse_args(payload)?;
                 to_json(
@@ -23,7 +23,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_create" => Some(
+        "local_rules_create" => Some(
             async {
                 let args: WriteArgs<CreateMailRuleRequest> = parse_args(payload)?;
                 to_json(
@@ -33,7 +33,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_update" => Some(
+        "local_rules_update" => Some(
             async {
                 let args: WriteArgs<UpdateMailRuleRequest> = parse_args(payload)?;
                 to_json(
@@ -43,7 +43,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_delete" => Some(
+        "local_rules_delete" => Some(
             async {
                 let args: IdArgs = parse_args(payload)?;
                 ctx.run_core(move |core| core.delete_mail_rule(&args.id))
@@ -52,7 +52,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_set_enabled" => Some(
+        "local_rules_set_enabled" => Some(
             async {
                 let args: WriteArgs<SetMailRuleEnabledRequest> = parse_args(payload)?;
                 ctx.run_core(move |core| {
@@ -63,7 +63,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_reorder" => Some(
+        "local_rules_reorder" => Some(
             async {
                 let args: WriteArgs<ReorderMailRulesRequest> = parse_args(payload)?;
                 to_json(
@@ -73,7 +73,7 @@ pub async fn dispatch<C: HostRpcContext>(
             }
             .await,
         ),
-        "rules_apply_history" => Some(
+        "local_rules_apply_history" => Some(
             async {
                 let args: WriteArgs<ApplyRulesToHistoryRequest> = parse_args(payload)?;
                 to_json(

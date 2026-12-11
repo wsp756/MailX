@@ -39,6 +39,7 @@ pub(crate) use flag_changes::{
     BatchFlagOutcome, Flag, LocalChange, MAX_ATTEMPTS as MAX_FLAG_ATTEMPTS, PendingChange,
 };
 pub(crate) mod address_book;
+mod local_migrations;
 pub(crate) mod messages;
 mod migrations;
 pub(crate) mod moves;
@@ -124,7 +125,7 @@ impl Storage {
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
-        migrations::apply(&mut db, migrations::MIGRATIONS)?;
+        migrations::apply(&mut db, &local_migrations::EFFECTIVE)?;
         let blobs = bodies::BlobStore::open(directory)?;
         let mut storage = Self {
             db,
