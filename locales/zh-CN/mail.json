@@ -25,8 +25,12 @@
   "attachmentMenuSave": "保存到默认下载位置",
   "attachmentMenuSaveAs": "另存为…",
   "attachmentMenuOpenFailed": "无法打开附件",
-  "attachmentMenuPreviewDoc": "应用内预览",
+  "attachmentMenuPreviewDoc": "在新窗口预览",
   "attachmentMenuPreviewDocHint": "在 MailX 中直接查看，无需下载或用其他程序打开",
+  "attachmentDefaultOpenMode": "此格式的默认打开方式",
+  "attachmentOpenBuiltin": "大师预览",
+  "attachmentOpenSystem": "第三方预览",
+  "attachmentDoubleClickHint": "双击使用默认方式打开",
   "previewTitle": "附件预览",
   "previewLoading": "正在加载预览…",
   "previewFailed": "预览失败",
@@ -162,6 +166,8 @@
   "closeMessageShortcut": "关闭邮件（Esc）",
   "toLabel": "收件人：",
   "ccLabel": "抄送：",
+  "envelopeFrom": "发件人：",
+  "envelopeSentTo": "发至：",
   "replyToLabel": "回复给：",
   "composeToAddress": "撰写邮件",
   "copyEmailAddress": "复制邮箱地址",
@@ -790,4 +796,5 @@
   "zoomOut": "缩小",
   "resetZoom": "重置缩放",
   "previousImage": "上一张图片",
-  "nextImage": "下一张图片"}
+  "nextImage": "下一张图片"
+}

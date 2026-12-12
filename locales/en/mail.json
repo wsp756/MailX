@@ -25,8 +25,12 @@
   "attachmentMenuSave": "Save to default folder",
   "attachmentMenuSaveAs": "Save as…",
   "attachmentMenuOpenFailed": "Couldn’t open the attachment",
-  "attachmentMenuPreviewDoc": "Preview in app",
+  "attachmentMenuPreviewDoc": "Preview in new window",
   "attachmentMenuPreviewDocHint": "View directly in MailX, no download or external app needed",
+  "attachmentDefaultOpenMode": "Default action for this format",
+  "attachmentOpenBuiltin": "Built-in preview",
+  "attachmentOpenSystem": "Third-party app",
+  "attachmentDoubleClickHint": "Double-click to use the default action",
   "previewTitle": "Attachment preview",
   "previewLoading": "Loading preview…",
   "previewFailed": "Preview failed",
@@ -162,6 +166,8 @@
   "closeMessageShortcut": "Close message (Esc)",
   "toLabel": "To:",
   "ccLabel": "Cc:",
+  "envelopeFrom": "From:",
+  "envelopeSentTo": "To:",
   "replyToLabel": "Reply-To:",
   "composeToAddress": "Compose email",
   "copyEmailAddress": "Copy email address",
@@ -841,4 +847,5 @@
   "zoomOut": "Zoom out",
   "resetZoom": "Reset zoom",
   "previousImage": "Previous image",
-  "nextImage": "Next image"}
+  "nextImage": "Next image"
+}

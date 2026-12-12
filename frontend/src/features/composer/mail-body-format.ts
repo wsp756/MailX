@@ -81,3 +81,66 @@ export function parseMailIndent(value: unknown): MailIndent | null {
   if (typeof value === 'string' && /^[1-6]$/.test(value)) return Number(value) as MailIndent
   return null
 }
+
+/** Nearest fixed editor color for CSS handed over by pasted/source HTML. */
+const CSS_COLOR_TARGETS: ReadonlyArray<[MailColor, number, number, number]> = [
+  ['gray', 107, 114, 128],
+  ['red', 220, 38, 38],
+  ['orange', 194, 55, 13],
+  ['yellow', 234, 179, 8],
+  ['green', 21, 128, 61],
+  ['blue', 37, 99, 235],
+  ['purple', 147, 51, 234],
+  ['pink', 219, 39, 119],
+]
+
+function parseCssRgb(value: string): [number, number, number] | null {
+  const hex = value.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i)?.[1]
+  if (hex) {
+    const full = hex.length === 3 ? Array.from(hex).map((ch) => ch + ch).join('') : hex
+    return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)]
+  }
+  const rgb = value.trim().match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i)
+  if (!rgb) return null
+  return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+}
+
+export function mailColorFromCss(value: string | null | undefined): MailColor | null {
+  const direct = value?.trim().toLowerCase()
+  if (direct && isMailColor(direct)) return direct
+  const rgb = parseCssRgb(value ?? '')
+  if (!rgb) return null
+  let best: MailColor = 'gray'
+  let distance = Number.POSITIVE_INFINITY
+  for (const [name, r, g, b] of CSS_COLOR_TARGETS) {
+    const next = (rgb[0] - r) ** 2 + (rgb[1] - g) ** 2 + (rgb[2] - b) ** 2
+    if (next < distance) { best = name; distance = next }
+  }
+  return best
+}
+
+export function mailFontFromCss(value: string | null | undefined): MailFont | null {
+  const font = (value ?? '').toLowerCase()
+  if (!font) return null
+  if (font.includes('kaiti') || font.includes('kai')) return 'kai'
+  if (font.includes('courier') || font.includes('mono')) return 'mono'
+  if (font.includes('songti') || font.includes('simsun') || font.includes('serif')) return 'serif'
+  if (font.includes('georgia')) return 'georgia'
+  if (font.includes('times')) return 'times'
+  if (font.includes('verdana')) return 'verdana'
+  if (font.includes('arial') || font.includes('helvetica')) return 'arial'
+  if (font.includes('sans')) return 'sans'
+  return null
+}
+
+export function mailFontSizeFromCss(value: string | null | undefined): MailFontSize | null {
+  const px = Number((value ?? '').trim().match(/^(\d+(?:\.\d+)?)px$/i)?.[1])
+  if (!Number.isFinite(px) || px <= 0) return null
+  let best: MailFontSize = '14'
+  let distance = Number.POSITIVE_INFINITY
+  for (const size of MAIL_FONT_SIZES) {
+    const next = Math.abs(px - Number(size.name))
+    if (next < distance) { best = size.name; distance = next }
+  }
+  return best
+}

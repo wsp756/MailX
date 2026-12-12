@@ -268,7 +268,7 @@ export function ReaderToolbar({
 
   return (
     <div
-      className="flex h-12 shrink-0 items-center gap-1 px-3"
+      className="flex h-12 shrink-0 items-center gap-1 px-1"
       role="toolbar"
       aria-label={t('mail:messageActions')}
     >

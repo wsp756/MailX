@@ -84,6 +84,7 @@
     "html": "HTML",
     "markdownHint": "Markdown 会在发送前转换为 HTML。",
     "htmlHint": "HTML 仅保留邮件安全标签。",
+    "backToVisual": "返回可视化",
     "placeholder": "在这里输入 {{mode}} 源码…"
   },
   "contactsSearch": "搜索姓名、邮箱或分组",

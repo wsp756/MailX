@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
@@ -23,16 +23,46 @@ import { ReceivedAs } from './received-as'
 import { SenderAvatar } from './sender-avatar'
 import { ReaderTagChips } from './tag-badge'
 import { UnsubscribeButton } from './unsubscribe-button'
+import {
+  envelopeResolver,
+  useContactName,
+  withEnvelopeName,
+  type ContactNameResolver,
+} from './contact-name-context'
 
-function compactRecipientSummary(to: MailAddress[], cc: MailAddress[]): { text: string; expandable: boolean } | null {
-  const all = [...to, ...cc]
-  if (all.length === 0) return null
-  const first = all[0].name?.trim() || all[0].address
-  if (all.length === 1) return { text: first, expandable: false }
+/**
+ * Envelope addresses carry a contact-book name, then the email local part, so
+ * every chip can render `name <address>` exactly like a desktop mail client.
+ */
+function envelopeAddresses(
+  addresses: MailAddress[],
+  resolveName: ContactNameResolver,
+  accountId: string,
+): MailAddress[] {
+  return addresses.map((address) => withEnvelopeName(address, resolveName, accountId))
+}
+
+/** Every recipient for the reader's compact envelope line, split into To and Cc. */
+function compactRecipientGroups(
+  to: MailAddress[],
+  cc: MailAddress[],
+  accountId: string,
+  resolveName: ContactNameResolver,
+): { to: MailAddress[]; cc: MailAddress[] } {
   return {
-    text: `${first} ${t('mail:threadRecipientsMore', { count: all.length - 1 })}`,
-    expandable: true,
+    to: envelopeAddresses(to, resolveName, accountId),
+    cc: envelopeAddresses(cc, resolveName, accountId),
   }
+}
+
+/** A compact recipient chip shows only the name; the full address stays in its title. */
+function nameOnly(address: MailAddress): string {
+  return displayName(address)
+}
+
+/** Compact list-card summary keeps the full recipient names as plain text. */
+function recipientSummaryText(addresses: MailAddress[]): string {
+  return addresses.map((address) => address.name?.trim() || address.address).join('、')
 }
 
 type EmailLocationInfo = {
@@ -151,61 +181,137 @@ export function MessageCardHeader({
   detailsExpanded?: boolean
 }) {
   useTranslation()
+  const resolveName = useContactName()
+  // One stable resolver shared by every chip, so the compact line and the
+  // expanded envelope show identical names without re-subscribing per address.
+  const envelopeResolve = useMemo(() => envelopeResolver(resolveName), [resolveName])
   const [expandedForId, setExpandedForId] = useState<string | null>(null)
   const [detailCollapsed, setDetailCollapsed] = useState(false)
   const recipientsOpen = detailsExpanded ? !detailCollapsed : expandedForId === summary.id
   const localOnly = summary.localOnly === true
-  const senderLabel = mine ? t('mail:threadMe') : displayName(summary.from)
-  const recipients = email ? compactRecipientSummary(email.to, email.cc) : null
-  const replyToAddresses = email ? distinctReplyTo(summary.from, email.replyTo) : []
+  const namedFrom = withEnvelopeName(summary.from, resolveName, summary.accountId)
+  const senderLabel = mine ? t('mail:threadMe') : displayName(namedFrom)
+  const recipientGroups = email
+    ? compactRecipientGroups(email.to, email.cc, summary.accountId, resolveName)
+    : { to: [] as MailAddress[], cc: [] as MailAddress[] }
+  const recipientList = [...recipientGroups.to, ...recipientGroups.cc]
+  const replyToAddresses = email
+    ? envelopeAddresses(distinctReplyTo(summary.from, email.replyTo), resolveName, summary.accountId)
+    : []
   const location = resolveEmailLocation(summary, accounts, folders)
-  const canExpandDetails = Boolean(email && (recipients || location || summary.from.address))
+  const canExpandDetails = Boolean(email && (recipientList.length > 0 || location || summary.from.address))
 
   return (
-    <>
+    <div className="flex flex-col">
       <div
         data-card-header="true"
         className="flex items-center gap-3 px-4 pt-3 pb-2"
         onClick={onHeaderClick}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-          <SenderAvatar sender={summary.from} accountId={summary.accountId} size="default" />
-          <div className="flex min-w-0 flex-1 items-baseline gap-2 overflow-hidden">
-            <div className="flex max-w-[50%] min-w-0 shrink-0 items-baseline text-sm font-medium">
+          <SenderAvatar sender={namedFrom} accountId={summary.accountId} size="default" />
+          <div className="flex min-w-0 flex-1 flex-col items-stretch gap-0.5">
+            {/* Sender keeps its full display name; NetEase-style envelope never truncates it. */}
+            <div className="flex min-w-0 items-baseline gap-2 text-sm font-medium">
               <AddressBoundary
                 client={client}
-                address={summary.from}
-                label={senderLabel}
+                address={namedFrom}
+                label={namedFrom.address}
                 resetKey={summary.id}
-                className="truncate"
+                className="min-w-0"
               >
                 <AddressChip
                   client={client}
                   accountId={summary.accountId}
-                  address={summary.from}
-                  label={senderLabel}
+                  address={namedFrom}
+                  label={mine ? senderLabel : undefined}
                   variant="sender"
                   actions={addressActions}
                   onOpen={onActivate}
                 />
               </AddressBoundary>
+              {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="shrink-0 self-center" />}
+              {!mine && !localOnly && (
+                <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+                  <UnsubscribeButton
+                    client={client}
+                    accountId={summary.accountId}
+                    unsubscribe={email?.unsubscribe}
+                    localOnly={localOnly}
+                    isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
+                    onMailto={onMailto ? (url) => onMailto(url) : undefined}
+                    className="shrink-0 self-center"
+                  />
+                </FailureBoundary>
+              )}
+              {localOnly && <LocalOnlyMarker />}
             </div>
-            {!mine && <PriorityMarkerSlot summary={summary} actions={addressActions} report={report} className="self-center" />}
-            {!mine && !localOnly && (
-              <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
-                <UnsubscribeButton
-                  client={client}
-                  accountId={summary.accountId}
-                  unsubscribe={email?.unsubscribe}
-                  localOnly={localOnly}
-                  isOwnSender={Boolean(addressActions?.isOwnAddress?.(summary.from.address.trim().toLowerCase()))}
-                  onMailto={onMailto ? (url) => onMailto(url) : undefined}
-                  className="self-center"
-                />
-              </FailureBoundary>
+            {/* Reader envelope line: To and Cc as name-only chips on one line,
+                with the collapse/details toggle following the last recipient. */}
+            {canExpandDetails && detailsExpanded && (
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs">
+                {recipientGroups.to.length > 0 && (
+                  <>
+                    <span className="shrink-0 text-muted-foreground">{t('mail:envelopeSentTo')}</span>
+                    {recipientGroups.to.map((address, index) => (
+                      <span key={`to:${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
+                        <AddressBoundary client={client} address={address} resetKey={summary.id}>
+                          <AddressChip
+                            client={client}
+                            accountId={summary.accountId}
+                            address={address}
+                            label={nameOnly(address)}
+                            actions={addressActions}
+                            onOpen={onActivate}
+                          />
+                        </AddressBoundary>
+                        {index < recipientGroups.to.length - 1 && <span aria-hidden>，</span>}
+                      </span>
+                    ))}
+                  </>
+                )}
+                {recipientGroups.cc.length > 0 && (
+                  <>
+                    {recipientGroups.to.length > 0 && <span aria-hidden>；</span>}
+                    <span className="shrink-0 text-muted-foreground">{t('mail:ccLabel')}</span>
+                    {recipientGroups.cc.map((address, index) => (
+                      <span key={`cc:${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
+                        <AddressBoundary client={client} address={address} resetKey={summary.id}>
+                          <AddressChip
+                            client={client}
+                            accountId={summary.accountId}
+                            address={address}
+                            label={nameOnly(address)}
+                            actions={addressActions}
+                            onOpen={onActivate}
+                          />
+                        </AddressBoundary>
+                        {index < recipientGroups.cc.length - 1 && <span aria-hidden>，</span>}
+                      </span>
+                    ))}
+                  </>
+                )}
+                <button
+                  type="button"
+                  aria-expanded={recipientsOpen}
+                  aria-label={recipientsOpen ? t('mail:threadHideRecipients') : t('mail:threadShowRecipients')}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    setDetailCollapsed((curr) => !curr)
+                  }}
+                  className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                >
+                  <span>{recipientsOpen ? t('mail:threadHideRecipients') : t('mail:threadShowRecipients')}</span>
+                  <HugeiconsIcon
+                    icon={ArrowDown01Icon}
+                    aria-hidden="true"
+                    className={cn('size-3 shrink-0 opacity-70 transition-transform duration-150', recipientsOpen && 'rotate-180')}
+                  />
+                </button>
+              </div>
             )}
-            {localOnly && <LocalOnlyMarker />}
-            {canExpandDetails && (
+            {/* Compact list-card toggle keeps a single text line instead of a wall of chips. */}
+            {canExpandDetails && !detailsExpanded && (
               <button
                 type="button"
                 aria-expanded={recipientsOpen}
@@ -213,24 +319,14 @@ export function MessageCardHeader({
                 onClick={(event) => {
                   event.stopPropagation()
                   onActivate?.()
-                  if (detailsExpanded) {
-                    setDetailCollapsed((curr) => !curr)
-                  } else {
-                    setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
-                  }
+                  setExpandedForId((curr) => (curr === summary.id ? null : summary.id))
                 }}
-                className="group/recipients inline-flex min-w-0 items-center gap-0.5 truncate text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
+                className="group/recipients inline-flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:underline focus-visible:outline-none"
               >
-                {recipients ? (
-                  <>
-                    <span className="shrink-0">{t('mail:toLabel')}</span>
-                    <span className="truncate text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/recipients:underline dark:text-blue-400 dark:decoration-blue-400/70">
-                      {recipients.text}
-                    </span>
-                  </>
-                ) : (
-                  <span>{t('mail:headerDetailsToggle')}</span>
-                )}
+                <span className="shrink-0">{t('mail:envelopeSentTo')}</span>
+                <span className="min-w-0 break-words text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/recipients:underline dark:text-blue-400 dark:decoration-blue-400/70">
+                  {recipientSummaryText(recipientList)}
+                </span>
                 <HugeiconsIcon
                   icon={ArrowDown01Icon}
                   aria-hidden="true"
@@ -283,27 +379,29 @@ export function MessageCardHeader({
               actions={addressActions}
               onOpen={onActivate}
               resetKey={summary.id}
+              resolveName={envelopeResolve}
             />
           )}
           <ReceivedAs email={email} client={client} />
         </div>
       )}
 
-      {/* Expandable full sender, recipients, reply-to, delivery alias, and mailbox location. */}
+      {/* Expandable full sender, recipients, reply-to, delivery alias, and mailbox
+          location. Its own grey surface stays separate from the recipient line. */}
       {recipientsOpen && email && (
-        <div className="flex flex-col gap-0.5 px-4 pb-2.5 pl-[52px] text-xs text-muted-foreground">
-          <div className="flex min-w-0 items-baseline">
+        <div className="mx-1 mt-1 mb-1 flex flex-col gap-0.5 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground ring-1 ring-border/50 dark:bg-white/[0.05]">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
+            <span className="shrink-0">{t('mail:envelopeFrom')}</span>
             <AddressBoundary
               client={client}
-              address={summary.from}
+              address={namedFrom}
               resetKey={summary.id}
               className="max-w-full"
             >
               <AddressChip
                 client={client}
                 accountId={summary.accountId}
-                address={summary.from}
-                variant="sender"
+                address={namedFrom}
                 actions={addressActions}
                 onOpen={onActivate}
               />
@@ -317,6 +415,7 @@ export function MessageCardHeader({
             actions={addressActions}
             onOpen={onActivate}
             resetKey={summary.id}
+            resolveName={envelopeResolve}
           />
           <AddressListRow
             label={t('mail:ccLabel')}
@@ -326,6 +425,7 @@ export function MessageCardHeader({
             actions={addressActions}
             onOpen={onActivate}
             resetKey={summary.id}
+            resolveName={envelopeResolve}
           />
           <AddressListRow
             label={t('mail:replyToLabel')}
@@ -335,6 +435,7 @@ export function MessageCardHeader({
             actions={addressActions}
             onOpen={onActivate}
             resetKey={summary.id}
+            resolveName={envelopeResolve}
           />
           <ReceivedAs email={email} client={client} />
           {location && (
@@ -356,7 +457,7 @@ export function MessageCardHeader({
           )}
         </div>
       )}
-    </>
+    </div>
   )
 }
 
@@ -376,7 +477,7 @@ export function ReaderStatusBand({
     <div
       data-slot="reader-status-band"
       className={cn(
-        'mx-4 flex flex-col overflow-hidden rounded-lg bg-muted empty:hidden [&:not(:has(*))]:hidden',
+        'mx-1 flex flex-col overflow-hidden rounded-lg bg-muted empty:hidden [&:not(:has(*))]:hidden',
         className,
       )}
     >

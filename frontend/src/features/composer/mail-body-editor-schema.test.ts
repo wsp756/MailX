@@ -1,7 +1,7 @@
 import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
-import { mailEditorOptions } from './mail-body-editor-schema'
+import { htmlSourceToMailHtml, mailEditorOptions } from './mail-body-editor-schema'
 import { InlineImageController } from './inline-image'
 import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
@@ -346,5 +346,21 @@ describe('source signature images', () => {
     expect(loadPreview).toHaveBeenCalledWith('att-1')
     // The preview URL never leaks into the saved HTML.
     expect(editor.getHTML()).toContain('src="cid:logo@x.test"')
+  })
+})
+
+describe('HTML source return-to-visual conversion', () => {
+  it('keeps legacy mail formatting as fixed editor marks and drops active content', () => {
+    const html = htmlSourceToMailHtml(
+      '<script>alert(1)</script><div><font color="#2563eb" face="Verdana" size="3">联系人</font></div>'
+      + '<p style="text-align: center; background-color: rgb(254, 240, 138)"><span style="font-size: 18px">签名</span></p>',
+    )
+    expect(html).not.toContain('<script')
+    expect(html).toContain('data-color="blue"')
+    expect(html).toContain('data-font="verdana"')
+    expect(html).toContain('data-size="16"')
+    expect(html).toContain('data-highlight="yellow"')
+    expect(html).toContain('data-align="center"')
+    expect(html).not.toContain('style=')
   })
 })

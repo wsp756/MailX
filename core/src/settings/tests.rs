@@ -2232,6 +2232,7 @@ fn saved_background_preferences_recover_independently() {
                 startup_view: StartupView::Now,
                 download_directory: None,
                 ask_download_location: true,
+                attachment_system_open_defaults: std::collections::BTreeMap::new(),
             },
             "{general}"
         );
@@ -2252,6 +2253,7 @@ fn saved_background_preferences_recover_independently() {
             startup_view: StartupView::Now,
             download_directory: None,
             ask_download_location: true,
+            attachment_system_open_defaults: std::collections::BTreeMap::new(),
         },
         ..Default::default()
     }

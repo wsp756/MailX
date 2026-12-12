@@ -33,6 +33,8 @@ import {
   type WebComposerModalState,
 } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
+import { attachmentPreviewRequest } from '@/lib/attachment-preview-window'
+import { AttachmentPreviewWindow } from '@/features/mail/attachment-preview-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { createQueryClient } from '@/lib/query-client'
 import { resetSettingsCache } from '@/lib/settings-cache'
@@ -77,6 +79,7 @@ const queryClient = createQueryClient()
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()
+const attachmentPreview = transport === 'ipc' ? attachmentPreviewRequest() : null
 const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
   ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
   : null
@@ -138,6 +141,15 @@ function App() {
             )
           }
         </WebAuthGate>
+      </QueryClientProvider>
+    )
+  }
+
+  if (attachmentPreview) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <Toaster />
+        <AttachmentPreviewWindow client={client} request={attachmentPreview} />
       </QueryClientProvider>
     )
   }

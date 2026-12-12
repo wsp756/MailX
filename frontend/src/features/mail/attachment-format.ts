@@ -95,6 +95,11 @@ export function classifyAttachmentPreview(
   return null
 }
 
+/** Classifies from a filename alone, for the standalone window that receives only a display name. */
+export function classifyPreviewFromName(filename: string): AttachmentPreviewKind | null {
+  return classifyAttachmentPreview({ filename, mimeType: '' })
+}
+
 export function isPreviewableImageAttachment(attachment: Pick<AttachmentSummary, 'filename' | 'mimeType'>): boolean {
   const mime = (attachment.mimeType || '').trim().toLowerCase()
   if (mime === 'image/svg+xml') return false

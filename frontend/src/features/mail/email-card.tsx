@@ -17,6 +17,7 @@ import { SenderAvatar } from './sender-avatar'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
+import { useContactName, withContactName } from './contact-name-context'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   one: 'line-clamp-1',
@@ -142,6 +143,7 @@ export type RowClick = { toggle: boolean; range: boolean }
 export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, onSelect }: EmailCardProps) {
   useTranslation()
   const density = ROW_DENSITY[listDensity]
+  const contactName = useContactName()
   // While picking messages the opened-message highlight and the quick actions step aside.
   // A group row stands for a whole sender or category: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
@@ -149,13 +151,23 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const groupDisplayName = group
     ? (group.customName?.trim() || group.displayName?.trim() || displayName(email.from))
     : null
+  // Contact-book names win over whatever name the remote server put in the envelope.
+  const namedFrom = withContactName(email.from, contactName, email.accountId)
+  const fromDisplayName = displayName(namedFrom)
+  const sentFirst = email.to.addresses[0]
+  const namedSentFirst = sentFirst ? withContactName(sentFirst, contactName, email.accountId) : null
+  const sentRecipientsLabel = sentFirst
+    ? email.to.total > 1
+      ? t('mail:toRecipientsMany', { name: displayName(namedSentFirst ?? sentFirst), count: email.to.total })
+      : t('mail:toRecipient', { name: displayName(namedSentFirst ?? sentFirst) })
+    : recipientsLabel(email.to)
   // In a sent view the row is about who the mail went to. The avatar follows
   // the same person, so it never shows the account owner on every row.
   const counterpart = sentView
-    ? email.to.addresses[0] ?? email.from
+    ? namedSentFirst ?? namedFrom
     : group && groupDisplayName
       ? { name: groupDisplayName === group.address ? null : groupDisplayName, address: group.address }
-      : email.from
+      : namedFrom
   const categoryGroup = email.categoryGroup ?? null
   const isGroup = Boolean(group || categoryGroup)
   // Unread rows read heavier in every mail view (Inbox, Unread, search), so the
@@ -549,7 +561,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? displayName(email.from), total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? fromDisplayName, total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
@@ -564,7 +576,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     unread ? 'font-semibold text-foreground' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
-                    {categoryTitle ?? (sentView ? recipientsLabel(email.to) : (groupDisplayName ?? displayName(email.from)))}
+                    {categoryTitle ?? (sentView ? sentRecipientsLabel : (groupDisplayName ?? fromDisplayName))}
                   </span>
                   {categoryGroup && (
                     <>

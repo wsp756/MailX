@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Download04Icon, SquareArrowUpRightIcon } from '@hugeicons/core-free-icons'
@@ -8,21 +8,17 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { ErrorNotice } from '@/components/error-notice'
 import { Spinner } from '@/components/ui/spinner'
 import { t } from '@/i18n'
-import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import { formatSize } from './format'
 import { classifyAttachmentPreview, type AttachmentPreviewKind } from './attachment-format'
-import { prepareAttachmentDocument, type PreparedDocument } from './attachment-preview-document'
-
-type PreviewState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; document: PreparedDocument; objectUrl: string | null }
-  | { kind: 'error'; message: string }
+import { useAttachmentPreview, useWorkbookLinkBridge } from './use-attachment-preview'
 
 /**
  * In-app attachment preview for documents and PDFs. All HTML-bearing content is
- * rendered inside a `sandbox=""` iframe (no allow-scripts, no allow-same-origin)
- * so untrusted attachment markup can never execute or reach the host origin.
+ * rendered inside a sandboxed iframe with no allow-same-origin, so untrusted
+ * attachment markup can never reach the host origin. Only generated workbook
+ * documents enable scripts, and only for a fixed bridge that forwards link
+ * clicks to the host, which re-validates the URL before opening the browser.
  */
 export function AttachmentPreviewDialog({
   client,
@@ -46,45 +42,21 @@ export function AttachmentPreviewDialog({
     () => (attachment ? classifyAttachmentPreview(attachment) : null),
     [attachment],
   )
-  const [state, setState] = useState<PreviewState>({ kind: 'loading' })
+  const state = useAttachmentPreview(
+    client,
+    attachment ? emailId : null,
+    attachment?.id ?? null,
+    kind,
+    open,
+  )
 
-  useEffect(() => {
-    if (!open || !attachment || !kind || !client.attachmentRead) {
-      setState({ kind: 'loading' })
-      return
-    }
-    let active = true
-    let createdUrl: string | null = null
-    setState({ kind: 'loading' })
-    void client.attachmentRead(emailId, attachment.id).then(
-      async (bytes) => {
-        try {
-          const document = await prepareAttachmentDocument(kind, bytes)
-          if (document.native && document.bytes) {
-            const blob = new Blob([document.bytes], { type: 'application/pdf' })
-            createdUrl = URL.createObjectURL(blob)
-          }
-          if (active) setState({ kind: 'ready', document, objectUrl: createdUrl })
-          else if (createdUrl) URL.revokeObjectURL(createdUrl)
-        } catch (cause) {
-          if (active) setState({ kind: 'error', message: errorText(cause) })
-        }
-      },
-      (cause: unknown) => {
-        if (active) setState({ kind: 'error', message: errorText(cause) })
-      },
-    )
-    return () => {
-      active = false
-      if (createdUrl) URL.revokeObjectURL(createdUrl)
-    }
-  }, [client, emailId, attachment, kind, open])
-
+  const bridgeEnabled = state.kind === 'ready' && state.document.linkBridge === true
+  const bridgeRef = useWorkbookLinkBridge(client, bridgeEnabled)
   const filename = attachment?.filename || t('mail:unnamedAttachment')
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[88vh] max-h-[900px] max-w-4xl flex-col gap-3 p-0">
+      <DialogContent className="flex h-[94vh] max-h-none w-[96vw] max-w-none flex-col gap-3 p-0 sm:max-w-none">
         <DialogHeader className="border-b px-5 py-3 pr-12">
           <DialogTitle className="truncate text-sm" title={filename}>{filename}</DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
@@ -119,9 +91,10 @@ export function AttachmentPreviewDialog({
           )}
           {state.kind === 'ready' && !state.document.native && state.document.html && (
             <iframe
+              ref={bridgeRef}
               title={filename}
               srcDoc={state.document.html}
-              sandbox=""
+              sandbox={state.document.linkBridge ? 'allow-scripts' : ''}
               referrerPolicy="no-referrer"
               className="size-full rounded-md border-0 bg-white dark:bg-neutral-900"
             />

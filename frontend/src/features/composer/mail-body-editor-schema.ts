@@ -9,7 +9,18 @@ import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import { InlineImageNode, type InlineImageController } from './inline-image'
-import { isMailTextAlign, parseMailIndent } from './mail-body-format'
+import {
+  isMailColor,
+  isMailFont,
+  isMailFontSize,
+  isMailHighlight,
+  isMailTextAlign,
+  mailColorFromCss,
+  mailFontFromCss,
+  mailFontSizeFromCss,
+  parseMailIndent,
+  type MailFontSize,
+} from './mail-body-format'
 import { MailBlockIndent, MailCodeBlock, MailFormatPainter, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
@@ -215,17 +226,87 @@ const MailLink = Link.extend({
   shouldAutoLink: allowedMailLink,
 })
 
+function cssDeclarations(style: string): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const declaration of style.split(';')) {
+    const [name, ...rest] = declaration.split(':')
+    if (!name || rest.length === 0) continue
+    result[name.trim().toLowerCase()] = rest.join(':').trim()
+  }
+  return result
+}
+
+const LEGACY_FONT_SIZES: Record<string, MailFontSize> = {
+  '1': '12', '2': '14', '3': '16', '4': '18', '5': '20', '6': '24', '7': '28',
+}
+
+function wrapChildren(element: Element, tag: 'span' | 'mark', attributes: Record<string, string>) {
+  if (!element.firstChild) return
+  const wrapper = document.createElement(tag)
+  for (const [key, value] of Object.entries(attributes)) wrapper.setAttribute(key, value)
+  while (element.firstChild) wrapper.appendChild(element.firstChild)
+  element.appendChild(wrapper)
+}
+
+/**
+ * Converts common old-webmail formatting (font/center tags and inline CSS)
+ * into the editor's fixed data attributes before the generic sanitizer runs.
+ */
+function prepareLegacySourceFormatting(root: DocumentFragment) {
+  for (const font of Array.from(root.querySelectorAll('font'))) {
+    const span = document.createElement('span')
+    const color = mailColorFromCss(font.getAttribute('color'))
+    const face = mailFontFromCss(font.getAttribute('face'))
+    const size = LEGACY_FONT_SIZES[font.getAttribute('size') ?? ''] ?? mailFontSizeFromCss(`${font.getAttribute('size') ?? ''}px`)
+    if (color) span.setAttribute('data-color', color)
+    if (face) span.setAttribute('data-font', face)
+    if (size) span.setAttribute('data-size', size)
+    while (font.firstChild) span.appendChild(font.firstChild)
+    font.replaceWith(span)
+  }
+  for (const center of Array.from(root.querySelectorAll('center'))) {
+    const div = document.createElement('div')
+    div.setAttribute('data-align', 'center')
+    while (center.firstChild) div.appendChild(center.firstChild)
+    center.replaceWith(div)
+  }
+  for (const element of Array.from(root.querySelectorAll('*'))) {
+    if (element.tagName === 'SCRIPT' || element.tagName === 'STYLE') continue
+    const css = cssDeclarations(element.getAttribute('style') ?? '')
+    const alignment = css['text-align']?.trim().toLowerCase()
+    if (alignment === 'center' || alignment === 'right') element.setAttribute('data-align', alignment)
+    const color = mailColorFromCss(css.color ?? element.getAttribute('color'))
+    const font = mailFontFromCss(css['font-family'] ?? element.getAttribute('face'))
+    const size = mailFontSizeFromCss(css['font-size'])
+    if (color || font || size) {
+      wrapChildren(element, 'span', {
+        ...(color ? { 'data-color': color } : {}),
+        ...(font ? { 'data-font': font } : {}),
+        ...(size ? { 'data-size': size } : {}),
+      })
+    }
+    const background = css['background-color']
+    if (background && !/transparent|rgba\(0,\s*0,\s*0,\s*0\)/i.test(background)) {
+      const highlight = mailColorFromCss(background)
+      if (highlight && isMailHighlight(highlight)) {
+        wrapChildren(element, 'mark', { 'data-highlight': highlight })
+      }
+    }
+  }
+}
+
 /**
  * Clipboard HTML is never mounted. Remove active content and all incidental
  * attributes before ProseMirror parses it into the small editing schema. In
  * particular, pasted CSS must not become formatting via a mark's style rule.
  * The core independently sanitizes every save; this is the editing boundary.
  */
-export function filterClipboardHtml(html: string): string {
+export function filterClipboardHtml(html: string, preserveSourceFormatting = false): string {
   // A template's inert document never loads image/iframe resources while we
   // inspect them; DOMParser.parseFromString can fetch those before filtering.
   const template = document.createElement('template')
   template.innerHTML = html
+  if (preserveSourceFormatting) prepareLegacySourceFormatting(template.content)
   template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,template,noscript,img,video,audio,source,link,meta').forEach((element) => element.remove())
   for (const element of template.content.querySelectorAll('*')) {
     const href = element.tagName === 'A' ? element.getAttribute('href') : null
@@ -238,6 +319,10 @@ export function filterClipboardHtml(html: string): string {
     const recorded = variable ? element.getAttribute('data-mailx-value') : null
     const value = recorded !== null && recorded === (element.textContent ?? '') ? recorded : null
     const fallback = variable ? element.getAttribute('data-fallback') : null
+    const sourceColor = preserveSourceFormatting ? element.getAttribute('data-color') : null
+    const sourceFont = preserveSourceFormatting ? element.getAttribute('data-font') : null
+    const sourceSize = preserveSourceFormatting ? element.getAttribute('data-size') : null
+    const sourceHighlight = preserveSourceFormatting ? element.getAttribute('data-highlight') : null
     for (const attribute of Array.from(element.attributes)) element.removeAttribute(attribute.name)
     if (href && allowedMailLink(href.trim())) element.setAttribute('href', href.trim())
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) element.setAttribute('start', String(Number(start)))
@@ -249,8 +334,12 @@ export function filterClipboardHtml(html: string): string {
       const cleaned = cleanFallback(fallback ?? '')
       if (cleaned) element.setAttribute('data-fallback', cleaned)
     }
-    // Even valid palette/font/size names in external HTML are discarded. Formatting
-    // marks only return through core-owned saved content or our formatting commands.
+    if (sourceColor && isMailColor(sourceColor)) element.setAttribute('data-color', sourceColor)
+    if (sourceFont && isMailFont(sourceFont)) element.setAttribute('data-font', sourceFont)
+    if (sourceSize && isMailFontSize(sourceSize)) element.setAttribute('data-size', sourceSize)
+    if (sourceHighlight && isMailHighlight(sourceHighlight)) element.setAttribute('data-highlight', sourceHighlight)
+    // Other palette/font/size names in pasted HTML are discarded. Formatting
+    // marks only return through core-owned saved content, source mode, or our commands.
   }
   return template.innerHTML
 }
@@ -268,6 +357,14 @@ export function markdownToMailHtml(markdown: string): string {
 /** HTML source follows the same boundary as pasted HTML: active content is removed. */
 export function htmlToMailHtml(html: string): string {
   return filterClipboardHtml(html)
+}
+
+/**
+ * Returning from HTML source converts common legacy formatting to the editor's
+ * fixed marks, while keeping the same active-content boundary as pasted HTML.
+ */
+export function htmlSourceToMailHtml(html: string): string {
+  return filterClipboardHtml(html, true)
 }
 
 // The official extension supplies parsing/serialization, but no clipboard
@@ -348,7 +445,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
     enablePasteRules: false,
     editorProps: {
       attributes: { role: 'textbox', 'aria-label': t('composer:field.body'), 'aria-multiline': 'true', class: 'mail-body-content' },
-      transformPastedHTML: filterClipboardHtml,
+      transformPastedHTML: (html) => filterClipboardHtml(html),
     },
   }
 }

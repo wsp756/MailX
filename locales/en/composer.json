@@ -88,6 +88,7 @@
     "html": "HTML",
     "markdownHint": "Markdown is converted to HTML before sending.",
     "htmlHint": "Only mail-safe HTML tags are kept.",
+    "backToVisual": "Back to visual",
     "placeholder": "Enter {{mode}} source here…"
   },
   "contactsSearch": "Search name, email or group",

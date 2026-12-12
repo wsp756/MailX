@@ -8,13 +8,14 @@ import { EditorState, Selection } from '@tiptap/pm/state'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { FailureBoundary } from '@/components/failure-boundary'
+import { Button } from '@/components/ui/button'
 import { IconButton } from '@/components/icon-button'
 import type { DraftAttachmentSummary, InlineImage } from '@/generated/accounts'
 import { reportFailureTo } from '@/lib/report-failure'
 import { ComposeAi, type ComposeAiProps } from './ai/compose-ai-layer'
 import { InlineImageController } from './inline-image'
 import { splitSignatureHtml } from './draft-html'
-import { htmlToMailHtml, mailEditorOptions, markdownToMailHtml } from './mail-body-editor-schema'
+import { htmlSourceToMailHtml, mailEditorOptions, markdownToMailHtml } from './mail-body-editor-schema'
 import { MailFormatToolbar, type MailFormatToolbarHandle } from './mail-format-toolbar'
 import { expandReplyQuote, ReplyQuoteFold, replyQuoteFoldKey } from './reply-quote-fold'
 import { hasFilledMarks, type ActiveVariable, type VariableHost } from './template-variable-node'
@@ -153,7 +154,7 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
     },
   })
   const sourceToHtml = (text: string, from: Exclude<BodyMode, 'visual'>) => {
-    const rendered = from === 'markdown' ? markdownToMailHtml(text) : htmlToMailHtml(text)
+    const rendered = from === 'markdown' ? markdownToMailHtml(text) : htmlSourceToMailHtml(text)
     return signatureRef.current ? `${rendered}${signatureRef.current}` : rendered
   }
 
@@ -311,7 +312,12 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
         </>
       ) : (
         <div className="mail-source-surface">
-          <p className="mail-source-hint">{t(mode === 'markdown' ? 'composer:sourceMode.markdownHint' : 'composer:sourceMode.htmlHint')}</p>
+          <div className="flex items-center justify-between gap-3">
+            <p className="mail-source-hint">{t(mode === 'markdown' ? 'composer:sourceMode.markdownHint' : 'composer:sourceMode.htmlHint')}</p>
+            <Button type="button" variant="outline" size="xs" className="shrink-0" onClick={() => switchMode('visual')}>
+              {t('composer:sourceMode.backToVisual')}
+            </Button>
+          </div>
           <textarea
             ref={sourceRef}
             value={source}

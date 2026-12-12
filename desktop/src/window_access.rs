@@ -1,10 +1,11 @@
 //! Which window may call which host command.
 //!
 //! Tauri's capabilities already limit commands per window label; this module
-//! is the second, host-side check every command makes. Two window kinds exist:
-//! the main window and one composer window per draft (`composer-<uuid>`). A
-//! composer may only touch its own draft, and the caller identity handed to
-//! the core is derived from the window kind here, never from the request.
+//! is the second, host-side check every command makes. Three window kinds exist:
+//! the main window, one composer window per draft (`composer-<uuid>`), and the
+//! standalone attachment preview window. A composer may only touch its own
+//! draft, and the caller identity handed to the core is derived from the
+//! window kind here, never from the request.
 
 use mailx_core::{AppError, Caller};
 use uuid::Uuid;
@@ -12,12 +13,16 @@ use uuid::Uuid;
 use crate::window_chrome::MAIN_WINDOW;
 
 pub(crate) const COMPOSER_PREFIX: &str = "composer-";
+pub(crate) const ATTACHMENT_PREVIEW_LABEL: &str = "attachment-preview";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowKind {
     Main,
     /// The draft this window edits; fixed by the window label.
     Composer(Uuid),
+    /// The standalone document/PDF viewer; acts with main-window privileges
+    /// only for attachment IO.
+    AttachmentPreview,
 }
 
 /// `composer-{draftId}`.
@@ -68,6 +73,9 @@ impl WindowKind {
         if label == MAIN_WINDOW {
             return Some(Self::Main);
         }
+        if label == ATTACHMENT_PREVIEW_LABEL {
+            return Some(Self::AttachmentPreview);
+        }
         parse_draft_id(label.strip_prefix(COMPOSER_PREFIX)?).map(Self::Composer)
     }
 
@@ -76,6 +84,7 @@ impl WindowKind {
         match self {
             Self::Main => Caller::MainWindow,
             Self::Composer(_) => Caller::Composer,
+            Self::AttachmentPreview => Caller::MainWindow,
         }
     }
 }
@@ -385,6 +394,14 @@ const BOTH: &[&str] = &[
 /// Commands only a composer window may call.
 const COMPOSER_ONLY: &[&str] = &["composer_close", "composer_cancel_close"];
 
+/// Commands a standalone attachment preview window may call.
+const ATTACHMENT_PREVIEW_ONLY: &[&str] = &[
+    "attachments_read",
+    "attachments_save",
+    "attachments_open",
+    "attachments_reveal",
+];
+
 /// Commands that name a draft; a composer may only name its own.
 const DRAFT_SCOPED: &[&str] = &[
     "drafts_get",
@@ -407,6 +424,7 @@ pub(crate) fn command_allowed(kind: WindowKind, command: &str) -> bool {
     match kind {
         WindowKind::Main => MAIN_ONLY.contains(&command) || BOTH.contains(&command),
         WindowKind::Composer(_) => COMPOSER_ONLY.contains(&command) || BOTH.contains(&command),
+        WindowKind::AttachmentPreview => ATTACHMENT_PREVIEW_ONLY.contains(&command),
     }
 }
 
@@ -568,6 +586,11 @@ mod tests {
     fn window_kinds_map_to_core_callers() {
         assert_eq!(WindowKind::Main.caller(), Caller::MainWindow);
         assert_eq!(WindowKind::Composer(id()).caller(), Caller::Composer);
+        assert_eq!(WindowKind::AttachmentPreview.caller(), Caller::MainWindow);
+        assert_eq!(WindowKind::parse(ATTACHMENT_PREVIEW_LABEL), Some(WindowKind::AttachmentPreview));
+        assert!(command_allowed(WindowKind::AttachmentPreview, "attachments_read"));
+        assert!(command_allowed(WindowKind::AttachmentPreview, "attachments_save"));
+        assert!(!command_allowed(WindowKind::AttachmentPreview, "emails_list"));
     }
 
     #[test]

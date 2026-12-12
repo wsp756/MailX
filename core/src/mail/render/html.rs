@@ -500,10 +500,13 @@ pub(crate) fn resolve_part_references(html: &str, references: &[PartReference]) 
 }
 
 fn remote_url(value: &str) -> Option<String> {
+    // Quoted-printable soft wraps leave CR/LF and indentation inside `src`.
+    // Strip whitespace before the control-character check so those ordinary
+    // mail-er encodings still resolve, while genuinely embedded controls stay out.
+    let value: String = value.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
     if value.len() > 8192 || value.chars().any(char::is_control) {
         return None;
     }
-    let value = value.trim();
     let url = Url::parse(&if value.starts_with("//") {
         format!("https:{value}")
     } else {

@@ -37,9 +37,9 @@ const CURRENT_VERSION: u32 = 1;
 // Twenty AI connections with long addresses alone can pass 64 KiB.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
-pub const NAV_WIDTH_MIN: u32 = 220;
+pub const NAV_WIDTH_MIN: u32 = 190;
 pub const NAV_WIDTH_MAX: u32 = 420;
-const NAV_WIDTH_DEFAULT: u32 = 256;
+const NAV_WIDTH_DEFAULT: u32 = 216;
 
 pub const LIST_WIDTH_MIN: u32 = 300;
 pub const LIST_WIDTH_MAX: u32 = 2000;
@@ -1291,6 +1291,11 @@ pub struct GeneralSettings {
     /// Prompt with the system save dialog before saving an attachment. When
     /// false and `download_directory` is set, attachments save directly there.
     pub ask_download_location: bool,
+    /// Per-extension override for double-clicking an attachment. `true` means
+    /// the operating system's associated app; absent or `false` means built-in preview.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(as = "Option<std::collections::BTreeMap<String, bool>>", optional)]
+    pub attachment_system_open_defaults: std::collections::BTreeMap<String, bool>,
 }
 
 /// How far back in time each account's folders are synchronized.
@@ -1447,6 +1452,7 @@ impl Default for GeneralSettings {
             startup_view: StartupView::Now,
             download_directory: None,
             ask_download_location: true,
+            attachment_system_open_defaults: std::collections::BTreeMap::new(),
         }
     }
 }

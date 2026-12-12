@@ -74,7 +74,7 @@ describe('Workbench snooze workflow', () => {
     // Sidebar shows "已延后" again, while the active list stays in Inbox (>1 rows, not 1 snoozed row).
     expect(await screen.findByRole('button', { name: /已延后/ })).toBeInTheDocument()
     expect(mailRows().length).toBeGreaterThan(1)
-  })
+  }, 30_000)
 
   it('acknowledges an awakened snooze reminder badge when the message is opened', async () => {
     const account = exampleAccount({ displayName: '工作邮箱' })

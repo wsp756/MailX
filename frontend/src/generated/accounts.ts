@@ -1289,7 +1289,12 @@ downloadDirectory: string | null,
  * Prompt with the system save dialog before saving an attachment. When
  * false and `download_directory` is set, attachments save directly there.
  */
-askDownloadLocation: boolean, };
+askDownloadLocation: boolean,
+/**
+ * Per-extension override for double-clicking an attachment. `true` means
+ * the operating system's associated app; absent or `false` means built-in preview.
+ */
+attachmentSystemOpenDefaults?: { [key in string]?: boolean }, };
 
 export type SwipeAction = "none" | "read" | "archive" | "snooze" | "delete" | "star" | "summary" | "aiTranslate";
 

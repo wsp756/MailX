@@ -85,6 +85,7 @@ import { ContactAggregationDialog, RenameAggregationDialog } from './contact-agg
 import { effectiveRuleName, useContactAggregation } from './use-contact-aggregation'
 import { useSenderRules } from './use-sender-rules'
 import { type AddressActions } from './address-popover'
+import { ContactNameProvider, useContactNameResolver } from './contact-name-context'
 import { parseMailtoUrl, sanitizeDraftRecipient } from './mailto'
 import { useMailStateChanges } from './use-mail-state-changes'
 import { ReaderAddons, ReaderAddonSources } from './reader-addons'
@@ -299,6 +300,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [readerChoice, saveLayout])
   const treeLoading = tree.isPending
   const accounts = useMemo(() => tree.data?.accounts ?? [], [tree.data])
+  const accountIds = useMemo(() => accounts.map((account) => account.id), [accounts])
+  const contactNameResolver = useContactNameResolver(client, accountIds)
   if (!treeLoading && !tree.isError && accounts.length > 0 && !hadAccounts) {
     setHadAccounts(true)
   }
@@ -2155,7 +2158,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
 
   return (
-    <>
+    <ContactNameProvider resolve={contactNameResolver}>
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
       <AvatarSourceProvider client={client} enabled={senderAvatars}>
@@ -2747,7 +2750,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         />
       )}
       </AssistantChatProvider>
-    </>
+    </ContactNameProvider>
   )
 }
 

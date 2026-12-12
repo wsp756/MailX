@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "attachment-preview",
+  "description": "Allow the standalone attachment preview window to read, save and open one received attachment through the host. It has no access to mail, accounts, drafts, settings or other windows.",
+  "windows": ["attachment-preview"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-close",
+    "allow-attachments-read",
+    "allow-attachments-save",
+    "allow-attachments-open",
+    "allow-attachments-reveal",
+    "allow-links-open-external"
+  ]
+}

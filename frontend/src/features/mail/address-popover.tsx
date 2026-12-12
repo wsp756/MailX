@@ -47,6 +47,7 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sanitizeDraftRecipient } from './mailto'
 import { SenderAvatar } from './sender-avatar'
+import { withContactName, type ContactNameResolver } from './contact-name-context'
 
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
@@ -668,6 +669,7 @@ export function AddressListRow({
   onOpen,
   resetKey,
   className,
+  resolveName,
 }: {
   label: string
   addresses: MailAddress[]
@@ -677,6 +679,8 @@ export function AddressListRow({
   onOpen?: () => void
   resetKey?: string | null
   className?: string
+  /** Optional address-book lookup for displaying contact names in the envelope. */
+  resolveName?: ContactNameResolver
 }) {
   if (addresses.length === 0) return null
   return (
@@ -688,7 +692,7 @@ export function AddressListRow({
             <AddressChip
               client={client}
               accountId={accountId}
-              address={address}
+              address={resolveName ? withContactName(address, resolveName, accountId) : address}
               actions={actions}
               onOpen={onOpen}
             />

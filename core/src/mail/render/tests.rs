@@ -897,6 +897,16 @@ fn remote_images_are_inert_until_host_binding_and_forged_slots_are_removed() {
 }
 
 #[test]
+fn quoted_printable_soft_wraps_still_resolve_remote_images() {
+    // Real mailers fold long src attributes with CRLF plus indentation.
+    let rendered = rendered_html(
+        "<img width=\"32\" height=\"32\" border=\"0\" src=\"\r\n    http://gtms03.alicdn.com/tps/i3/icon-32-32.png\r\n\">",
+    );
+    let html = rendered.sanitized_html.unwrap();
+    assert_eq!(remote_images(&html), ["http://gtms03.alicdn.com/tps/i3/icon-32-32.png"]);
+}
+
+#[test]
 fn web_body_binding_keeps_resources_under_the_document_prefix() {
     let html = concat!(
         r#"<img data-mailx-remote="https://sender.example/pixel">"#,

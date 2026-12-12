@@ -1,7 +1,7 @@
 /** Keep in sync with `NAV_WIDTH_MIN` / `NAV_WIDTH_MAX` in core/src/settings.rs. */
-export const NAV_MIN = 220
+export const NAV_MIN = 190
 export const NAV_MAX = 420
-export const NAV_DEFAULT = 256
+export const NAV_DEFAULT = 216
 
 /** Width of the folded sidebar: one column of icons. */
 export const NAV_RAIL = 48
