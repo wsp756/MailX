@@ -13,6 +13,8 @@
 [![QQ 群: 1138217299](https://img.shields.io/badge/QQ%20%E7%BE%A4-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
 [![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
 [![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do)
+<br />
+[![AtomGit](https://atomgit.com/GuqierMcl/MailX/star/new_badge.svg)](https://atomgit.com/GuqierMcl/MailX)
 
 [English](README.md) | 简体中文
 
@@ -156,6 +158,7 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
 | 邮箱连接与更新检查 | 你的邮件服务器（同步、发信、按需阅读与桌面端可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源） | 支持单账号 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
 | 远程图片与发件人头像 | 对应图片服务 | 远程图片默认先询问；头像查询默认关闭 |
+| 在线查找 OpenPGP 公钥 | 该地址所属的邮件域名与 keys.openpgp.org（发送所查地址） | 仅在你搜索时；使用所选账号的代理 |
 | 邮件翻译 | 你选择的翻译服务（仅主题与正文文本） | 仅在你同意后发送；已保存译文留在本机 |
 | AI 助手与摘要 | 你自行配置的模型服务商（或本地 Ollama） | 首次发送前征求同意；不发送附件内容和图片 |
 | 本地 MCP 服务 | 已连接的本地 MCP 客户端 | 默认关闭，关闭即撤销权限；移入废纸篓同样默认关闭（开启需弹窗确认，开启后也仅能移入废纸篓、不可清空或永久删除，关闭总开关时同步清零） |

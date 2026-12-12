@@ -88,13 +88,21 @@ function SavedStatus({ state, onReveal, className }: {
 
 type PreviewAttachmentItem = LightboxImageItem & { attachment: AttachmentSummary }
 
-export function AttachmentList({ client, emailId, attachments, mode = 'full', className }: {
+/** Saves one listed attachment; `prompt` asks where even with a default folder. */
+export type SaveOneAttachment = (attachment: AttachmentSummary, options?: { prompt?: boolean }) => Promise<AttachmentSaveOutcome>
+
+export function AttachmentList({ client, emailId, attachments, mode = 'full', className, saveOne }: {
   client: MailxClient
   emailId: string
   mode?: AttachmentDisplay
   /** Everything the message lists; inline images are shown in the body, not here. */
   attachments: AttachmentSummary[]
   className?: string
+  /**
+   * Replaces the stored-message save, as for the files of a decrypted message.
+   * The ZIP actions and image preview read the stored message, so they are left out.
+   */
+  saveOne?: SaveOneAttachment
 }) {
   useTranslation()
   const settings = useSettings(client)
@@ -106,7 +114,8 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   )
   const listed = useMemo(() => attachments.filter((attachment) => !attachment.isInline), [attachments])
   const previewableImages = useMemo<PreviewAttachmentItem[]>(() => {
-    if (!client.attachmentImagePreview) return []
+    // Decrypted files come from memory, not the stored message the preview reads.
+    if (!client.attachmentImagePreview || saveOne) return []
     return listed
       .filter((attachment) => isPreviewableImageAttachment(attachment))
       .map((attachment) => ({
@@ -115,7 +124,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
         canSave: true,
         attachment,
       }))
-  }, [client.attachmentImagePreview, listed])
+  }, [client.attachmentImagePreview, listed, saveOne])
 
   const [expanded, setExpanded] = useState(false)
   const [selecting, setSelecting] = useState(false)
@@ -187,8 +196,13 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   }
   const openWithDefault = (attachment: AttachmentSummary) => {
     const key = attachmentFormatKey(attachment)
-    if (systemOpenDefaults[key] && client.openAttachment) openDocSystem(attachment)
-    else previewOf(attachment)?.open() ?? openDocSystem(attachment)
+    if (systemOpenDefaults[key] && client.openAttachment) {
+      openDocSystem(attachment)
+      return
+    }
+    const preview = previewOf(attachment)
+    if (preview) preview.open()
+    else openDocSystem(attachment)
   }
   const setDefaultOpenMode = (key: string, system: boolean) => {
     const next = { ...systemOpenDefaults }
@@ -196,6 +210,9 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
     else delete next[key]
     updateGeneral.mutate({ attachmentSystemOpenDefaults: next })
   }
+  const saveStored: SaveOneAttachment = (file, options) => options?.prompt
+    ? client.saveAttachment(emailId, file.id, { prompt: true })
+    : client.saveAttachment(emailId, file.id)
 
   const items = (
     <ul className="flex flex-wrap gap-2">
@@ -212,6 +229,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             openWithDefault={() => openWithDefault(attachment)}
             systemDefault={Boolean(systemOpenDefaults[attachmentFormatKey(attachment)])}
             onSetDefault={(system) => setDefaultOpenMode(attachmentFormatKey(attachment), system)}
+            save={saveOne ?? saveStored}
           />
         )
       })}
@@ -227,10 +245,12 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             · {t('mail:attachmentsTotal', { size: formatSize(listed.reduce((sum, file) => sum + file.size, 0)) })}
           </span>
         )}
-        <Button size="xs" variant="ghost" className="h-6 bg-muted/60 px-2 hover:bg-muted" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map((a) => a.id))}>
-          {save.kind === 'saving' ? t('mail:saving') : t('mail:saveZip')}
-        </Button>
-        <Popover open={selecting} onOpenChange={setSelecting}>
+        {!saveOne && (
+          <Button size="xs" variant="ghost" className="h-6 bg-muted/60 px-2 hover:bg-muted" disabled={save.kind === 'saving'} onClick={() => void pack(listed.map((a) => a.id))}>
+            {save.kind === 'saving' ? t('mail:saving') : t('mail:saveZip')}
+          </Button>
+        )}
+        {!saveOne && <Popover open={selecting} onOpenChange={setSelecting}>
           <PopoverTrigger render={<Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" />}>{t('mail:chooseAttachments')}</PopoverTrigger>
           <PopoverContent side="top" align="end" aria-label={t('mail:chooseAttachments')}>
             <div className="max-h-48 overflow-auto">
@@ -247,7 +267,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             </div>
             <Button size="sm" disabled={!selected.length || save.kind === 'saving'} onClick={() => void pack(selected)}>{t('mail:saveZip')}</Button>
           </PopoverContent>
-        </Popover>
+        </Popover>}
         {mode === 'compact' && (
           <Button size="xs" variant="ghost" className="h-6 px-2 text-muted-foreground hover:text-foreground" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
             {expanded ? t('mail:hideFiles') : t('mail:showFiles')}
@@ -289,7 +309,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, preview, openWithDefault, systemDefault, onSetDefault }: {
+function AttachmentItem({ client, emailId, attachment, directSave, preview, openWithDefault, systemDefault, onSetDefault, save: saveFile }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
@@ -298,6 +318,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, preview, open
   openWithDefault: () => void
   systemDefault: boolean
   onSetDefault: (system: boolean) => void
+  save: SaveOneAttachment
 }) {
   useTranslation()
   const filename = attachment.filename || t('mail:unnamedAttachment')
@@ -312,7 +333,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, preview, open
   const save = (prompt?: boolean) => {
     if (busy) return
     setState({ kind: 'saving' })
-    const request = prompt ? client.saveAttachment(emailId, attachment.id, { prompt: true }) : client.saveAttachment(emailId, attachment.id)
+    const request = prompt ? saveFile(attachment, { prompt: true }) : saveFile(attachment)
     request.then(
       (outcome) => setState(toSavedState(outcome)),
       (error: unknown) => setState({ kind: 'failed', failure: clientFailure(error) }),

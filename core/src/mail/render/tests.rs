@@ -651,7 +651,9 @@ fn attachment_labelled_parts_and_cid_case_differences_still_resolve() {
 }
 
 #[test]
-fn inline_named_binary_without_cid_is_an_attachment_not_a_body_asset() {
+fn inline_labelled_files_without_a_body_reference_are_attachments() {
+    // Local regression: an inline PDF with a filename but no Content-ID is a
+    // real attachment (Foxmail/NetEase label files inline), not a body asset.
     let raw = email(
         "multipart/related; boundary=m",
         "--m\r\nContent-Type: text/html\r\n\r\n<p>see attachment</p>\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: inline; filename=\"notice.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m--\r\n",
@@ -666,6 +668,35 @@ fn inline_named_binary_without_cid_is_an_attachment_not_a_body_asset() {
     assert!(
         !pdf.is_inline,
         "a named file without Content-ID is not a body asset"
+    );
+
+    // Upstream regression: an inline image with neither Content-ID nor
+    // Content-Location cannot be pointed at by the body, so the inline label
+    // must not hide an attachment the sender meant to send.
+    let raw2 = email(
+        "multipart/mixed; boundary=m",
+        &format!(
+            "--m\r\nContent-Type: text/plain\r\n\r\nbody\r\n\
+             --m\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=data.csv\r\n\r\nA,B\r\n\
+             --m\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=photo.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
+        ),
+    );
+    let result2 = render(&raw2, "owner").unwrap();
+    assert!(result2.parts.iter().all(|part| !part.is_inline));
+    let names: Vec<_> = attachment_contents(&raw2)
+        .unwrap()
+        .into_iter()
+        .filter_map(|file| file.file_name)
+        .collect();
+    assert_eq!(names, ["data.csv", "photo.png"]);
+    let photo = result2
+        .parts
+        .iter()
+        .find(|part| part.filename.as_deref() == Some("photo.png"))
+        .unwrap();
+    assert_eq!(
+        attachment_content(&raw2, photo.part_index).unwrap().bytes,
+        STANDARD.decode(PNG).unwrap()
     );
 }
 
@@ -903,7 +934,10 @@ fn quoted_printable_soft_wraps_still_resolve_remote_images() {
         "<img width=\"32\" height=\"32\" border=\"0\" src=\"\r\n    http://gtms03.alicdn.com/tps/i3/icon-32-32.png\r\n\">",
     );
     let html = rendered.sanitized_html.unwrap();
-    assert_eq!(remote_images(&html), ["http://gtms03.alicdn.com/tps/i3/icon-32-32.png"]);
+    assert_eq!(
+        remote_images(&html),
+        ["http://gtms03.alicdn.com/tps/i3/icon-32-32.png"]
+    );
 }
 
 #[test]

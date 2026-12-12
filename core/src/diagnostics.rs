@@ -149,6 +149,15 @@ pub enum DiagnosticEvent {
         code: SyncFailureCode,
         will_retry: bool,
     },
+    /// One folder's command failed. `folder` is an opaque, process-local alias
+    /// and `command` is the IMAP verb built by the client, never a folder name
+    /// or any server text.
+    SyncFolderFailure {
+        context: DiagnosticContext,
+        folder: u64,
+        code: SyncFailureCode,
+        command: Option<String>,
+    },
     SyncRetry {
         context: DiagnosticContext,
         delay_ms: u64,
@@ -237,6 +246,8 @@ pub enum UiArea {
     Assistant,
     ContactCard,
     E2eeSync,
+    /// The OpenPGP decryption panel in the reader.
+    OpenPgp,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar

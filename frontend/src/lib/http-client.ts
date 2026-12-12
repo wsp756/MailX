@@ -1,4 +1,5 @@
 import type {
+  ExportOpenPgpSecretKeyRequest,
   Account,
   ActionItemExportInput,
   ApiResult,
@@ -52,6 +53,7 @@ import {
   type OAuthDeviceCodePrompt,
   type OAuthSessionStart,
 } from './mailx-client'
+import { RECOVERY_KEY_FILE_NAME } from './recovery-key'
 
 export type WebComposerModalState = {
   draftId: string
@@ -748,6 +750,24 @@ export function createHttpClient(): MailxClient {
       )
       return blob.arrayBuffer()
     },
+    async saveOpenPgpAttachment(emailId, index): Promise<AttachmentSaveOutcome> {
+      const { blob, filename } = await requestBinary(
+        `/api/v1/emails/${encodeURIComponent(emailId)}/openpgp/attachments/${encodeURIComponent(String(index))}/download`,
+      )
+      triggerBrowserDownload(blob, filename)
+      return { status: 'downloaded' }
+    },
+    prepareOpenPgpBody: (emailId) => rpc<{ documentToken: string }>('openpgp_prepare_body', { emailId }),
+    async saveOpenPgpSecretKeyBackup(request: ExportOpenPgpSecretKeyRequest): Promise<AttachmentSaveOutcome> {
+      // POST, so the passphrase never appears in a URL.
+      const { blob, filename } = await requestBinary('/api/v1/openpgp/keys/backup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      triggerBrowserDownload(blob, filename)
+      return { status: 'downloaded' }
+    },
     async addSignatureImages(): Promise<StagedSignatureImage[] | null> {
       const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })
       if (!files) return null
@@ -865,5 +885,11 @@ export function createHttpClient(): MailxClient {
     e2eeBackupPick: () => unsupportedInWeb(),
     e2eeBackupPreview: () => unsupportedInWeb(),
     e2eeBackupImport: () => unsupportedInWeb(),
+    // The phrase never leaves the page here: it is already on screen, so the
+    // browser writes the same text to a download the user keeps.
+    async saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome> {
+      triggerBrowserDownload(new Blob([text], { type: 'text/plain;charset=utf-8' }), RECOVERY_KEY_FILE_NAME)
+      return 'saved'
+    },
   }
 }

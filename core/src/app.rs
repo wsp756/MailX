@@ -56,6 +56,7 @@ mod address_book;
 mod flags;
 mod local_files;
 mod oauth;
+mod openpgp;
 mod organize;
 mod overview;
 mod rules;
@@ -79,6 +80,7 @@ pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
 pub use flags::{FlagChange, MessageFlag};
 pub use local_files::{LocalFolderExportPlan, MAX_IMPORT_FILES};
+pub use openpgp::OpenPgpBodyBinding;
 pub use organize::{
     ArchiveOutcome, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome, FlagBatchOutcome,
 };

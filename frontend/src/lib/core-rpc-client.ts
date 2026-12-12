@@ -47,6 +47,9 @@ import type {
   E2eeChangePassphraseRequest,
   E2eeConnectionTestInput,
   E2eeConnectionTestResult,
+  E2eeRecoveryKey,
+  E2eeRecoveryKeyRequest,
+  E2eeResetPassphraseRequest,
   E2eeSetupOrUnlockOutcome,
   E2eeSetupOrUnlockRequest,
   E2eeSyncChanged,
@@ -135,6 +138,23 @@ import type {
   UpdateProfileRequest,
   VerificationCodeCopyOutcome,
   VerificationCodeStatus,
+  DeleteOpenPgpKeyRequest,
+  GenerateOpenPgpKeyRequest,
+  ImportOpenPgpKeysRequest,
+  LookupOpenPgpKeyRequest,
+  OpenPgpComposeStatus,
+  OpenPgpComposeStatusRequest,
+  OpenPgpGenerateResult,
+  OpenPgpImportPreview,
+  OpenPgpImportResult,
+  OpenPgpKeySource,
+  OpenPgpLookupResult,
+  OpenPgpMessageResult,
+  OpenPgpState,
+  RevokeOpenPgpKeyRequest,
+  SetOpenPgpExpiryRequest,
+  SetOpenPgpSenderDefaultsRequest,
+  SetOpenPgpSenderKeyRequest,
 } from '@/generated/accounts'
 
 export type ClientFailure = AppError | {
@@ -536,6 +556,23 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<SenderIdentity[]>('identities_set_default', { request }),
     onIdentitiesChanged: (listener: (list: SenderIdentity[]) => void) =>
       subscribe<SenderIdentity[]>(HOST_EVENTS.identitiesChanged, listener),
+    // OpenPGP (docs/architecture/openpgp.md). Decryption and key commands are
+    // main window only; `openPgpComposeStatus` also serves composer windows.
+    openPgpState: () => call<OpenPgpState>('openpgp_state'),
+    previewOpenPgpImport: (source: OpenPgpKeySource) => call<OpenPgpImportPreview>('openpgp_preview_import', { source }),
+    importOpenPgpKeys: (request: ImportOpenPgpKeysRequest) => call<OpenPgpImportResult>('openpgp_import', { request }),
+    deleteOpenPgpKey: (request: DeleteOpenPgpKeyRequest) => call<OpenPgpState>('openpgp_delete_key', { request }),
+    exportOpenPgpPublicKey: (fingerprint: string) => call<string>('openpgp_export_public_key', { fingerprint }),
+    setOpenPgpSenderKey: (request: SetOpenPgpSenderKeyRequest) => call<OpenPgpState>('openpgp_set_sender_key', { request }),
+    setOpenPgpSenderDefaults: (request: SetOpenPgpSenderDefaultsRequest) =>
+      call<OpenPgpState>('openpgp_set_sender_defaults', { request }),
+    generateOpenPgpKey: (request: GenerateOpenPgpKeyRequest) => call<OpenPgpGenerateResult>('openpgp_generate_key', { request }),
+    setOpenPgpExpiry: (request: SetOpenPgpExpiryRequest) => call<OpenPgpState>('openpgp_set_expiry', { request }),
+    revokeOpenPgpKey: (request: RevokeOpenPgpKeyRequest) => call<OpenPgpState>('openpgp_revoke_key', { request }),
+    lookupOpenPgpKey: (request: LookupOpenPgpKeyRequest) => call<OpenPgpLookupResult>('openpgp_lookup_key', { request }),
+    openPgpComposeStatus: (request: OpenPgpComposeStatusRequest) =>
+      call<OpenPgpComposeStatus>('openpgp_compose_status', { request }),
+    decryptOpenPgpMessage: (emailId: string) => call<OpenPgpMessageResult>('openpgp_decrypt_message', { emailId }),
 
     // --- Signatures ---
     listSignatures: () => call<SignaturesState>('signatures_list'),
@@ -641,6 +678,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     e2eeSyncDisconnect: () => call<E2eeSyncStatus>('e2ee_sync_disconnect'),
     e2eeSyncChangePassphrase: (request: E2eeChangePassphraseRequest) =>
       call<E2eeSyncStatus>('e2ee_sync_change_passphrase', { request }),
+    e2eeSyncRecoveryKey: (request: E2eeRecoveryKeyRequest) =>
+      call<E2eeRecoveryKey>('e2ee_sync_recovery_key', { request }),
+    e2eeSyncResetPassphrase: (request: E2eeResetPassphraseRequest) =>
+      call<E2eeSyncStatus>('e2ee_sync_reset_passphrase', { request }),
     e2eeSyncClearRemoteSecrets: () => call<E2eeSyncStatus>('e2ee_sync_clear_remote_secrets'),
     onE2eeSync: (listener: (changed: E2eeSyncChanged) => void) =>
       subscribe<E2eeSyncChanged>(HOST_EVENTS.e2eeSync, listener),

@@ -2,6 +2,24 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ActionItemExportInput,
+  DeleteOpenPgpKeyRequest,
+  ExportOpenPgpSecretKeyRequest,
+  GenerateOpenPgpKeyRequest,
+  LookupOpenPgpKeyRequest,
+  OpenPgpComposeStatus,
+  OpenPgpComposeStatusRequest,
+  OpenPgpGenerateResult,
+  OpenPgpLookupResult,
+  RevokeOpenPgpKeyRequest,
+  SetOpenPgpExpiryRequest,
+  SetOpenPgpSenderDefaultsRequest,
+  ImportOpenPgpKeysRequest,
+  OpenPgpImportPreview,
+  OpenPgpImportResult,
+  OpenPgpKeySource,
+  OpenPgpMessageResult,
+  OpenPgpState,
+  SetOpenPgpSenderKeyRequest,
   ActionItemStatus,
   AiCatalog,
   AiConsent,
@@ -152,6 +170,9 @@ import type {
   E2eeConnectionTestResult,
   E2eeMergePreview,
   E2eePickedBackup,
+  E2eeRecoveryKey,
+  E2eeRecoveryKeyRequest,
+  E2eeResetPassphraseRequest,
   E2eeSetupOrUnlockOutcome,
   E2eeSetupOrUnlockRequest,
   E2eeSyncChanged,
@@ -658,6 +679,38 @@ export interface MailxClient {
   setDefaultIdentity(request: SetDefaultIdentityRequest): Promise<SenderIdentity[]>
   /** Both windows. Fires with the full list whenever aliases change. */
   onIdentitiesChanged(listener: (list: SenderIdentity[]) => void): () => void
+  /** Main window. Stored OpenPGP keys, the user's own addresses and each address's personal key. */
+  openPgpState(): Promise<OpenPgpState>
+  /** Main window. Reads key data without storing it, for the import confirmation. */
+  previewOpenPgpImport(source: OpenPgpKeySource): Promise<OpenPgpImportPreview>
+  /** Main window. Imports the chosen keys; protected secret keys need their passphrase. */
+  importOpenPgpKeys(request: ImportOpenPgpKeysRequest): Promise<OpenPgpImportResult>
+  /** Main window. Deletes a key; one with a secret key needs `confirmSecret`. */
+  deleteOpenPgpKey(request: DeleteOpenPgpKeyRequest): Promise<OpenPgpState>
+  /** Main window. The ASCII-armored public key. Secret keys are never exported. */
+  exportOpenPgpPublicKey(fingerprint: string): Promise<string>
+  /** Main window. Sets or clears (`null`) the personal key of one of the user's addresses. */
+  setOpenPgpSenderKey(request: SetOpenPgpSenderKeyRequest): Promise<OpenPgpState>
+  /** Main window. Decrypts a downloaded message in memory; nothing is stored. */
+  decryptOpenPgpMessage(emailId: string): Promise<OpenPgpMessageResult>
+  /** Main window. Saves an attachment of a decrypted message, by its `OpenPgpDecryptedAttachment.index`. */
+  saveOpenPgpAttachment(emailId: string, index: number, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
+  /** Main window. Prepares the decrypted HTML of a PGP/MIME message for the isolated body view. */
+  prepareOpenPgpBody(emailId: string): Promise<{ documentToken: string }>
+  /** Main window. Generates a key for one of the user's addresses; it becomes the personal key when the address has none. */
+  generateOpenPgpKey(request: GenerateOpenPgpKeyRequest): Promise<OpenPgpGenerateResult>
+  /** Main window. Moves the expiry of a key whose secret key is stored. */
+  setOpenPgpExpiry(request: SetOpenPgpExpiryRequest): Promise<OpenPgpState>
+  /** Main window. Revokes a key whose secret key is stored; permanent. */
+  revokeOpenPgpKey(request: RevokeOpenPgpKeyRequest): Promise<OpenPgpState>
+  /** Main window. Whether new messages from an address start encrypted and / or signed. */
+  setOpenPgpSenderDefaults(request: SetOpenPgpSenderDefaultsRequest): Promise<OpenPgpState>
+  /** Main window. Looks a public key up online through the account's network route; stores nothing. */
+  lookupOpenPgpKey(request: LookupOpenPgpKeyRequest): Promise<OpenPgpLookupResult>
+  /** Main window. Saves a backup of a secret key protected with the chosen passphrase; always asks where (desktop) or downloads (web). */
+  saveOpenPgpSecretKeyBackup(request: ExportOpenPgpSecretKeyRequest): Promise<AttachmentSaveOutcome>
+  /** Both windows. The sending address's personal key and defaults, and which recipients have a usable key. */
+  openPgpComposeStatus(request: OpenPgpComposeStatusRequest): Promise<OpenPgpComposeStatus>
   /** Both windows. Lists all saved signatures and each account's default signature binding. */
   listSignatures(): Promise<SignaturesState>
   /** Main window. Creates or updates a signature and returns the updated state. */
@@ -850,6 +903,10 @@ export interface MailxClient {
   e2eeSyncLock(): Promise<E2eeSyncStatus>
   e2eeSyncDisconnect(): Promise<E2eeSyncStatus>
   e2eeSyncChangePassphrase(request: E2eeChangePassphraseRequest): Promise<E2eeSyncStatus>
+  /** Returns the vault key as a recovery phrase once the passphrase is confirmed. */
+  e2eeSyncRecoveryKey(request: E2eeRecoveryKeyRequest): Promise<E2eeRecoveryKey>
+  /** Sets a new passphrase from the recovery phrase, without the old one. */
+  e2eeSyncResetPassphrase(request: E2eeResetPassphraseRequest): Promise<E2eeSyncStatus>
   e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
   onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
   /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
@@ -860,6 +917,11 @@ export interface MailxClient {
   e2eeBackupPreview(request: E2eeBackupPreviewRequest): Promise<E2eeMergePreview>
   /** Imports a staged `.mailxbak` file using the chosen merge strategy. */
   e2eeBackupImport(request: E2eeBackupImportRequest): Promise<E2eeBackupImportOutcome>
+  /**
+   * Saves the sync recovery phrase to a text file the user picks.
+   * Takes the finished file text so the desktop host never re-reads the vault.
+   */
+  saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome>
 }
 
 /** An OS file drag over the window. `position` is in CSS pixels of the window; `null` once it left. */
@@ -1072,6 +1134,10 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    saveOpenPgpAttachment: (emailId, index, options) =>
+      call<AttachmentSaveOutcome>('attachments_save', options?.prompt ? { emailId, decryptedIndex: index, prompt: true } : { emailId, decryptedIndex: index }),
+    prepareOpenPgpBody: (emailId) => call('openpgp_prepare_body', { emailId }),
+    saveOpenPgpSecretKeyBackup: (request) => call<AttachmentSaveOutcome>('attachments_save', { openpgpBackup: request }),
     addSignatureImages: () => call<StagedSignatureImage[] | null>('signatures_add_image'),
     async addSignatureImageBytes(fileName, bytes) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
@@ -1148,6 +1214,12 @@ export function createDesktopClient(): MailxClient {
     e2eeBackupPick: () => call<E2eePickedBackup | null>('e2ee_backup_pick'),
     e2eeBackupPreview: (request) => call<E2eeMergePreview>('e2ee_backup_preview', { request }),
     e2eeBackupImport: (request) => call<E2eeBackupImportOutcome>('e2ee_backup_import', { request }),
+    saveSyncRecoveryKey: async (text) => {
+      const outcome = await call<AttachmentSaveOutcome>('attachments_save', {
+        syncRecoveryKeyText: text,
+      })
+      return outcome.status === 'saved' ? 'saved' : 'cancelled'
+    },
   }
 }
 

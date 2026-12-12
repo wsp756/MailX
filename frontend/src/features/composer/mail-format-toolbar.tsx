@@ -8,7 +8,7 @@ import {
   ArrowDown01Icon, CodeIcon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
   Link01Icon, ListIndentDecreaseIcon, ListIndentIncreaseIcon, MinusSignIcon, MoreHorizontalIcon,
   PaintBoardIcon, PaintbrushIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TableIcon, TextAlignCenterIcon, TextAlignLeftIcon,
-  TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextItalicIcon,
+  TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextIndentIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, Tick02Icon, UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { IconButton } from '@/components/icon-button'
@@ -95,7 +95,7 @@ const clearAction: FormatAction = {
     // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
     if (tr.selection.empty) tr.setStoredMarks([])
     return true
-  }).unsetMailTextAlign().unsetMailIndent().run(),
+  }).unsetMailTextAlign().unsetMailIndent().unsetMailFirstIndent().run(),
 }
 
 const formatPainterAction: FormatAction = {
@@ -171,8 +171,10 @@ export function MailFormatToolbar({
         size: selectionMarkState(current, 'mailSize', 'size'),
         painter: isMailFormatPainterActive(current),
         inList,
+        firstIndent: current.isActive('paragraph', { firstIndent: '1' }),
         canIndent: inList ? current.can().sinkListItem('listItem') : current.can().indentMailBlock(),
         canOutdent: inList ? current.can().liftListItem('listItem') : current.can().outdentMailBlock(),
+        canFirstIndent: current.can().toggleMailFirstIndent(),
         undo: current.can().undo(),
         redo: current.can().redo(),
       }
@@ -364,6 +366,25 @@ export function MailFormatToolbar({
 
   const indentButtons = (inMenu = false) => (
     <>
+      <IconButton
+        label={t('composer:toolbar.firstIndent')}
+        tip={t('composer:toolbar.firstIndentTip')}
+        size="icon-sm"
+        disabled={readOnly || !state?.canFirstIndent}
+        aria-pressed={state?.firstIndent ?? false}
+        role={inMenu ? 'menuitem' : undefined}
+        className="mail-format-button"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => {
+          dismissPopups()
+          if (editor?.isEditable) {
+            editor.view.focus()
+            editor.commands.toggleMailFirstIndent()
+          }
+        }}
+      >
+        <HugeiconsIcon icon={TextIndentIcon} strokeWidth={1.8} aria-hidden="true" />
+      </IconButton>
       <IconButton
         label={t('composer:toolbar.indent')}
         tip={state?.inList ? t('composer:toolbar.indentListShortcut') : t('composer:toolbar.indentShortcut', { mod: MOD_KEY })}

@@ -59,7 +59,37 @@ Under **Settings → Sync & Backup**, you can keep your MailX configuration in s
 - **Bring your own storage**: connect your own storage service—WebDAV (such as Nutstore or Nextcloud), S3-compatible object storage, GitHub Gist, Gitee, Gitea, GitLab, or CNB—and protect your data with a sync passphrase encrypted on your device before anything leaves your computer. On desktop, GitHub Gist can also leave the token blank to reuse your local GitHub CLI (`gh`) sign-in without saving a token. You can also export and restore local `.mailxbak` encrypted backups without connecting any cloud storage.
 - **What syncs**: mailbox account settings, sender aliases, signatures with inline images, email templates, local tags, contact and sender rules, and app preferences. Mail messages, drafts, and OAuth sign-in tokens are never uploaded; OAuth accounts sync their mailbox profile and simply ask you to sign in again on a new device.
 - **Passwords and custom-connection safeguards**: non-OAuth mailbox passwords and AI or translation keys are **not** synced by default—you can opt in anytime and clear remote secrets whenever you like. Custom unencrypted connections or self-signed certificates imported onto a new device require your confirmation again before connecting.
+- **Recovery key**: once the vault is unlocked, click **View recovery key** and enter your sync passphrase to see the 24 English words that make up the recovery key. You can copy the whole phrase or save it to a text file (desktop asks where to save it; the web app downloads it). If you forget your sync passphrase, click **Forgot your passphrase?** in the unlock window, enter the recovery key, and set a new passphrase—synced data does not need to be re-encrypted, and `.mailxbak` backups open with the recovery key too. The recovery key is as important as the passphrase: it unlocks all synced data, so keep it offline and never screenshot or share it. It keeps working after you reset the passphrase with it.
 - **Quiet background sync, sync now, and restore from remote**: changes sync automatically after a short pause, and you can also click **Sync now** to merge anytime or **Restore from remote** to replace selected local items with the remote vault (a local safety snapshot is saved automatically first, and local mail, archives, and drafts are never deleted). The top-right title bar stays quiet when healthy and fades in a cloud sync indicator only while syncing, on sync error, or when auto-sync needs unlocking. Joining an existing sync vault or restoring a `.mailxbak` file always shows a preview first and saves a local safety backup beforehand.
+
+## OpenPGP keys
+
+Under **Settings → Mail Encryption** you can keep your OpenPGP keys in MailX, the same kind of keys Thunderbird, GnuPG and other OpenPGP apps use. This protects the mail itself; it is separate from the passphrase under **Sync & Backup**, which encrypts synced settings.
+
+- **Create key…**: makes a new key for one of your addresses. ECC (Curve25519) is recommended; RSA is there for contacts on old software. Choose how long it stays valid (three years by default). If the address has no personal key yet, the new key becomes it.
+- **Import keys…**: paste a key block, or choose a key file (`.asc`, `.gpg`, `.pgp` or `.key`). MailX shows which keys it found; untick the ones you don't want. A file can hold several keys, and both your own keys (with their secret key) and your contacts' public keys can be imported.
+- **Find key online…**: looks up a contact's public key by email address, first at their own mail domain, then at keys.openpgp.org, using the connection settings of one of your accounts. Nothing is looked up unless you search. Compare the fingerprint with your contact before relying on a key you found.
+- **Secret key password**: if your secret key is protected, enter its current password once. MailX then protects the key with its own password kept in your system's credential store, and does not save yours.
+- **Personal keys**: choose which of your keys belongs to each of your addresses, and whether new messages from that address start encrypted or signed.
+- **Details and sharing**: click a key to see its fingerprint, algorithm, expiry date and subkeys. Use the copy button to copy its public key and send it to others.
+- **Change expiry…, Back up secret key…, Revoke…**: for your own keys. A backup is saved to a file you choose, protected with a new password you type twice; you need both the file and the password to restore the key. Revoking is permanent: the key can still open old mail, but contacts stop using it once they get your updated public key. After changing the expiry or revoking, copy and share the public key again.
+- **Delete**: deleting a key with a secret key asks you to confirm. Without a backup you can no longer read mail encrypted to that key.
+
+### Reading encrypted mail
+
+When you open a message encrypted with OpenPGP, either as an encrypted attachment (PGP/MIME, what Thunderbird sends) or a `-----BEGIN PGP MESSAGE-----` block in the text, MailX decrypts it with your imported secret key and shows it in place of the encrypted content:
+
+- A line above the text says whether it was signed and by whom. A signature from a key whose address is not the sender's, or from an expired or revoked key, is marked with a warning. A key you haven't imported is shown as unknown.
+- Files inside the encrypted message are listed below it and can be saved one by one.
+- Formatted messages keep their formatting and the pictures inside them. Pictures from the internet are never loaded in a decrypted message, and it can't be translated.
+- The decrypted content is not saved anywhere: it is not searchable, and it is decrypted again each time you open the message.
+- If none of your keys fits, MailX says which key the message was encrypted to and shows the message as it arrived.
+
+- If only part of a message's text is encrypted, only that part is shown, with a note that the rest wasn't encrypted.
+
+Signed messages that are not encrypted show the same signature line above the message. A signature only counts when it covers everything the message shows; a signed block next to other text or a formatted version is not reported as signed.
+
+To send encrypted or signed mail, see [Writing mail](writing.md#encrypting-and-signing).
 
 ## Keyboard shortcuts
 

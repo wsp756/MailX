@@ -18,6 +18,7 @@ pub mod e2ee_sync;
 pub mod emails;
 pub mod folders;
 pub mod identities;
+pub mod openpgp;
 pub mod outbox;
 pub mod rules;
 pub mod settings;
@@ -372,6 +373,20 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "identities_dismiss_suggestion",
     "identities_delete",
     "identities_set_default",
+    // openpgp (13)
+    "openpgp_state",
+    "openpgp_preview_import",
+    "openpgp_import",
+    "openpgp_delete_key",
+    "openpgp_export_public_key",
+    "openpgp_set_sender_key",
+    "openpgp_set_sender_defaults",
+    "openpgp_generate_key",
+    "openpgp_set_expiry",
+    "openpgp_revoke_key",
+    "openpgp_lookup_key",
+    "openpgp_compose_status",
+    "openpgp_decrypt_message",
     // signatures (6)
     "signatures_list",
     "signatures_save",
@@ -399,12 +414,14 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "outbox_retry_sent_copy",
     "outbox_resolve_unknown",
     "outbox_remove_local_copy",
-    // e2ee_sync (10)
+    // e2ee_sync (12)
     "e2ee_sync_status",
     "e2ee_sync_save_config",
     "e2ee_sync_test_connection",
     "e2ee_sync_setup_or_unlock",
     "e2ee_sync_change_passphrase",
+    "e2ee_sync_recovery_key",
+    "e2ee_sync_reset_passphrase",
     "e2ee_sync_lock",
     "e2ee_sync_disconnect",
     "e2ee_sync_run_now",
@@ -430,6 +447,7 @@ enum RpcDomain {
     Settings,
     Drafts,
     Identities,
+    OpenPgp,
     Signatures,
     Templates,
     Outbox,
@@ -581,6 +599,20 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "identities_delete"
         | "identities_set_default" => Some(RpcDomain::Identities),
 
+        "openpgp_state"
+        | "openpgp_preview_import"
+        | "openpgp_import"
+        | "openpgp_delete_key"
+        | "openpgp_export_public_key"
+        | "openpgp_set_sender_key"
+        | "openpgp_set_sender_defaults"
+        | "openpgp_generate_key"
+        | "openpgp_set_expiry"
+        | "openpgp_revoke_key"
+        | "openpgp_lookup_key"
+        | "openpgp_compose_status"
+        | "openpgp_decrypt_message" => Some(RpcDomain::OpenPgp),
+
         "signatures_list"
         | "signatures_save"
         | "signatures_delete"
@@ -613,6 +645,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "e2ee_sync_test_connection"
         | "e2ee_sync_setup_or_unlock"
         | "e2ee_sync_change_passphrase"
+        | "e2ee_sync_recovery_key"
+        | "e2ee_sync_reset_passphrase"
         | "e2ee_sync_lock"
         | "e2ee_sync_disconnect"
         | "e2ee_sync_run_now"
@@ -655,6 +689,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Settings => settings::dispatch(ctx, command, payload).await,
         RpcDomain::Drafts => drafts::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Identities => identities::dispatch(ctx, command, payload).await,
+        RpcDomain::OpenPgp => openpgp::dispatch(ctx, command, payload).await,
         RpcDomain::Signatures => signatures::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Templates => templates::dispatch(ctx, scope, command, payload).await,
         RpcDomain::Outbox => outbox::dispatch(ctx, scope, command, payload).await,

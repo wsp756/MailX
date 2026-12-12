@@ -61,17 +61,20 @@ export function useAttachmentPreview(
   previewKind: AttachmentPreviewKind | null,
   open: boolean,
 ): AttachmentPreviewState {
-  const [state, setState] = useState<AttachmentPreviewState>({ kind: 'loading' })
+  const requestKey = open && emailId && attachmentId && previewKind && client.attachmentRead
+    ? `${emailId}\u0000${attachmentId}\u0000${previewKind}`
+    : 'idle'
+  const [loaded, setLoaded] = useState<{ key: string; state: AttachmentPreviewState }>({
+    key: 'initial',
+    state: { kind: 'loading' },
+  })
 
   useEffect(() => {
-    if (!open || !emailId || !attachmentId || !previewKind || !client.attachmentRead) {
-      setState({ kind: 'loading' })
-      return
-    }
+    const read = client.attachmentRead
+    if (requestKey === 'idle' || !read || !emailId || !attachmentId || !previewKind) return
     let active = true
     let createdUrl: string | null = null
-    setState({ kind: 'loading' })
-    void client.attachmentRead(emailId, attachmentId).then(
+    void read(emailId, attachmentId).then(
       async (bytes) => {
         try {
           const document = await prepareAttachmentDocument(previewKind, bytes)
@@ -79,21 +82,21 @@ export function useAttachmentPreview(
             const blob = new Blob([document.bytes], { type: 'application/pdf' })
             createdUrl = URL.createObjectURL(blob)
           }
-          if (active) setState({ kind: 'ready', document, objectUrl: createdUrl })
+          if (active) setLoaded({ key: requestKey, state: { kind: 'ready', document, objectUrl: createdUrl } })
           else if (createdUrl) URL.revokeObjectURL(createdUrl)
         } catch (cause) {
-          if (active) setState({ kind: 'error', message: errorText(cause) })
+          if (active) setLoaded({ key: requestKey, state: { kind: 'error', message: errorText(cause) } })
         }
       },
       (cause: unknown) => {
-        if (active) setState({ kind: 'error', message: errorText(cause) })
+        if (active) setLoaded({ key: requestKey, state: { kind: 'error', message: errorText(cause) } })
       },
     )
     return () => {
       active = false
       if (createdUrl) URL.revokeObjectURL(createdUrl)
     }
-  }, [client, emailId, attachmentId, previewKind, open])
+  }, [client, emailId, attachmentId, previewKind, open, requestKey])
 
-  return state
+  return loaded.key === requestKey ? loaded.state : { kind: 'loading' }
 }

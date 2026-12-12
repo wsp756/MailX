@@ -86,8 +86,14 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
   useTranslation()
+  const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
+  const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
+  if (profileScopeKey !== undefined && profileScopeKey !== prevScopeKey) {
+    setPrevScopeKey(profileScopeKey)
+    setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
+  }
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
   const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
   const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
@@ -321,7 +327,6 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
     <div data-slot="mail-sidebar" className="flex h-full min-h-0 flex-col">
       <SidebarHeader>
         <SidebarMenu>
-          {profileSwitcher && <SidebarMenuItem>{profileSwitcher}</SidebarMenuItem>}
           <SidebarMenuItem>
             <SidebarMenuButton onClick={(event) => onCompose(openIntent(event))} className="font-medium" title={t('mail:composeShortcut', { shortcut: COMPOSE_SHORTCUT })}>
               <HugeiconsIcon icon={PencilEdit02Icon} />
@@ -527,7 +532,7 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
         <SidebarGroup>
           <SidebarGroupLabel>{t('mail:mailboxes')}</SidebarGroupLabel>
           <SidebarGroupContent>
-            <SidebarMenu>
+            <SidebarMenu data-profile-swap={swapPhase ?? undefined}>
               {loading &&
                 Array.from({ length: 4 }, (_, index) => (
                   <SidebarMenuItem key={index}>
@@ -556,8 +561,21 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
                 const sync = syncStates[account.id]
                 // A young retryable failure stays quiet here; the header still reports it.
                 const failure = visibleSyncFailure(sync)
-                // Room for the one shared slot (and the warning beside it), never more.
-                const rowStyle = { paddingRight: `calc(${Math.max(2, String(unread).length)}ch + ${failure ? 2.5 : 1}rem)` }
+                const showCount = !countsKnown || unread > 0
+                const countDigits = countsKnown ? String(unread).length : 1
+                const hasRestSlot = showCount || Boolean(failure)
+                // Distance from the name span's right edge (already 0.5rem inside the row via `pr-2`)
+                // to 2px left of the visible right-side slot(s).
+                const activeFadeClear = failure
+                  ? (showCount ? `max(2.625rem, calc(${countDigits}ch + 1.875rem))` : '2.625rem')
+                  : (showCount ? `max(1.125rem, calc(${countDigits}ch + 0.375rem))` : '1.125rem')
+                const restFadeClear = failure
+                  ? (showCount ? activeFadeClear : '1.125rem')
+                  : (showCount ? activeFadeClear : undefined)
+                const rowFadeStyle = {
+                  ...(restFadeClear ? { '--account-fade-rest': restFadeClear } : {}),
+                  '--account-fade-active': activeFadeClear,
+                } as React.CSSProperties
                 const status = (
                   <>
                     <AccountSyncSlot
@@ -577,23 +595,30 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
                 if (own.length === 0) {
                   return (
                     <SidebarMenuItem key={account.id}>
-                      <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                      <AccountContextMenu
-                        account={account}
-                        sync={sync}
-                        onRefresh={onRefresh}
-                        onCompose={onCompose}
-                        onOpenAccounts={onOpenAccounts}
-                        onChangeAccountColor={onChangeAccountColor}
-                        markAllRead={accountMarkAllRead}
+                      <div
+                        data-slot="account-row-header"
+                        data-fade-rest={hasRestSlot ? '' : undefined}
+                        className="sidebar-account-row group/account-row relative"
+                        style={rowFadeStyle}
                       >
-                        <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium hover:bg-transparent active:bg-transparent" style={rowStyle}>
-                          <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
-                          {avatar}
-                          <span>{account.displayName}</span>
-                        </SidebarMenuButton>
-                      </AccountContextMenu>
-                      {status}
+                        <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+                        <AccountContextMenu
+                          account={account}
+                          sync={sync}
+                          onRefresh={onRefresh}
+                          onCompose={onCompose}
+                          onOpenAccounts={onOpenAccounts}
+                          onChangeAccountColor={onChangeAccountColor}
+                          markAllRead={accountMarkAllRead}
+                        >
+                          <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium hover:bg-transparent active:bg-transparent">
+                            <span aria-hidden className="-mr-0.5 size-3.5 shrink-0" />
+                            {avatar}
+                            <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
+                          </SidebarMenuButton>
+                        </AccountContextMenu>
+                        {status}
+                      </div>
                       <SidebarMenuSub>
                         <SidebarMenuItem>
                           <span className="flex h-8 items-center gap-2 px-2 text-xs text-sidebar-foreground/70">
@@ -614,23 +639,30 @@ export function MailSidebar({ profileSwitcher, accounts, folders, loading, syncS
                     onOpenChange={(next) => setOpen(`account:${account.id}`, next)}
                     render={<SidebarMenuItem />}
                   >
-                    <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
-                    <AccountContextMenu
-                      account={account}
-                      sync={sync}
-                      onRefresh={onRefresh}
-                      onCompose={onCompose}
-                      onOpenAccounts={onOpenAccounts}
-                      onChangeAccountColor={onChangeAccountColor}
-                      markAllRead={accountMarkAllRead}
+                    <div
+                      data-slot="account-row-header"
+                      data-fade-rest={hasRestSlot ? '' : undefined}
+                      className="sidebar-account-row group/account-row relative"
+                      style={rowFadeStyle}
                     >
-                      <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pl-1.5 font-medium" style={rowStyle} />}>
-                        <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
-                        {avatar}
-                        <span>{account.displayName}</span>
-                      </CollapsibleTrigger>
-                    </AccountContextMenu>
-                    {status}
+                      <AccountBar color={account.color} className="pointer-events-none absolute top-[9px] left-0 h-[14px] w-[3px]" />
+                      <AccountContextMenu
+                        account={account}
+                        sync={sync}
+                        onRefresh={onRefresh}
+                        onCompose={onCompose}
+                        onOpenAccounts={onOpenAccounts}
+                        onChangeAccountColor={onChangeAccountColor}
+                        markAllRead={accountMarkAllRead}
+                      >
+                        <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium group-hover/account-row:bg-sidebar-accent group-hover/account-row:text-sidebar-accent-foreground" />}>
+                          <HugeiconsIcon icon={ArrowRight01Icon} className={cn('-mr-0.5 size-3.5! text-muted-foreground/70 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
+                          {avatar}
+                          <span className="sidebar-account-name min-w-0 flex-1">{account.displayName}</span>
+                        </CollapsibleTrigger>
+                      </AccountContextMenu>
+                      {status}
+                    </div>
                     <CollapsibleContent>
                       <SidebarMenuSub>
                         {tree.map((node) => (
@@ -1028,8 +1060,9 @@ function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, classNam
   return (
     <div
       data-slot="account-sync"
+      data-sync-active={refreshing || turning ? '' : undefined}
       className={cn(
-        'absolute top-1.5 right-1 flex h-5 min-w-5 items-center justify-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-hover/menu-button:[--show:1] hover:[--show:1] focus-within:[--show:1]',
+        'absolute top-1.5 right-1 flex h-5 min-w-5 items-center justify-center text-xs font-medium tabular-nums text-sidebar-foreground select-none group-data-[collapsible=icon]:hidden group-hover/account-row:text-sidebar-accent-foreground group-hover/account-row:[--show:1] focus-within:[--show:1]',
         refreshing || turning ? '[--show:1]' : '[--show:0]',
         className,
       )}

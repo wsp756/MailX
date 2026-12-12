@@ -169,7 +169,23 @@ desktop_rpc_commands!(
     e2ee_sync_lock,
     e2ee_sync_disconnect,
     e2ee_sync_change_passphrase,
+    e2ee_sync_recovery_key,
+    e2ee_sync_reset_passphrase,
     e2ee_sync_clear_remote_secrets,
+    // openpgp
+    openpgp_state,
+    openpgp_preview_import,
+    openpgp_import,
+    openpgp_delete_key,
+    openpgp_export_public_key,
+    openpgp_set_sender_key,
+    openpgp_set_sender_defaults,
+    openpgp_generate_key,
+    openpgp_set_expiry,
+    openpgp_revoke_key,
+    openpgp_lookup_key,
+    openpgp_compose_status,
+    openpgp_decrypt_message,
 );
 
 pub(crate) fn parse<T: DeserializeOwned>(body: &InvokeBody) -> Result<T, AppError> {
@@ -970,6 +986,28 @@ enum AttachmentArgs {
         #[serde(default)]
         prompt: bool,
     },
+    /// An attachment inside an OpenPGP-encrypted message, decrypted again for
+    /// this save (docs/architecture/openpgp.md).
+    Decrypted {
+        #[serde(rename = "emailId")]
+        email_id: String,
+        #[serde(rename = "decryptedIndex")]
+        decrypted_index: u32,
+        #[serde(default)]
+        prompt: bool,
+    },
+    /// A backup of an OpenPGP secret key, protected with the passphrase the
+    /// user just chose. Always asks where to save.
+    OpenPgpBackup {
+        #[serde(rename = "openpgpBackup")]
+        request: mailx_core::openpgp::ExportOpenPgpSecretKeyRequest,
+    },
+    /// The sync recovery phrase, already shown to the user, written to a text
+    /// file they pick. Always asks where to save: it is as sensitive as a password.
+    SyncRecoveryKey {
+        #[serde(rename = "syncRecoveryKeyText")]
+        text: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -990,7 +1028,8 @@ pub(crate) async fn attachments_save(
     request: tauri::ipc::Request<'_>,
 ) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
     use crate::attachment_save::{
-        AttachmentSaveOutcome, usable_directory, write_atomically, write_unique_in_dir,
+        AttachmentSaveOutcome, usable_directory, write_atomically, write_atomically_private,
+        write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
     let args = authorize(&window, "attachments_save")
@@ -999,14 +1038,16 @@ pub(crate) async fn attachments_save(
         let args = args?;
         let core = state.core()?;
         // Reads the local copy; the metadata is checked before any dialog opens.
-        let (name, bytes, force_prompt) = match args {
+        // `private` marks bytes that are a secret in readable form, written
+        // owner-only on Unix.
+        let (name, bytes, force_prompt, private) = match args {
             AttachmentArgs::Single {
                 email_id,
                 attachment_id,
                 prompt,
             } => {
                 let file = core.attachment_content(email_id, attachment_id).await?;
-                (file.info.file_name, file.bytes, prompt)
+                (file.info.file_name, file.bytes, prompt, false)
             }
             AttachmentArgs::Archive {
                 email_id,
@@ -1016,7 +1057,34 @@ pub(crate) async fn attachments_save(
                 "attachments.zip".to_owned(),
                 core.attachment_archive(email_id, attachment_ids).await?,
                 prompt,
+                false,
             ),
+            AttachmentArgs::Decrypted {
+                email_id,
+                decrypted_index,
+                prompt,
+            } => {
+                let file = core
+                    .openpgp_decrypted_attachment(email_id, decrypted_index)
+                    .await?;
+                (file.info.file_name, file.bytes, prompt, false)
+            }
+            AttachmentArgs::SyncRecoveryKey { text } => (
+                "MailX-sync-recovery-key.txt".to_owned(),
+                text.into_bytes(),
+                true,
+                true,
+            ),
+            AttachmentArgs::OpenPgpBackup { request } => {
+                let core = core.clone();
+                let file =
+                    tokio::task::spawn_blocking(move || core.openpgp_export_secret_key(request))
+                        .await
+                        .map_err(|_| {
+                            mailx_core::AppError::new(mailx_core::ErrorCode::Internal)
+                        })??;
+                (file.info.file_name, file.bytes, true, true)
+            }
         };
         let (configured_dir, ask_location) = state
             .settings(|store| store.get())
@@ -1082,9 +1150,15 @@ pub(crate) async fn attachments_save(
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let saved_path = destination.clone();
-        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        tauri::async_runtime::spawn_blocking(move || {
+            if private {
+                write_atomically_private(&destination, &bytes)
+            } else {
+                write_atomically(&destination, &bytes)
+            }
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
         let token = state.register_attachment_reveal(saved_path);
         Ok(AttachmentSaveOutcome::Saved {
             reveal_token: Some(token),
@@ -1945,7 +2019,13 @@ pub(crate) async fn e2ee_backup_preview(
         .await
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         state
-            .run(move |core| core.e2ee_sync().preview_backup(&bytes, &req.passphrase))
+            .run(move |core| {
+                core.e2ee_sync().preview_backup(
+                    &bytes,
+                    req.passphrase.as_ref(),
+                    req.recovery_key.as_ref(),
+                )
+            })
             .await
     }
     .await;
@@ -1977,8 +2057,12 @@ pub(crate) async fn e2ee_backup_import(
         .map_err(|_| AppError::new(ErrorCode::Internal))??;
         state
             .run(move |core| {
-                core.e2ee_sync()
-                    .import_backup(&bytes, &req.passphrase, req.strategy)
+                core.e2ee_sync().import_backup(
+                    &bytes,
+                    req.passphrase.as_ref(),
+                    req.recovery_key.as_ref(),
+                    req.strategy,
+                )
             })
             .await
     }

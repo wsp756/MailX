@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components -- resolver helpers are deliberately colocated with the provider */
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import type { MailAddress } from '@/generated/accounts'
@@ -20,7 +21,6 @@ function emailKey(value: string): string {
  */
 export function useContactNameResolver(client: MailxClient, accountIds: readonly string[]): ContactNameResolver {
   const key = accountIds.join('|')
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   const ids = useMemo(() => Array.from(new Set(key.split('|').filter(Boolean))), [key])
   const queries = useQueries({
     queries: ids.map((accountId) => ({

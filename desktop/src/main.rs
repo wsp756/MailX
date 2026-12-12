@@ -25,6 +25,7 @@ mod mcp;
 mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
+mod openpgp;
 mod rpc_bridge;
 mod secret_split;
 mod secret_store;
@@ -576,6 +577,20 @@ fn main() {
             identities::identities_dismiss_suggestion,
             identities::identities_delete,
             identities::identities_set_default,
+            commands::openpgp_state,
+            commands::openpgp_preview_import,
+            commands::openpgp_import,
+            commands::openpgp_delete_key,
+            commands::openpgp_export_public_key,
+            commands::openpgp_set_sender_key,
+            commands::openpgp_decrypt_message,
+            commands::openpgp_generate_key,
+            commands::openpgp_set_expiry,
+            commands::openpgp_revoke_key,
+            commands::openpgp_set_sender_defaults,
+            commands::openpgp_lookup_key,
+            openpgp::openpgp_prepare_body,
+            commands::openpgp_compose_status,
             signatures::signatures_list,
             signatures::signatures_save,
             signatures::signatures_delete,
@@ -634,6 +649,8 @@ fn main() {
             commands::e2ee_sync_lock,
             commands::e2ee_sync_disconnect,
             commands::e2ee_sync_change_passphrase,
+            commands::e2ee_sync_recovery_key,
+            commands::e2ee_sync_reset_passphrase,
             commands::e2ee_sync_clear_remote_secrets,
             commands::e2ee_backup_export,
             commands::e2ee_backup_pick,

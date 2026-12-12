@@ -288,6 +288,19 @@ const MAIN_ONLY: &[&str] = &[
     "identities_dismiss_suggestion",
     "identities_delete",
     "identities_set_default",
+    "openpgp_state",
+    "openpgp_preview_import",
+    "openpgp_import",
+    "openpgp_delete_key",
+    "openpgp_export_public_key",
+    "openpgp_set_sender_key",
+    "openpgp_decrypt_message",
+    "openpgp_generate_key",
+    "openpgp_set_expiry",
+    "openpgp_revoke_key",
+    "openpgp_set_sender_defaults",
+    "openpgp_lookup_key",
+    "openpgp_prepare_body",
     "signatures_save",
     "signatures_delete",
     "signatures_set_default",
@@ -337,6 +350,8 @@ const MAIN_ONLY: &[&str] = &[
     "e2ee_sync_lock",
     "e2ee_sync_disconnect",
     "e2ee_sync_change_passphrase",
+    "e2ee_sync_recovery_key",
+    "e2ee_sync_reset_passphrase",
     "e2ee_sync_clear_remote_secrets",
     "e2ee_backup_export",
     "e2ee_backup_pick",
@@ -362,6 +377,7 @@ const BOTH: &[&str] = &[
     // The composer's own commands, also used by the main window's inline
     // composer (sending.md section 17.7). Dropped files stay composer-only:
     // the main window does not take file drops.
+    "openpgp_compose_status",
     "outbox_queue_send",
     "attachments_add",
     "attachments_remove",
@@ -587,10 +603,22 @@ mod tests {
         assert_eq!(WindowKind::Main.caller(), Caller::MainWindow);
         assert_eq!(WindowKind::Composer(id()).caller(), Caller::Composer);
         assert_eq!(WindowKind::AttachmentPreview.caller(), Caller::MainWindow);
-        assert_eq!(WindowKind::parse(ATTACHMENT_PREVIEW_LABEL), Some(WindowKind::AttachmentPreview));
-        assert!(command_allowed(WindowKind::AttachmentPreview, "attachments_read"));
-        assert!(command_allowed(WindowKind::AttachmentPreview, "attachments_save"));
-        assert!(!command_allowed(WindowKind::AttachmentPreview, "emails_list"));
+        assert_eq!(
+            WindowKind::parse(ATTACHMENT_PREVIEW_LABEL),
+            Some(WindowKind::AttachmentPreview)
+        );
+        assert!(command_allowed(
+            WindowKind::AttachmentPreview,
+            "attachments_read"
+        ));
+        assert!(command_allowed(
+            WindowKind::AttachmentPreview,
+            "attachments_save"
+        ));
+        assert!(!command_allowed(
+            WindowKind::AttachmentPreview,
+            "emails_list"
+        ));
     }
 
     #[test]
@@ -873,6 +901,20 @@ mod tests {
             ("identities_dismiss_suggestion", true, false),
             ("identities_delete", true, false),
             ("identities_set_default", true, false),
+            ("openpgp_state", true, false),
+            ("openpgp_preview_import", true, false),
+            ("openpgp_import", true, false),
+            ("openpgp_delete_key", true, false),
+            ("openpgp_export_public_key", true, false),
+            ("openpgp_set_sender_key", true, false),
+            ("openpgp_decrypt_message", true, false),
+            ("openpgp_generate_key", true, false),
+            ("openpgp_set_expiry", true, false),
+            ("openpgp_revoke_key", true, false),
+            ("openpgp_set_sender_defaults", true, false),
+            ("openpgp_lookup_key", true, false),
+            ("openpgp_prepare_body", true, false),
+            ("openpgp_compose_status", true, true),
             ("signatures_list", true, true),
             ("signatures_save", true, false),
             ("signatures_delete", true, false),
@@ -929,6 +971,8 @@ mod tests {
             ("e2ee_sync_lock", true, false),
             ("e2ee_sync_disconnect", true, false),
             ("e2ee_sync_change_passphrase", true, false),
+            ("e2ee_sync_recovery_key", true, false),
+            ("e2ee_sync_reset_passphrase", true, false),
             ("e2ee_sync_clear_remote_secrets", true, false),
             ("e2ee_backup_export", true, false),
             ("e2ee_backup_pick", true, false),
