@@ -55,6 +55,7 @@ struct Inner {
     scheduler_started: bool,
     settings_revision: Option<u64>,
     source: UpdateSource,
+    ignored_version: Option<String>,
     recheck_requested: bool,
     install_failure: Option<String>,
     installed_update_version: Option<String>,
@@ -73,6 +74,7 @@ impl Inner {
         revision: u64,
         enabled: bool,
         source: UpdateSource,
+        ignored_version: Option<String>,
         now: Instant,
     ) -> bool {
         if self
@@ -82,9 +84,21 @@ impl Inner {
             return false;
         }
         let had_settings = self.settings_revision.is_some();
+        let old_ignored = self.ignored_version.clone();
         let source_changed = had_settings && self.source != source;
+        let ignored_changed = had_settings && old_ignored != ignored_version;
+        let current_version = self.update.as_ref().map(|update| update.version.clone());
+        let matches_new_ignored = current_version
+            .as_deref()
+            .zip(ignored_version.as_deref())
+            .is_some_and(|(current, ignored)| current == ignored);
+        let matches_old_ignored = current_version
+            .as_deref()
+            .zip(old_ignored.as_deref())
+            .is_some_and(|(current, ignored)| current == ignored);
         self.settings_revision = Some(revision);
         self.source = source;
+        self.ignored_version = ignored_version.clone();
         let enabling = enabled && !self.automatic.enabled;
         self.automatic.set_enabled(enabled);
         if enabling && !self.state().may_cancel() && !self.state().may_restart() {
@@ -101,6 +115,39 @@ impl Inner {
                 .is_some_and(|update| !self.automatic.is_paused(&update.version))
         {
             self.install_on_quit = true;
+        }
+        if matches_new_ignored {
+            if let Some(version) = ignored_version.as_deref() {
+                self.automatic.pause(version);
+            }
+            if self.state().may_cancel() {
+                self.cancel_download(false);
+            }
+            self.download_manual = false;
+            self.pending_manual = false;
+            self.install_on_quit = false;
+            self.state = Some(UpdateState::Idle);
+        } else if ignored_changed && matches_old_ignored && !self.state().may_restart() {
+            if let Some(version) = old_ignored.as_deref() {
+                self.automatic.resume(version);
+            }
+            if self.state().may_cancel() {
+                self.cancel_download(false);
+            }
+            if let Some(cancel) = self.check_cancel.take() {
+                let _ = cancel.send(());
+            }
+            self.generation += 1;
+            self.checking = false;
+            self.automatic.reset_attempts();
+            self.update = None;
+            self.package = None;
+            self.install_on_quit = false;
+            self.state = Some(UpdateState::Idle);
+            self.recheck_requested = true;
+            if let Some(schedule) = &mut self.schedule {
+                schedule.check_now(now);
+            }
         }
         if source_changed && !self.state().may_restart() {
             let was_checking = self.checking || matches!(self.state(), UpdateState::Checking);
@@ -316,6 +363,7 @@ pub(crate) fn settings_changed(app: &AppHandle, settings: &SettingsSnapshot) {
         settings.revision,
         settings.settings.general.auto_update,
         settings.settings.general.update_source,
+        settings.settings.general.ignored_update_version.clone(),
         Instant::now(),
     ) {
         return;
@@ -500,6 +548,23 @@ async fn run_check(app: &AppHandle, state: &UpdaterState, manual: bool) {
             schedule.record_check(Instant::now(), manual, checked.is_ok());
         }
         match checked {
+            Ok(Some(update))
+                if inner.ignored_version.as_deref() == Some(update.version.as_str()) =>
+            {
+                inner.generation += 1;
+                inner.automatic.pause(&update.version);
+                inner.update = None;
+                inner.pending_manual = false;
+                inner.download_manual = false;
+                inner.install_on_quit = false;
+                inner.install_failure = None;
+                inner.package = None;
+                inner.automatic.reset_attempts();
+                inner.state = Some(UpdateState::Idle);
+                if let Some(cache) = &inner.cache {
+                    let _ = cache.clear();
+                }
+            }
             Ok(Some(mut update)) if is_newer(&update.current_version, &update.version) => {
                 update.timeout = Some(DOWNLOAD_TIMEOUT);
                 let same = inner

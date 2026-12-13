@@ -24,7 +24,10 @@ const DOCUMENT_STYLE = `
   th, td { border: 1px solid rgba(127,127,127,.32); padding: 6px 10px; text-align: left; }
   th { background: rgba(127,127,127,.1); font-weight: 600; }
   hr { border: 0; border-top: 1px solid rgba(127,127,127,.25); margin: 1.4em 0; }
-  .mailx-mermaid { display: block; max-width: 100%; height: auto; margin: 1em 0; }
+  ul, ol { margin: .7em 0; padding-left: 1.6em; }
+  li { margin: .25em 0; }
+  .doc-hf { color: #777; font-size: .85em; border-bottom: 1px solid rgba(127,127,127,.25); padding-bottom: 6px; margin-bottom: 12px; }
+  .doc-hf-bottom { border-bottom: 0; border-top: 1px solid rgba(127,127,127,.25); padding-top: 6px; padding-bottom: 0; margin-top: 16px; margin-bottom: 0; }
 `
 
 /**
@@ -108,37 +111,9 @@ function bytesToText(bytes: ArrayBuffer): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
 }
 
-const MERMAID_FENCE = /```mermaid[ \t]*\r?\n([\s\S]*?)```/gi
-
-/**
- * Mermaid diagrams are rendered to a static SVG data image, never mounted as
- * live SVG markup. The preview iframe is already script-disabled; this keeps
- * the generated diagram inert even if the renderer ever emits active content.
- */
 async function renderMarkdown(bytes: ArrayBuffer): Promise<string> {
   const { marked } = await import('marked')
-  const diagrams: string[] = []
-  const source = bytesToText(bytes).replace(MERMAID_FENCE, (_match, code: string) => {
-    const index = diagrams.length
-    diagrams.push(code.trim())
-    return `<!--mailx-mermaid-${index}-->`
-  })
-  let rendered = await marked.parse(source, { async: true })
-  if (diagrams.length > 0) {
-    const { default: mermaid } = await import('mermaid')
-    mermaid.initialize({ startOnLoad: false, securityLevel: 'strict' })
-    for (const [index, code] of diagrams.entries()) {
-      let replacement: string
-      try {
-        const { svg } = await mermaid.render(`mailx-mermaid-${index}`, code)
-        const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-        replacement = `<img class="mailx-mermaid" alt="Mermaid diagram" src="${src}">`
-      } catch {
-        replacement = `<pre><code>${escapeHtml(code)}</code></pre>`
-      }
-      rendered = rendered.replace(`<!--mailx-mermaid-${index}-->`, replacement)
-    }
-  }
+  const rendered = await marked.parse(bytesToText(bytes), { async: true })
   return wrapDocument(rendered)
 }
 
@@ -262,6 +237,588 @@ async function renderDocx(bytes: ArrayBuffer): Promise<string> {
   return wrapDocument(result.value)
 }
 
+/**
+ * Minimal shape of the structured result produced by the legacy .doc parser.
+ * The parser already does the hard OLE2/CFB work; we only consume its plain
+ * data and rebuild safe markup, so nothing from the attachment is trusted as
+ * HTML or script.
+ */
+/**
+ * Minimal shapes mirroring the structured result of the legacy .doc parser.
+ * The parser performs the OLE2/CFB work; we consume only its plain data and
+ * rebuild escaped markup, so no attachment value becomes HTML, CSS URL or script.
+ */
+type DocCharStyle = {
+  fontName?: string
+  fontSize?: number
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  strikethrough?: boolean
+  superscript?: boolean
+  subscript?: boolean
+  color?: string
+  highlight?: string
+  smallCaps?: boolean
+  allCaps?: boolean
+  outline?: boolean
+  shadow?: boolean
+  letterSpacing?: number
+  hidden?: boolean
+}
+type DocCharStyleSegment = { start: number; end: number; style: DocCharStyle }
+type DocCharFormat = DocCharStyle & { styles?: DocCharStyleSegment[] }
+type DocBorderStyle = { colorIndex?: number; lineWidth?: number; borderType?: number }
+type DocBorders = {
+  top?: DocBorderStyle
+  left?: DocBorderStyle
+  bottom?: DocBorderStyle
+  right?: DocBorderStyle
+  insideH?: DocBorderStyle
+  insideV?: DocBorderStyle
+}
+type DocTableCellInfo = {
+  column?: number
+  verticalMerge?: 'none' | 'restart' | 'continue'
+  horizontalMerge?: 'none' | 'restart' | 'continue'
+  borders?: DocBorders
+  widthTwips?: number
+}
+type DocTableInfo = {
+  inTable: boolean
+  depth?: number
+  cells?: DocTableCellInfo[]
+  borders?: DocBorders
+  justification?: 'left' | 'center' | 'right'
+  indentTwips?: number
+}
+type DocParaFormat = {
+  alignment?: 'left' | 'center' | 'right' | 'justify'
+  indent?: number
+  firstLineIndent?: number
+  rightIndent?: number
+  lineSpacing?: number
+  spaceBefore?: number
+  spaceAfter?: number
+  listType?: 'ordered' | 'unordered'
+  listStyle?: string
+  listLevel?: number
+  listId?: number | string
+  outlineLevel?: number
+  backgroundColor?: string
+  tabs?: number[]
+  borders?: DocBorders
+  table?: DocTableInfo
+  pageBreakBefore?: boolean
+  headingLevel?: number
+  styleName?: string
+}
+type DocParagraph = {
+  text: string
+  charFormat?: DocCharFormat
+  paraFormat?: DocParaFormat
+  /** Parser-internal character offsets used to place inline pictures and links. */
+  _cpStart?: number
+  _cpEnd?: number
+}
+type DocPicture = {
+  format?: string
+  dataUrl: string
+  widthPx?: number
+  heightPx?: number
+  floating?: boolean
+  cp?: number
+}
+type DocHyperlink = { cpStart: number; cpEnd: number; url: string; result: string }
+type DocStories = {
+  headers?: string
+  headerParts?: Partial<Record<string, string>>
+  footnotes?: string
+  endnotes?: string
+}
+type DocRow = {
+  cells: string[]
+  info?: DocTableInfo
+  charFormat?: DocCharFormat
+  paraFormat?: DocParaFormat
+  depth: number
+  _cpStart?: number
+}
+type DocRenderContext = {
+  pictures: DocPicture[]
+  pictureIndex: number
+  links: DocHyperlink[]
+  usedLinks: Set<number>
+}
+
+/** Only plain hex colors are forwarded; every other value is dropped. */
+function safeDocColor(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value) ? value : null
+}
+
+/** Font families are restricted to word characters, spaces, hyphens and CJK. */
+function safeDocFont(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 48) return null
+  return /^[\p{L}\p{N} ,-]+$/u.test(value) ? value : null
+}
+
+/** Only raster image data URLs are allowed in `<img>`; active SVG is rejected. */
+function safeDocImageUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 12_000_000) return null
+  return /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=]+$/.test(value) ? value : null
+}
+
+/** Numeric CSS values must fall inside a safe range; outliers are dropped. */
+function docNumber(value: unknown, min: number, max: number): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return value >= min && value <= max ? value : null
+}
+
+/** Removes the parser's internal control markers from visible text. */
+function cleanDocText(text: string): string {
+  return (text ?? '')
+    .split('\u0001').join('')
+    .split('\u000b').join(' ')
+    .split('\u000c').join('')
+}
+
+/** Word border types: 0 means none; a missing record is treated as none. */
+function docBorder(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return null
+  const border = value as DocBorderStyle
+  if (!border.borderType) return null
+  const width = docNumber(border.lineWidth, 1, 24) ?? 1
+  return `${Math.max(1, Math.round(width / 8))}px solid rgba(127,127,127,.45)`
+}
+
+/** Hyperlinks use the same scheme allow-list as the host's external opener. */
+function safeDocHref(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 2048) return null
+  if (value !== value.trim() || /[\r\n]/.test(value)) return null
+  try {
+    const url = new URL(value)
+    if (url.username || url.password) return null
+    if (url.protocol === 'mailto:') return url.toString()
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (!url.hostname) return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+/** Ordered/unordered list markers are drawn from a fixed allow-list. */
+const DOC_LIST_STYLES = new Set([
+  'decimal', 'decimal-leading-zero', 'lower-alpha', 'upper-alpha',
+  'lower-roman', 'upper-roman', 'lower-greek', 'disc', 'circle', 'square', 'none',
+])
+function docListStyle(value: unknown): string | null {
+  return typeof value === 'string' && DOC_LIST_STYLES.has(value) ? value : null
+}
+
+/** Character styles shared by ordinary paragraphs and table cells. */
+function docCharStyles(cf: DocCharStyle | undefined): string[] {
+  const styles: string[] = []
+  if (!cf) return styles
+  if (cf.bold) styles.push('font-weight:700')
+  if (cf.italic) styles.push('font-style:italic')
+  const decoration: string[] = []
+  if (cf.underline) decoration.push('underline')
+  if (cf.strikethrough) decoration.push('line-through')
+  if (decoration.length) styles.push(`text-decoration:${decoration.join(' ')}`)
+  if (cf.superscript) styles.push('vertical-align:super;font-size:.75em')
+  else if (cf.subscript) styles.push('vertical-align:sub;font-size:.75em')
+  const color = safeDocColor(cf.color)
+  if (color) styles.push(`color:${color}`)
+  const highlight = safeDocColor(cf.highlight)
+  if (highlight) styles.push(`background-color:${highlight}`)
+  const size = docNumber(cf.fontSize, 8, 72)
+  if (size && !cf.superscript && !cf.subscript) styles.push(`font-size:${Math.round(size)}px`)
+  const font = safeDocFont(cf.fontName)
+  if (font) styles.push(`font-family:"${font}",sans-serif`)
+  const spacing = docNumber(cf.letterSpacing, -12, 36)
+  if (spacing) styles.push(`letter-spacing:${spacing}px`)
+  if (cf.smallCaps) styles.push('font-variant:small-caps')
+  if (cf.allCaps) styles.push('text-transform:uppercase')
+  if (cf.shadow) styles.push('text-shadow:1px 1px 1px rgba(0,0,0,.35)')
+  if (cf.hidden) styles.push('display:none')
+  return styles
+}
+
+/**
+ * Renders one paragraph's inline content. Character style ranges, hyperlink
+ * ranges and embedded-picture placeholders are all expressed as offsets into
+ * the same text, so we merge them into a single sorted boundary list and emit
+ * one span per distinct run. Every value is escaped or validated before it
+ * reaches the markup, and all ranges are clamped to this paragraph's length.
+ */
+function renderDocInline(text: string, cf: DocCharFormat | undefined, ctx: DocRenderContext, cpStart: number): string {
+  const source = text ?? ''
+  const bounds = new Set<number>([0, source.length])
+  const segments = (cf?.styles ?? [])
+    .map((seg) => ({
+      start: docNumber(seg.start, 0, source.length),
+      end: docNumber(seg.end, 0, source.length),
+      style: seg.style,
+    }))
+    .filter((seg): seg is { start: number; end: number; style: DocCharStyle } =>
+      seg.start !== null && seg.end !== null && seg.end > seg.start)
+  segments.forEach((seg) => { bounds.add(seg.start); bounds.add(seg.end) })
+
+  // Hyperlinks carry global character positions; translate them into offsets
+  // within this paragraph. Anything outside [0, length] is ignored.
+  const links = ctx.links
+    .map((link, index) => ({
+      index,
+      href: safeDocHref(link.url),
+      start: docNumber(link.cpStart - cpStart, 0, source.length),
+      end: docNumber(link.cpEnd - cpStart, 0, source.length),
+    }))
+    .filter((link) => link.href && link.start !== null && link.end !== null && link.end > link.start)
+    .map((link) => ({ index: link.index, href: link.href!, start: link.start!, end: link.end! }))
+  links.forEach((link) => { bounds.add(link.start); bounds.add(link.end) })
+
+  // The parser marks each embedded picture with BEL-like 0x01 in the text.
+  // Each marker consumes the next picture in document order.
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '\u0001') { bounds.add(i); bounds.add(i + 1) }
+  }
+
+  const points = [...bounds].sort((a, b) => a - b)
+  const out: string[] = []
+  for (let i = 0; i < points.length - 1; i++) {
+    const start = points[i]
+    const end = points[i + 1]
+    if (end <= start) continue
+
+    if (source[start] === '\u0001' && end === start + 1) {
+      const picture = ctx.pictures[ctx.pictureIndex]
+      ctx.pictureIndex++
+      const src = safeDocImageUrl(picture?.dataUrl)
+      if (src) {
+        const width = docNumber(picture?.widthPx, 16, 2000)
+        const height = docNumber(picture?.heightPx, 16, 2000)
+        const size = width || height
+          ? `;max-width:${width ?? height}px;max-height:${height ?? width}px`
+          : ''
+        out.push(`<img src="${src}" alt="" style="max-width:100%;height:auto${size}" loading="lazy">`)
+      }
+      continue
+    }
+
+    const active = segments.filter((seg) => seg.start <= start && seg.end >= end)
+    const merged: DocCharStyle = { ...cf }
+    active.forEach((seg) => Object.assign(merged, seg.style))
+    const raw = cleanDocText(source.slice(start, end))
+    const body = escapeHtml(raw) || '&nbsp;'
+    const styles = docCharStyles(merged)
+    let run = styles.length ? `<span style="${styles.join(';')}">${body}</span>` : body
+    const link = links.find((item) => item.start <= start && item.end >= end)
+    if (link) {
+      ctx.usedLinks.add(link.index)
+      run = `<a role="button" tabindex="0" data-mailx-link="${escapeHtml(link.href)}" style="color:#2563eb;cursor:pointer">${run}</a>`
+    }
+    out.push(run)
+  }
+  return out.join('')
+}
+
+/** Paragraph-level formatting: alignment, indents, spacing, shading and rules. */
+function docParagraphStyles(pf: DocParaFormat | undefined): string[] {
+  const styles: string[] = []
+  if (!pf) return styles
+  if (pf.alignment === 'center') styles.push('text-align:center')
+  else if (pf.alignment === 'right') styles.push('text-align:right')
+  else if (pf.alignment === 'justify') styles.push('text-align:justify')
+  const indent = docNumber(pf.indent, 0, 1440)
+  if (indent) styles.push(`margin-left:${Math.round(indent / 15)}px`)
+  const firstLine = docNumber(pf.firstLineIndent, -1440, 1440)
+  if (firstLine) styles.push(`text-indent:${Math.round(firstLine / 15)}px`)
+  const right = docNumber(pf.rightIndent, 0, 1440)
+  if (right) styles.push(`margin-right:${Math.round(right / 15)}px`)
+  const before = docNumber(pf.spaceBefore, 0, 960)
+  if (before) styles.push(`margin-top:${Math.round(before / 20)}px`)
+  const after = docNumber(pf.spaceAfter, 0, 960)
+  if (after) styles.push(`margin-bottom:${Math.round(after / 20)}px`)
+  const line = docNumber(pf.lineSpacing, 8, 960)
+  if (line) styles.push(`line-height:${(line / 240).toFixed(2)}`)
+  const background = safeDocColor(pf.backgroundColor)
+  if (background) styles.push(`background-color:${background}`)
+  const sides: Array<['top' | 'left' | 'bottom' | 'right', DocBorderStyle | undefined]> = [
+    ['top', pf.borders?.top], ['left', pf.borders?.left],
+    ['bottom', pf.borders?.bottom], ['right', pf.borders?.right],
+  ]
+  sides.forEach(([side, border]) => {
+    const rule = docBorder(border)
+    if (rule) styles.push(`border-${side}:${rule}`)
+  })
+  if (pf.pageBreakBefore) styles.push('break-before:page')
+  return styles
+}
+
+function docHeadingLevel(pf: DocParaFormat | undefined): number | null {
+  const heading = docNumber(pf?.headingLevel, 1, 6)
+  if (heading) return heading
+  const outline = docNumber(pf?.outlineLevel, 0, 5)
+  return outline === null ? null : outline + 1
+}
+
+/** Renders a paragraph element without choosing its block tag. */
+function renderDocParagraphInner(p: DocParagraph, ctx: DocRenderContext): string {
+  const cpStart = docNumber(p._cpStart, 0, Number.MAX_SAFE_INTEGER) ?? Number.MAX_SAFE_INTEGER
+  return renderDocInline(p.text, p.charFormat, ctx, cpStart)
+}
+
+/**
+ * Groups consecutive list paragraphs into one `<ul>`/`<ol>`. `listLevel`
+ * controls indentation and ordered lists carry a `start` attribute when the
+ * parser supplies a list id, so numbering continues across grouping.
+ */
+function renderDocListGroup(items: DocParagraph[], ctx: DocRenderContext, ordered: boolean): string {
+  const firstMarker = docListStyle(items[0]?.paraFormat?.listStyle)
+  const attrs = firstMarker ? ` style="list-style-type:${firstMarker}"` : ''
+  const lis = items.map((item) => {
+    const pf = item.paraFormat ?? {}
+    const level = docNumber(pf.listLevel, 0, 8) ?? 0
+    const indent = level > 0 ? ` style="margin-left:${level * 22}px"` : ''
+    return `<li${indent}>${renderDocParagraphInner(item, ctx)}</li>`
+  }).join('')
+  const tag = ordered ? 'ol' : 'ul'
+  return `<${tag}${attrs}>${lis}</${tag}>`
+}
+
+/** Renders one non-table, non-list paragraph with its block formatting. */
+function renderLegacyDocParagraph(p: DocParagraph, ctx: DocRenderContext): string {
+  const inner = renderDocParagraphInner(p, ctx)
+  const pf = p.paraFormat ?? {}
+  const styles = docParagraphStyles(pf)
+  const style = styles.length ? ` style="${styles.join(';')}"` : ''
+  const heading = docHeadingLevel(pf)
+  if (heading) return `<h${heading}${style}>${inner}</h${heading}>`
+  return `<p${style}>${inner}</p>`
+}
+
+/** BEL (0x07) ends a cell; two in a row end a table row. */
+function splitLegacyDocRow(text: string): string[] {
+  const normalized = (text ?? '').replace(/\u00a0/g, ' ')
+  const parts = normalized.includes('\x07')
+    ? normalized.split('\x07')
+    : normalized.includes('\t')
+      ? normalized.split(/\t+/)
+      : [normalized]
+  const cells = parts.map((part) => part.trim())
+  while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop()
+  return cells
+}
+
+/** A single paragraph can hold several rows, separated by a run of 2+ BELs. */
+function splitLegacyDocRowGroups(text: string): string[] {
+  const source = (text ?? '').replace(/\u00a0/g, ' ')
+  const groups: string[] = []
+  let current = ''
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '\x07' && source[i + 1] === '\x07') {
+      while (i < source.length && source[i] === '\x07') i++
+      i--
+      groups.push(current)
+      current = ''
+    } else {
+      current += source[i]
+    }
+  }
+  groups.push(current)
+  return groups
+}
+
+function collectLegacyDocRows(
+  paragraphs: DocParagraph[],
+  start: number,
+): { rows: DocRow[]; next: number } | null {
+  const rows: DocRow[] = []
+  const isTable = (p: DocParagraph): boolean =>
+    Boolean(p.paraFormat?.table?.inTable) || (p.text ?? '').includes('\x07')
+  let i = start
+  while (i < paragraphs.length && isTable(paragraphs[i])) {
+    const info = paragraphs[i].paraFormat?.table
+    const charFormat = paragraphs[i].charFormat
+    const paraFormat = paragraphs[i].paraFormat
+    const depth = docNumber(info?.depth, 1, 8) ?? 1
+    const segments = splitLegacyDocRowGroups(paragraphs[i].text ?? '')
+    let added = false
+    for (const segment of segments) {
+      const cells = splitLegacyDocRow(segment)
+      if (cells.length === 0) continue
+      rows.push({ cells, info, charFormat, paraFormat, depth })
+      added = true
+    }
+    // A merged continuation row can be empty after the parser strips BEL marks;
+    // keep a placeholder so rowspan computation still lines up with the cells.
+    if (!added) rows.push({ cells: [''], info, charFormat, paraFormat, depth })
+    i++
+  }
+  return rows.length > 0 ? { rows, next: i } : null
+}
+
+function renderLegacyDocTable(rows: DocRow[], headerRowCount: number, ctx: DocRenderContext): string {
+  const maxCols = rows.reduce((max, row) => Math.max(max, row.cells.length), 0)
+  const hasInfo = rows.some((row) => (row.info?.cells?.length ?? 0) > 0)
+  const tableStyles: string[] = []
+  const justification = rows.find((row) => row.info?.justification)?.info?.justification
+  if (justification === 'center') tableStyles.push('margin-left:auto', 'margin-right:auto')
+  else if (justification === 'right') tableStyles.push('margin-left:auto')
+  const indent = docNumber(rows.find((row) => row.info)?.info?.indentTwips, 0, 4000)
+  if (indent) tableStyles.push(`margin-left:${Math.round(indent / 15)}px`)
+  const outerBorders = rows.find((row) => row.info?.borders)?.info?.borders
+  const outerRule = docBorder(outerBorders?.top)
+  if (outerRule) tableStyles.push(`border:${outerRule}`)
+  const tableStyle = tableStyles.length ? ` style="${tableStyles.join(';')}"` : ''
+
+  const renderRow = (row: DocRow, rowIndex: number, isHeader: boolean): string => {
+    let out = ''
+    for (let c = 0; c < maxCols; c++) {
+      const cell = hasInfo ? row.info?.cells?.[c] : undefined
+      if (cell?.verticalMerge === 'continue' || cell?.horizontalMerge === 'continue') continue
+      let rowspan = 1
+      let colspan = 1
+      if (cell?.verticalMerge === 'restart') {
+        for (let next = rowIndex + 1; next < rows.length; next++) {
+          if (rows[next].info?.cells?.[c]?.verticalMerge === 'continue') rowspan++
+          else break
+        }
+      }
+      if (cell?.horizontalMerge === 'restart') {
+        for (let next = c + 1; next < maxCols; next++) {
+          if (row.info?.cells?.[next]?.horizontalMerge === 'continue') colspan++
+          else break
+        }
+      }
+      const cellStyles = ['border:1px solid rgba(127,127,127,.4)', 'padding:6px 10px', ...docCharStyles(row.charFormat)]
+      const cellRule = docBorder(cell?.borders?.top)
+      if (cellRule) cellStyles.push(`border:${cellRule}`)
+      const width = docNumber(cell?.widthTwips, 1, 4000)
+      if (width) cellStyles.push(`width:${Math.round(width / 15)}px`)
+      if (isHeader) cellStyles.push('font-weight:700', 'text-align:center', 'background-color:rgba(127,127,127,.1)')
+      const cpStart = docNumber(row._cpStart, 0, Number.MAX_SAFE_INTEGER) ?? Number.MAX_SAFE_INTEGER
+      const text = renderDocInline(row.cells[c] ?? '', row.charFormat, ctx, cpStart)
+      const tag = isHeader ? 'th' : 'td'
+      out += `<${tag}${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${colspan > 1 ? ` colspan="${colspan}"` : ''} style="${cellStyles.join(';')}">${text}</${tag}>`
+    }
+    return `<tr>${out}</tr>`
+  }
+  let head = ''
+  let bodyRows = rows
+  if (headerRowCount > 0 && headerRowCount < rows.length) {
+    head = `<thead>${rows.slice(0, headerRowCount).map((row, i) => renderRow(row, i, true)).join('')}</thead>`
+    bodyRows = rows.slice(headerRowCount)
+  }
+  const body = bodyRows.map((row, i) => renderRow(row, headerRowCount + i, false)).join('')
+  return `<table${tableStyle}>${head}<tbody>${body}</tbody></table>`
+}
+
+function isListParagraph(p: DocParagraph): boolean {
+  return p.paraFormat?.listType === 'ordered' || p.paraFormat?.listType === 'unordered'
+}
+
+function renderLegacyDocHtml(paragraphs: DocParagraph[], ctx: DocRenderContext, stories: DocStories | undefined): string {
+  const out: string[] = []
+  // Headers/footers are separate stories; show them as quiet chrome around the
+  // body so their content stays visible without affecting reading flow.
+  const headerText = stories?.headerParts?.oddHeader ?? stories?.headerParts?.titleHeader ?? stories?.headers ?? ''
+  if (headerText.trim()) {
+    out.push(`<div class="doc-hf">${headerText.split(/\r\n|\r|\n/).map((line) => escapeHtml(line)).join('<br>')}</div>`)
+  }
+  let i = 0
+  while (i < paragraphs.length) {
+    const block = collectLegacyDocRows(paragraphs, i)
+    if (block) {
+      const maxCols = block.rows.reduce((max, row) => Math.max(max, row.cells.filter(Boolean).length), 0)
+      let headerRowCount = 0
+      if (block.rows.length >= 2 && maxCols >= 2) {
+        const first = block.rows[0].cells.filter(Boolean).length
+        const second = block.rows[1].cells.filter(Boolean).length
+        const firstBold = block.rows[0].charFormat?.bold === true
+        if (firstBold || (first === 1 && first < maxCols) || (first > 0 && first < maxCols && second === maxCols)) {
+          headerRowCount = 1
+        }
+      }
+      out.push(renderLegacyDocTable(block.rows, headerRowCount, ctx))
+      i = block.next
+      continue
+    }
+    if (isListParagraph(paragraphs[i])) {
+      const ordered = paragraphs[i].paraFormat?.listType === 'ordered'
+      const items: DocParagraph[] = []
+      while (i < paragraphs.length && isListParagraph(paragraphs[i]) && paragraphs[i].paraFormat?.listType === paragraphs[i - items.length]?.paraFormat?.listType) {
+        items.push(paragraphs[i])
+        i++
+      }
+      out.push(renderDocListGroup(items, ctx, ordered))
+      continue
+    }
+    out.push(renderLegacyDocParagraph(paragraphs[i], ctx))
+    i++
+  }
+  const footerText = stories?.headerParts?.oddFooter ?? stories?.headerParts?.titleFooter ?? ''
+  if (footerText.trim()) {
+    out.push(`<div class="doc-hf doc-hf-bottom">${footerText.split(/\r\n|\r|\n/).map((line) => escapeHtml(line)).join('<br>')}</div>`)
+  }
+  return out.join('')
+}
+
+/**
+ * Legacy binary Word (.doc, OLE2) is not understood by mammoth. A dedicated
+ * pure-front-end parser extracts structured paragraphs, character/paragraph
+ * formatting, pictures, hyperlink and header/footer ranges; we rebuild escaped,
+ * script-free HTML from that data. All offsets are local to a paragraph and all
+ * values are escaped or validated, so no attachment content becomes script.
+ */
+async function renderLegacyDoc(bytes: ArrayBuffer): Promise<PreparedDocument> {
+  const { parseDocFileFromBuffer } = await import('@zhenghy/doc-preview')
+  const result = parseDocFileFromBuffer(bytes) as {
+    success: boolean
+    document?: {
+      paragraphs?: DocParagraph[]
+      pictures?: DocPicture[]
+      images?: string[]
+      hyperlinks?: DocHyperlink[]
+      stories?: DocStories
+    }
+    text?: string
+  }
+  if (!result.success) throw new Error('legacy .doc parse failed')
+  const doc = result.document
+  const paragraphs = doc?.paragraphs
+  const ctx: DocRenderContext = {
+    pictures: [
+      ...(doc?.pictures ?? []),
+      ...(doc?.images ?? []).map((dataUrl) => ({ dataUrl })),
+    ],
+    pictureIndex: 0,
+    links: doc?.hyperlinks ?? [],
+    usedLinks: new Set<number>(),
+  }
+  if (Array.isArray(paragraphs) && paragraphs.length > 0) {
+    const body = renderLegacyDocHtml(paragraphs, ctx, doc?.stories)
+    // When at least one link survived the allow-list, attach the same fixed
+    // host-only bridge used by spreadsheets. The markup itself stays escaped;
+    // only our literal bridge script is enabled, and the host re-validates the
+    // href before handing it to the system browser.
+    if (ctx.usedLinks.size > 0) {
+      const html = wrapDocument(body).replace('</head>', `<script>${WORKBOOK_LINK_BRIDGE_SCRIPT}</script></head>`)
+      return { html, native: false, linkBridge: true }
+    }
+    return { html: wrapDocument(body), native: false }
+  }
+  // Older/edge results may only expose plain text; keep the paragraph fallback.
+  if (typeof result.text !== 'string') throw new Error('legacy .doc parse failed')
+  const plain = result.text
+    .split(/\r\n|\r|\n/)
+    .map((line) => `<p>${escapeHtml(line) || '&nbsp;'}</p>`)
+    .join('')
+  return { html: wrapDocument(plain), native: false }
+}
+
 export async function prepareAttachmentDocument(
   kind: AttachmentPreviewKind,
   bytes: ArrayBuffer,
@@ -277,6 +834,8 @@ export async function prepareAttachmentDocument(
       return { html: await renderMarkdown(bytes), native: false }
     case 'docx':
       return { html: await renderDocx(bytes), native: false }
+    case 'doc':
+      return renderLegacyDoc(bytes)
     case 'spreadsheet':
       return renderSpreadsheetDocument(bytes)
     case 'text':

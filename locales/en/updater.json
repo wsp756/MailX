@@ -52,5 +52,10 @@
   "sourceGithub": "GitHub",
   "sourceCnb": "CNB",
   "installFailed": "The update could not be installed. Retry to prepare it again, or download the installer from GitHub.",
-  "indicatorFailed": "Update to {{version}} needs attention"
+  "indicatorFailed": "Update to {{version}} needs attention",
+  "ignoreThisVersion": "Ignore this version",
+  "ignoredVersion": "Ignored update",
+  "ignoredVersionDescription": "MailX will stop reminding you about {{version}} until a newer version appears.",
+  "ignoredVersionNone": "No update version is ignored.",
+  "resumeReminders": "Resume reminders"
 }

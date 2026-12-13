@@ -2223,6 +2223,13 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
+                for contact in svc.storage().export_synced_contacts()? {
+                    let key = format!("{}:{}", record_kinds::CONTACT, contact.id);
+                    if !is_live_in_remote(&key) {
+                        svc.storage().delete_synced_contact(&contact.id)?;
+                        svc.storage().delete_e2ee_sync_record(&key)?;
+                    }
+                }
             }
 
             // Reconcile all enabled-category tracking rows and clear stale pending rows
@@ -3757,6 +3764,79 @@ mod integration_tests {
             }
             other => panic!("unexpected auth summary: {other:?}"),
         }
+    }
+
+    #[test]
+    fn backup_roundtrip_restores_address_book_contacts_and_groups() {
+        let src_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+        let account = src_svc
+            .create(make_imap_account_request(
+                "contacts@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let contact = src_svc
+            .create_mail_contact(&crate::mail::CreateMailContactRequest {
+                account_id: account.id.clone(),
+                fields: crate::mail::MailContactFields {
+                    name: "Alice Contact".into(),
+                    email: "alice@example.test".into(),
+                    phone: "12345".into(),
+                    address: "Shanghai".into(),
+                    group_name: "Friends".into(),
+                    group_names: vec!["Friends".into(), "Work".into()],
+                    company: "Example".into(),
+                    department: "R&D".into(),
+                    position: "Engineer".into(),
+                    role: "Reviewer".into(),
+                    notes: "Met at conference".into(),
+                },
+            })
+            .unwrap();
+
+        let backup = export_backup_bytes(
+            &src_svc,
+            &src_settings,
+            &*src_secrets,
+            "contacts-pass",
+            false,
+            E2eeDocumentSource::ManualBackup,
+            Some(KdfParams::generate_fast_for_test().unwrap()),
+        )
+        .unwrap();
+
+        let dst_dir = TempDir::new().unwrap();
+        let dst_secrets = Arc::new(MemorySecrets::default());
+        let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+        let preview =
+            preview_backup_bytes(&dst_svc, &backup, VaultUnlock::Passphrase("contacts-pass"))
+                .unwrap();
+        assert_eq!(preview.remote_contact_count, 1);
+
+        let (outcome, _, _) = import_backup_bytes(
+            &mut dst_svc,
+            &dst_settings,
+            &*dst_secrets,
+            dst_dir.path(),
+            &backup,
+            VaultUnlock::Passphrase("contacts-pass"),
+            "contacts-pass",
+            E2eeMergeStrategy::Merge,
+        )
+        .unwrap();
+        assert!(outcome.applied_records >= 3);
+
+        let restored = dst_svc.list_mail_contacts(&account.id).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, contact.id);
+        assert_eq!(restored[0].name, "Alice Contact");
+        assert_eq!(restored[0].email, "alice@example.test");
+        assert_eq!(restored[0].group_names, vec!["Friends", "Work"]);
+        assert_eq!(restored[0].notes, "Met at conference");
     }
 
     #[test]

@@ -359,6 +359,12 @@ pub fn import_backup_bytes(
                 .into_iter()
                 .map(|r| r.address.to_ascii_lowercase())
                 .collect();
+            let local_contact_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_contacts()?
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
             let local_sig_bindings: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_signature_bindings()?
@@ -474,6 +480,7 @@ pub fn import_backup_bytes(
                         .is_some_and(|r| {
                             local_rule_addrs.contains(&r.address.to_ascii_lowercase())
                         }),
+                    super::model::record_kinds::CONTACT => local_contact_ids.contains(&env.id),
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)
                     }

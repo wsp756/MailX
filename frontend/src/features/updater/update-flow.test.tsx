@@ -76,6 +76,17 @@ describe('the update flow', () => {
     expect(client.restartToUpdate).toHaveBeenCalledOnce()
   })
 
+  it('ignores the current version from the update dialog', async () => {
+    const { client } = setup(available)
+    await userEvent.click(await screen.findByRole('button', { name: 'MailX 0.2.0 可用' }))
+    const dialog = screen.getByRole('dialog', { name: 'MailX 0.2.0' })
+    await userEvent.click(within(dialog).getByRole('button', { name: '忽略此版本' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
+      general: expect.objectContaining({ ignoredUpdateVersion: '0.2.0' }),
+    })))
+    expect(screen.queryByRole('dialog', { name: 'MailX 0.2.0' })).not.toBeInTheDocument()
+  })
+
   it('refuses to restart while mail is being sent, with the reason', async () => {
     const { client } = setup({ ...available, phase: 'ready' })
     const { MailxClientError } = await import('@/lib/mailx-client')

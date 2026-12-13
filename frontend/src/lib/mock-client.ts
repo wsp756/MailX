@@ -3771,6 +3771,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         remoteTemplateCount: 1,
         remoteTagCount: 2,
         remoteRuleCount: 1,
+        remoteContactCount: 2,
         hasRemotePreferences: true,
         hasRemoteSecrets: false,
         passthroughRecordCount: 0,

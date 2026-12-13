@@ -3,14 +3,48 @@ import { classifyAttachmentPreview } from './attachment-format'
 import { prepareAttachmentDocument, spreadsheetCellStyle } from './attachment-preview-document'
 import { safeWorkbookLink } from './use-attachment-preview'
 
-vi.mock('mermaid', () => ({
-  default: {
-    initialize: vi.fn(),
-    render: vi.fn(async (_id: string, code: string) => ({
-      svg: `<svg xmlns="http://www.w3.org/2000/svg"><text>${code}</text></svg>`,
-    })),
-  },
+type LegacyPara = {
+  text: string
+  charFormat?: Record<string, unknown>
+  paraFormat?: Record<string, unknown>
+  _cpStart?: number
+}
+type LegacyPicture = { dataUrl: string; widthPx?: number; heightPx?: number }
+type LegacyLink = { cpStart: number; cpEnd: number; url: string; result: string }
+const legacyDoc = vi.hoisted(() => ({
+  text: '' as string,
+  success: true,
+  paragraphs: [] as LegacyPara[],
+  pictures: [] as LegacyPicture[],
+  images: [] as string[],
+  links: [] as LegacyLink[],
+  stories: undefined as Record<string, unknown> | undefined,
 }))
+
+vi.mock('@zhenghy/doc-preview', () => ({
+  parseDocFileFromBuffer: () => ({
+    success: legacyDoc.success,
+    text: legacyDoc.text,
+    document: legacyDoc.paragraphs.length ? {
+      paragraphs: legacyDoc.paragraphs,
+      pictures: legacyDoc.pictures,
+      images: legacyDoc.images,
+      hyperlinks: legacyDoc.links,
+      stories: legacyDoc.stories,
+    } : undefined,
+  }),
+}))
+
+/** Resets all .doc mock state so each test's data cannot leak into the next. */
+function resetLegacyDoc(): void {
+  legacyDoc.success = true
+  legacyDoc.text = ''
+  legacyDoc.paragraphs = []
+  legacyDoc.pictures = []
+  legacyDoc.images = []
+  legacyDoc.links = []
+  legacyDoc.stories = undefined
+}
 
 function bytes(text: string): ArrayBuffer {
   return new TextEncoder().encode(text).buffer
@@ -20,6 +54,7 @@ describe('classifyAttachmentPreview', () => {
   it('classifies supported document formats by extension and mime', () => {
     expect(classifyAttachmentPreview({ filename: 'a.pdf', mimeType: 'application/pdf' })).toBe('pdf')
     expect(classifyAttachmentPreview({ filename: 'a.docx', mimeType: '' })).toBe('docx')
+    expect(classifyAttachmentPreview({ filename: 'a.doc', mimeType: 'application/msword' })).toBe('doc')
     expect(classifyAttachmentPreview({ filename: 'a.xlsx', mimeType: '' })).toBe('spreadsheet')
     expect(classifyAttachmentPreview({ filename: 'a.csv', mimeType: 'text/csv' })).toBe('spreadsheet')
     expect(classifyAttachmentPreview({ filename: 'a.md', mimeType: '' })).toBe('markdown')
@@ -32,8 +67,7 @@ describe('classifyAttachmentPreview', () => {
     expect(classifyAttachmentPreview({ filename: 'a.svg', mimeType: 'image/svg+xml' })).toBeNull()
     expect(classifyAttachmentPreview({ filename: 'a.pptx', mimeType: '' })).toBeNull()
     expect(classifyAttachmentPreview({ filename: 'a.zip', mimeType: '' })).toBeNull()
-    // Legacy binary Word is not handled by mammoth.
-    expect(classifyAttachmentPreview({ filename: 'a.doc', mimeType: 'application/msword' })).toBeNull()
+    expect(classifyAttachmentPreview({ filename: 'a.pptx', mimeType: '' })).toBeNull()
   })
 })
 
@@ -63,13 +97,13 @@ describe('prepareAttachmentDocument', () => {
     expect(result.html).toContain('<strong>加粗</strong>')
   })
 
-  it('renders Mermaid fences as inert SVG data images', async () => {
+  it('keeps mermaid fences as plain code blocks', async () => {
     const result = await prepareAttachmentDocument('markdown', bytes('# 图\n\n```mermaid\ngraph TD\n  A-->B\n```'))
     expect(result.native).toBe(false)
-    expect(result.html).toContain('data:image/svg+xml;charset=utf-8,')
-    const encoded = /data:image\/svg\+xml;charset=utf-8,([^"]+)/.exec(result.html ?? '')?.[1] ?? ''
-    expect(decodeURIComponent(encoded)).toContain('graph TD')
-    expect(result.html).toContain('class="mailx-mermaid"')
+    expect(result.html).toContain('<pre')
+    expect(result.html).toContain('graph TD')
+    expect(result.html).not.toContain('data:image/svg+xml')
+    expect(result.html).not.toContain('mailx-mermaid')
   })
 
   it('renders safe workbook hyperlinks and drops active schemes', async () => {
@@ -92,6 +126,215 @@ describe('prepareAttachmentDocument', () => {
     expect(html.match(/<script>/g)).toHaveLength(1)
     expect(html).toContain("type:'mailx:workbook-link'")
     expect(html).not.toContain('<script>alert(1)')
+  })
+
+  it('renders legacy .doc table cells as a real grid with header row', async () => {
+    legacyDoc.success = true
+    legacyDoc.text = ''
+    // Word stores a cell separator as BEL (0x07) and a row end as two BELs.
+    legacyDoc.paragraphs = [
+      { text: '姓名\x07年龄\x07\x07', charFormat: { bold: true }, paraFormat: { table: { inTable: true, cells: [{ widthTwips: 1200 }, {}, {}] } } },
+      { text: '张三\x0728\x07\x07', paraFormat: { table: { inTable: true, cells: [{}, {}, {}] } } },
+      { text: '李四\x0735\x07\x07', paraFormat: { table: { inTable: true, cells: [{}, {}, {}] } } },
+    ]
+    const result = await prepareAttachmentDocument('doc', bytes('fake ole2'))
+    expect(result.native).toBe(false)
+    const html = result.html ?? ''
+    expect(html).toContain('<table>')
+    expect(html).toContain('<thead>')
+    expect(html).toContain('<th')
+    expect(html).toContain('<td')
+    expect(html).toContain('张三')
+    expect(html).toContain('width:80px') // 1200 twips / 15
+    expect(html.match(/<tr>/g)).toHaveLength(3)
+  })
+
+  it('preserves merged legacy .doc cells via rowspan and colspan', async () => {
+    legacyDoc.success = true
+    legacyDoc.paragraphs = [
+      {
+        text: '合计\x07\x07',
+        paraFormat: {
+          table: {
+            inTable: true,
+            cells: [
+              { verticalMerge: 'restart', horizontalMerge: 'restart' },
+              { horizontalMerge: 'continue' },
+            ],
+          },
+        },
+      },
+      {
+        text: '\x07继续\x07\x07',
+        paraFormat: {
+          table: {
+            inTable: true,
+            cells: [{ verticalMerge: 'continue' }, {}],
+          },
+        },
+      },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('rowspan="2"')
+    expect(html).toContain('colspan="2"')
+    expect(html).toContain('继续')
+  })
+
+  it('escapes legacy .doc cell and paragraph text and drops unsafe colors', async () => {
+    legacyDoc.success = true
+    legacyDoc.paragraphs = [
+      { text: '<script>alert(1)</script> & "x"', charFormat: { color: 'url(javascript:alert(1))', fontSize: 999 } },
+      { text: '安全色\x07值\x07\x07', charFormat: { color: '#ff0000', fontSize: 14 }, paraFormat: { table: { inTable: true } } },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(html).toContain('&amp;')
+    expect(html).toContain('&quot;x&quot;')
+    expect(html).not.toContain('url(javascript')
+    expect(html).not.toContain('font-size:999px')
+    expect(html).toContain('color:#ff0000')
+  })
+
+  it('renders character-level formatting including strike, super/subscript and highlight', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [{
+      text: '基础',
+      charFormat: {
+        bold: true, italic: true, underline: true, strikethrough: true,
+        color: '#123456', fontSize: 16, fontName: 'Times New Roman',
+        highlight: '#ffff00', letterSpacing: 2, smallCaps: true,
+      },
+    }]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('font-weight:700')
+    expect(html).toContain('font-style:italic')
+    expect(html).toContain('text-decoration:underline line-through')
+    expect(html).toContain('color:#123456')
+    expect(html).toContain('background-color:#ffff00')
+    expect(html).toContain('font-size:16px')
+    expect(html).toContain('letter-spacing:2px')
+    expect(html).toContain('font-variant:small-caps')
+  })
+
+  it('applies fine-grained style ranges only to their character spans', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [{
+      text: '甲乙丙丁',
+      charFormat: {
+        bold: true,
+        styles: [{ start: 1, end: 3, style: { color: '#ff0000', italic: true } }],
+      },
+    }]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('>甲<')
+    expect(html).toContain('>乙丙<')
+    expect(html).toContain('color:#ff0000')
+    expect(html).toContain('font-style:italic')
+    // The red span must not swallow the first character which has no override.
+    expect(html).not.toMatch(/color:#ff0000[^>]*>甲</)
+  })
+
+  it('renders paragraph alignment, indentation, spacing and shading', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [{
+      text: '排版',
+      paraFormat: {
+        alignment: 'center', indent: 300, firstLineIndent: 150,
+        spaceBefore: 200, spaceAfter: 200, lineSpacing: 360,
+        backgroundColor: '#f2f2f2',
+      },
+    }]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('text-align:center')
+    expect(html).toContain('margin-left:20px') // 300 / 15
+    expect(html).toContain('text-indent:10px') // 150 / 15
+    expect(html).toContain('background-color:#f2f2f2')
+    expect(html).toContain('line-height:1.50')
+  })
+
+  it('groups consecutive list paragraphs into ordered and unordered lists with nesting', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [
+      { text: '第一项', paraFormat: { listType: 'unordered', listStyle: 'disc', listLevel: 0 } },
+      { text: '子项', paraFormat: { listType: 'unordered', listStyle: 'circle', listLevel: 1 } },
+      { text: '第二步', paraFormat: { listType: 'ordered', listStyle: 'decimal', listLevel: 0 } },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('<ul')
+    expect(html).toContain('list-style-type:disc')
+    expect(html).toContain('margin-left:22px')
+    expect(html).toContain('<ol')
+    expect(html).toContain('list-style-type:decimal')
+    expect((html.match(/<li[\s>]/g) ?? []).length).toBe(3)
+  })
+
+  it('renders embedded raster pictures and rejects active SVG data URLs', async () => {
+    resetLegacyDoc()
+    const png = 'data:image/png;base64,iVBORw0KGgo='
+    legacyDoc.paragraphs = [
+      { text: '前\u0001后' },
+      { text: '危险\u0001', _cpStart: 4 },
+    ]
+    legacyDoc.pictures = [
+      { dataUrl: png, widthPx: 320, heightPx: 200 },
+      { dataUrl: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Pg==' },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain(`src="${png}"`)
+    expect(html).toContain('max-width:320px')
+    expect(html).not.toContain('image/svg+xml')
+    expect(html).toContain('前')
+    expect(html).toContain('后')
+  })
+
+  it('renders validated .doc hyperlinks as host-only link buttons', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [{ text: '详情见官网', _cpStart: 0 }]
+    legacyDoc.links = [
+      { cpStart: 3, cpEnd: 5, url: 'https://example.invalid/docs', result: '官网' },
+      { cpStart: 0, cpEnd: 2, url: 'javascript:alert(1)', result: '详情' },
+    ]
+    const result = await prepareAttachmentDocument('doc', bytes('fake ole2'))
+    const html = result.html ?? ''
+    expect(html).toContain('data-mailx-link="https://example.invalid/docs"')
+    expect(html).not.toContain('javascript:alert(1)')
+    expect(html).toContain('role="button"')
+    expect(result.linkBridge).toBe(true)
+    // Only our fixed bridge script is present; no attachment value becomes script.
+    expect(html.match(/<script>/g)).toHaveLength(1)
+    expect(html).toContain("type:'mailx:workbook-link'")
+  })
+
+  it('renders header and footer stories as quiet chrome', async () => {
+    resetLegacyDoc()
+    legacyDoc.paragraphs = [{ text: '正文' }]
+    legacyDoc.stories = {
+      headerParts: {
+        oddHeader: '公司抬头\r\n第二行',
+        oddFooter: '第 1 页',
+      },
+    }
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('class="doc-hf"')
+    expect(html).toContain('公司抬头<br>第二行')
+    expect(html).toContain('doc-hf-bottom')
+    expect(html).toContain('第 1 页')
+  })
+
+  it('keeps the plain-text paragraphs fallback when no structured document is returned', async () => {
+    resetLegacyDoc()
+    legacyDoc.text = '第一行\r\n第二行'
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('<p>第一行</p>')
+    expect(html).toContain('<p>第二行</p>')
+  })
+
+  it('reports an unreadable legacy .doc so the caller can show the system-open fallback', async () => {
+    resetLegacyDoc()
+    legacyDoc.success = false
+    await expect(prepareAttachmentDocument('doc', bytes('bad'))).rejects.toThrow('legacy .doc parse failed')
+    resetLegacyDoc()
   })
 
   it('wraps HTML attachments but keeps the sandbox boundary to the caller', async () => {

@@ -52,5 +52,10 @@
   "sourceGithub": "官方源（GitHub）",
   "sourceCnb": "国内源（CNB）",
   "installFailed": "更新未能安装。请重试以重新准备更新，或从 GitHub 下载安装包。",
-  "indicatorFailed": "更新至 {{version}} 需要处理"
+  "indicatorFailed": "更新至 {{version}} 需要处理",
+  "ignoreThisVersion": "忽略此版本",
+  "ignoredVersion": "已忽略的更新",
+  "ignoredVersionDescription": "在出现更高版本前，MailX 不再提醒更新至 {{version}}。",
+  "ignoredVersionNone": "当前没有忽略任何版本。",
+  "resumeReminders": "恢复提醒"
 }

@@ -19,7 +19,8 @@ use crate::e2ee_sync::model::{
     E2eeSyncCategories, StoredSyncConfig, SyncRecordEnvelope, record_kinds,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::mail::MailCategory;
+use crate::mail::address_book::{validate_account_id, validate_contact_fields};
+use crate::mail::{MailCategory, MailContactFields};
 use crate::settings::SyncWindow;
 
 #[derive(Clone, Debug)]
@@ -173,6 +174,26 @@ pub(crate) struct SyncedMailTagPayload {
     pub name: String,
     pub color: String,
     pub sort_order: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedContactPayload {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub address: String,
+    pub group_name: String,
+    pub group_names: Vec<String>,
+    pub company: String,
+    pub department: String,
+    pub position: String,
+    pub role: String,
+    pub notes: String,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1031,6 +1052,38 @@ impl Storage {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Address-book contacts owned by synchronizable accounts. Local-only
+    /// accounts are skipped because their contacts can never be applied on
+    /// another device (the account itself is never exported).
+    pub(crate) fn export_synced_contacts(&self) -> Result<Vec<SyncedContactPayload>, AppError> {
+        let mut out = Vec::new();
+        for account_id in self.account_ids()? {
+            if self.account_backend(&account_id)?.backend == MailBackend::Local {
+                continue;
+            }
+            for contact in self.list_mail_contacts(&account_id)? {
+                out.push(SyncedContactPayload {
+                    id: contact.id,
+                    account_id: contact.account_id,
+                    name: contact.name,
+                    email: contact.email,
+                    phone: contact.phone,
+                    address: contact.address,
+                    group_name: contact.group_name,
+                    group_names: contact.group_names,
+                    company: contact.company,
+                    department: contact.department,
+                    position: contact.position,
+                    role: contact.role,
+                    notes: contact.notes,
+                    created_at: contact.created_at,
+                    updated_at: contact.updated_at,
+                });
+            }
+        }
+        Ok(out)
     }
 
     // --- Layer 1 Entity Apply Helpers (RemoteApply) ---
@@ -2199,6 +2252,101 @@ impl Storage {
         let addr = address.trim().to_ascii_lowercase();
         self.db
             .execute("DELETE FROM sender_rules WHERE address = ?1", [&addr])?;
+        Ok(())
+    }
+
+    /// Applies one synced address-book contact. Missing accounts are reported
+    /// as `NotFound` so the caller can defer the record until the account lands.
+    pub(crate) fn apply_synced_contact(
+        &mut self,
+        payload: &SyncedContactPayload,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let valid_uuid = Uuid::parse_str(&payload.id).is_ok() && payload.id.len() == 36;
+        if !valid_uuid {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        let account_id = validate_account_id(&payload.account_id)?;
+        if !self.account_exists(&account_id)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let fields = validate_contact_fields(&MailContactFields {
+            name: payload.name.clone(),
+            email: payload.email.clone(),
+            phone: payload.phone.clone(),
+            address: payload.address.clone(),
+            group_name: payload.group_name.clone(),
+            group_names: payload.group_names.clone(),
+            company: payload.company.clone(),
+            department: payload.department.clone(),
+            position: payload.position.clone(),
+            role: payload.role.clone(),
+            notes: payload.notes.clone(),
+        })?;
+        let group_names = serde_json::to_string(&fields.group_names)
+            .map_err(|_| AppError::validation("groupNames"))?;
+        let tx = self.db.transaction()?;
+
+        // Two devices can create the same address-book entry with different
+        // UUIDs. Keep the incoming UUID so the remote tracking keys converge.
+        let dup_row: Option<String> = tx
+            .query_row(
+                "SELECT id FROM address_book WHERE account_id = ?1 AND email = ?2 AND id <> ?3",
+                params![account_id, fields.email, payload.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(dup_id) = dup_row {
+            tx.execute("DELETE FROM address_book WHERE id = ?1", [&dup_id])?;
+            tx.execute(
+                "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
+                [format!("{}:{}", record_kinds::CONTACT, dup_id)],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT INTO address_book(id, account_id, name, email, phone, address, group_name, group_names,
+                                      company, department, position, role, notes, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(id) DO UPDATE SET
+                 account_id = excluded.account_id,
+                 name = excluded.name,
+                 email = excluded.email,
+                 phone = excluded.phone,
+                 address = excluded.address,
+                 group_name = excluded.group_name,
+                 group_names = excluded.group_names,
+                 company = excluded.company,
+                 department = excluded.department,
+                 position = excluded.position,
+                 role = excluded.role,
+                 notes = excluded.notes,
+                 updated_at = excluded.updated_at",
+            params![
+                payload.id,
+                account_id,
+                fields.name,
+                fields.email,
+                fields.phone,
+                fields.address,
+                fields.group_name,
+                group_names,
+                fields.company,
+                fields.department,
+                fields.position,
+                fields.role,
+                fields.notes,
+                payload.created_at,
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_contact(&self, id: &str) -> Result<(), AppError> {
+        self.db
+            .execute("DELETE FROM address_book WHERE id = ?1", [id])?;
         Ok(())
     }
 

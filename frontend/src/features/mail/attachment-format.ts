@@ -60,9 +60,11 @@ export type AttachmentPreviewKind =
   | 'markdown'
   | 'text'
   | 'docx'
+  | 'doc'
   | 'spreadsheet'
 
 const DOCX_EXTENSIONS = new Set(['docx'])
+const LEGACY_DOC_EXTENSIONS = new Set(['doc', 'dot'])
 const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd'])
 const HTML_EXTENSIONS = new Set(['html', 'htm', 'xhtml'])
 const SPREADSHEET_PREVIEW_EXTENSIONS = new Set(['xlsx', 'xls', 'csv', 'tsv', 'ods'])
@@ -82,6 +84,7 @@ export function classifyAttachmentPreview(
   if (HTML_EXTENSIONS.has(ext) || mime === 'text/html' || mime === 'application/xhtml+xml') return 'html'
   if (MARKDOWN_EXTENSIONS.has(ext) || mime === 'text/markdown' || mime === 'text/x-markdown') return 'markdown'
   if (DOCX_EXTENSIONS.has(ext) || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx'
+  if (LEGACY_DOC_EXTENSIONS.has(ext) || mime === 'application/msword') return 'doc'
   if (
     SPREADSHEET_PREVIEW_EXTENSIONS.has(ext)
     || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

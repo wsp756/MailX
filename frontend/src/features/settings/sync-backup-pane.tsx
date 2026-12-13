@@ -323,6 +323,7 @@ function MergePreviewDetails({ preview }: { preview: E2eeMergePreview }) {
         <li>{t('syncBackup.previewTemplates', { count: preview.remoteTemplateCount })}</li>
         <li>{t('syncBackup.previewTags', { count: preview.remoteTagCount })}</li>
         <li>{t('syncBackup.previewRules', { count: preview.remoteRuleCount })}</li>
+        <li>{t('syncBackup.previewContacts', { count: preview.remoteContactCount })}</li>
         {preview.hasRemoteSecrets && (
           <li className="text-amber-700 dark:text-amber-300">{t('syncBackup.previewHasSecrets')}</li>
         )}

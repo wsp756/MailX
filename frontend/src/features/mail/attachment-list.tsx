@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Alert02Icon, Download04Icon, Folder01Icon, Tick02Icon, ViewIcon } from '@hugeicons/core-free-icons'
 import { ContextMenu as ContextMenuPrimitive } from '@base-ui/react/context-menu'
-import { ContextMenuContent, ContextMenuItem, ContextMenuRadioGroup, ContextMenuRadioItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from '@/components/ui/context-menu'
+import { ContextMenuContent, ContextMenuItem, ContextMenuSeparator } from '@/components/ui/context-menu'
 import { anchorContextMenuAt } from '@/lib/context-menu-anchor'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
@@ -15,7 +15,7 @@ import type { AttachmentDisplay, AttachmentSummary } from '@/generated/accounts'
 import { Spinner } from '@/components/ui/spinner'
 import { clientFailure, type AttachmentSaveOutcome, type ClientFailure, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
-import { useSettings, useUpdateGeneral } from '@/features/settings/settings-queries'
+import { useSettings } from '@/features/settings/settings-queries'
 import { openAttachmentPreviewWindow } from '@/lib/attachment-preview-window'
 import { formatSize } from './format'
 import { classifyAttachmentPreview, classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
@@ -50,11 +50,6 @@ function toSavedState(outcome: AttachmentSaveOutcome): SaveState {
     revealToken: outcome.revealToken,
     fallback: outcome.fallbackFromMissingDirectory,
   }
-}
-
-function attachmentFormatKey(attachment: AttachmentSummary): string {
-  const extension = /\.([a-z0-9]+)$/i.exec(attachment.filename)?.[1]
-  return (extension || attachment.mimeType.split('/')[1] || 'other').toLowerCase()
 }
 
 function DownloadStarted({ className }: { className?: string }) {
@@ -106,8 +101,6 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
 }) {
   useTranslation()
   const settings = useSettings(client)
-  const updateGeneral = useUpdateGeneral(client)
-  const systemOpenDefaults = settings.data?.settings.general.attachmentSystemOpenDefaults ?? {}
   const directSave = Boolean(
     settings.data?.settings.general.downloadDirectory
     && !settings.data.settings.general.askDownloadLocation,
@@ -195,20 +188,9 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
     )
   }
   const openWithDefault = (attachment: AttachmentSummary) => {
-    const key = attachmentFormatKey(attachment)
-    if (systemOpenDefaults[key] && client.openAttachment) {
-      openDocSystem(attachment)
-      return
-    }
     const preview = previewOf(attachment)
     if (preview) preview.open()
     else openDocSystem(attachment)
-  }
-  const setDefaultOpenMode = (key: string, system: boolean) => {
-    const next = { ...systemOpenDefaults }
-    if (system) next[key] = true
-    else delete next[key]
-    updateGeneral.mutate({ attachmentSystemOpenDefaults: next })
   }
   const saveStored: SaveOneAttachment = (file, options) => options?.prompt
     ? client.saveAttachment(emailId, file.id, { prompt: true })
@@ -227,8 +209,6 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
             directSave={directSave}
             preview={preview}
             openWithDefault={() => openWithDefault(attachment)}
-            systemDefault={Boolean(systemOpenDefaults[attachmentFormatKey(attachment)])}
-            onSetDefault={(system) => setDefaultOpenMode(attachmentFormatKey(attachment), system)}
             save={saveOne ?? saveStored}
           />
         )
@@ -309,15 +289,13 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', cl
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, preview, openWithDefault, systemDefault, onSetDefault, save: saveFile }: {
+function AttachmentItem({ client, emailId, attachment, directSave, preview, openWithDefault, save: saveFile }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
   directSave: boolean
   preview?: { label: string; open: () => void } | null
   openWithDefault: () => void
-  systemDefault: boolean
-  onSetDefault: (system: boolean) => void
   save: SaveOneAttachment
 }) {
   useTranslation()
@@ -461,19 +439,6 @@ function AttachmentItem({ client, emailId, attachment, directSave, preview, open
             <HugeiconsIcon icon={ViewIcon} />
             {t('mail:attachmentMenuOpen')}
           </ContextMenuItem>
-          {client.openAttachment && (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger>
-                {t('mail:attachmentDefaultOpenMode')}
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent aria-label={t('mail:attachmentDefaultOpenMode')}>
-                <ContextMenuRadioGroup value={systemDefault ? 'system' : 'builtin'} onValueChange={(value) => onSetDefault(value === 'system')}>
-                  <ContextMenuRadioItem value="builtin">{t('mail:attachmentOpenBuiltin')}</ContextMenuRadioItem>
-                  <ContextMenuRadioItem value="system">{t('mail:attachmentOpenSystem')}</ContextMenuRadioItem>
-                </ContextMenuRadioGroup>
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          )}
           <ContextMenuSeparator />
           <ContextMenuItem disabled={busy} onClick={() => save(false)}>
             <HugeiconsIcon icon={Download04Icon} />

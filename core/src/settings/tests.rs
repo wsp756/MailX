@@ -2222,6 +2222,7 @@ fn saved_background_preferences_recover_independently() {
             GeneralSettings {
                 language: language.into(),
                 auto_update,
+                ignored_update_version: None,
                 update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
@@ -2243,6 +2244,7 @@ fn saved_background_preferences_recover_independently() {
         general: GeneralSettings {
             language: "invalid".into(),
             auto_update: false,
+            ignored_update_version: None,
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,

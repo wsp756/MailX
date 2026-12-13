@@ -44,20 +44,17 @@ describe('attachment list', () => {
     expect(await screen.findByText('在文件夹中显示')).toBeInTheDocument()
   })
 
-  it('saves a per-format default and uses it on double click', async () => {
+  it('does not offer a default-open-mode menu and previews on double click', async () => {
     const client = testClient()
     render(<AttachmentList client={client} emailId="mail-1" attachments={[report]} />)
     const name = screen.getByRole('button', { name: '预览附件 季度报告.pdf' })
 
     fireEvent.contextMenu(name)
-    await userEvent.click(await screen.findByText('此格式的默认打开方式'))
-    await userEvent.click(await screen.findByRole('menuitemradio', { name: '第三方预览' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith(expect.objectContaining({
-      general: expect.objectContaining({ attachmentSystemOpenDefaults: { pdf: true } }),
-    })))
+    expect(screen.queryByText('此格式的默认打开方式')).not.toBeInTheDocument()
+    expect(client.updateSettings).not.toHaveBeenCalled()
 
     await userEvent.dblClick(name)
-    expect(client.openAttachment).toHaveBeenCalledWith('mail-1', report.id)
+    expect(client.openAttachment).not.toHaveBeenCalled()
   })
 
   it('reports a failure when opening the attachment is rejected', async () => {

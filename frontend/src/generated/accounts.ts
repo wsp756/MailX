@@ -1246,6 +1246,11 @@ export type GeneralSettings = { language: LanguagePreference,
  */
 autoUpdate: boolean,
 /**
+ * Release version the user chose to skip. The desktop updater suppresses
+ * notices and automatic preparation only for this exact version.
+ */
+ignoredUpdateVersion?: string,
+/**
  * Preferred host for desktop update checks and downloads (`github` by
  * default, or `cnb` mirror); the other source acts as fallback.
  */
@@ -2910,7 +2915,7 @@ export type E2eeMergeStrategy = "merge" | "preferRemote" | "preferLocal";
 
 export type E2eeSetupOrUnlockRequest = { passphrase: string, confirmMerge: E2eeMergeStrategy | null, };
 
-export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
+export type E2eeMergePreview = { vaultId: string, formatVersion: number, appVersion: string | null, sourceKind: E2eeDocumentSource | null, createdAtMs?: number, updatedAtMs: number, updatedByDevice: string, remoteAccountCount: number, remoteSignatureCount: number, remoteTemplateCount: number, remoteTagCount: number, remoteRuleCount: number, remoteContactCount: number, hasRemotePreferences: boolean, hasRemoteSecrets: boolean, passthroughRecordCount: number, duplicateAccountEmails: Array<string>, staleDeviceWarning: boolean, };
 
 export type E2eeSetupOrUnlockOutcome = { "state": "ready", status: E2eeSyncStatus, } | { "state": "needsMergeConfirmation", preview: E2eeMergePreview, };
 

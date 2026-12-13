@@ -2,6 +2,7 @@
 use super::MailxCore;
 use crate::{
     AppError,
+    e2ee_sync::model::record_kinds,
     mail::{
         CreateMailContactRequest, MailContact, UpdateMailContactRequest, UpsertMailContactRequest,
     },
@@ -16,28 +17,32 @@ impl MailxCore {
         &self,
         request: &CreateMailContactRequest,
     ) -> Result<MailContact, AppError> {
-        let mut service = self.accounts()?;
-        service.create_mail_contact(request)
+        let contact = self.accounts()?.create_mail_contact(request)?;
+        self.notify_e2ee_dirty(record_kinds::CONTACT, &contact.id, false);
+        Ok(contact)
     }
 
     pub fn update_mail_contact(
         &self,
         request: &UpdateMailContactRequest,
     ) -> Result<MailContact, AppError> {
-        let mut service = self.accounts()?;
-        service.update_mail_contact(request)
+        let contact = self.accounts()?.update_mail_contact(request)?;
+        self.notify_e2ee_dirty(record_kinds::CONTACT, &contact.id, false);
+        Ok(contact)
     }
 
     pub fn delete_mail_contact(&self, id: &str) -> Result<(), AppError> {
-        let mut service = self.accounts()?;
-        service.delete_mail_contact(id)
+        self.accounts()?.delete_mail_contact(id)?;
+        self.notify_e2ee_dirty(record_kinds::CONTACT, id, true);
+        Ok(())
     }
 
     pub fn upsert_mail_contact(
         &self,
         request: &UpsertMailContactRequest,
     ) -> Result<MailContact, AppError> {
-        let mut service = self.accounts()?;
-        service.upsert_mail_contact(request)
+        let contact = self.accounts()?.upsert_mail_contact(request)?;
+        self.notify_e2ee_dirty(record_kinds::CONTACT, &contact.id, false);
+        Ok(contact)
     }
 }
