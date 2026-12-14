@@ -767,6 +767,43 @@ async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
 }
 
 #[tokio::test]
+async fn edit_again_reopens_the_message_with_its_recipients_subject_and_body() {
+    let raw = b"Message-ID: <orig@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\xe4\xbd\xa0\xe5\xa5\xbd\r\nsecond\r\n".to_vec();
+    let f = fixture(&[raw]);
+    f.set_headers(
+        0,
+        "Budget review",
+        ("Ann", "ann@example.com"),
+        (
+            r#"[{"name":"Bob","address":"bob@example.com"}]"#,
+            r#"[{"name":"Cara","address":"cara@example.com"}]"#,
+            "[]",
+        ),
+        Some("orig@example.com"),
+    );
+    let draft = f.derive(0, DraftKind::EditAgain).unwrap();
+    // A reopened message is persisted as an ordinary new draft, with its own
+    // content copied in; no schema change is involved.
+    assert_eq!(draft.kind, DraftKind::New);
+    // The subject is kept verbatim, with no reply/forward prefix added.
+    assert_eq!(draft.subject, "Budget review");
+    // The original recipients come back as editable recipients.
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.to[0].address, "bob@example.com");
+    assert_eq!(draft.cc.len(), 1);
+    assert_eq!(draft.cc[0].address, "cara@example.com");
+    // It is a new message, not a continuation of the original thread.
+    assert_eq!(
+        (draft.in_reply_to.clone(), draft.references.clone()),
+        (None, None)
+    );
+    // No reply intro or quoted block is wrapped around the original body.
+    assert!(!draft.body_text.contains("blockquote"));
+    assert!(!draft.body_text.contains("写道"));
+    assert!(draft.body_text.contains("你好"));
+}
+
+#[tokio::test]
 async fn from_requests_are_idempotent_and_reject_new() {
     let f = fixture(&[plain("hi")]);
     let request = CreateDraftFromRequest {

@@ -596,12 +596,14 @@ impl MailxCore {
                     crate::DraftKind::Reply,
                     crate::DraftKind::ReplyAll,
                     crate::DraftKind::Forward,
+                    crate::DraftKind::EditAgain,
                 ] {
                     let kind_str = match kind {
                         crate::DraftKind::New => "new",
                         crate::DraftKind::Reply => "reply",
                         crate::DraftKind::ReplyAll => "replyAll",
                         crate::DraftKind::Forward => "forward",
+                        crate::DraftKind::EditAgain => "editAgain",
                     };
                     let has_override = ident.template.iter().any(|t| {
                         t.kind == kind
@@ -1459,10 +1461,11 @@ impl MailxCore {
             None => Vec::new(),
         };
         let headers = crate::drafts::compose::parse_headers(&raw, message_id);
-        // A forward carries the original files over (sending.md section 16.8).
-        // Only this first creation prefills; a replay returned above adds nothing.
+        // A forward or an edited-again message carries the original files over
+        // (sending.md section 16.8). Only this first creation prefills; a replay
+        // returned above adds nothing.
         let forwarded = match request.kind {
-            crate::DraftKind::Forward => {
+            crate::DraftKind::Forward | crate::DraftKind::EditAgain => {
                 let blobs = self.accounts()?.body_blobs();
                 let mut files = crate::drafts::attachments::forwarded_files(&raw, &blobs)?;
                 // The images it referenced come along too, under new IDs
@@ -1700,6 +1703,7 @@ impl MailxCore {
             crate::DraftKind::Reply => "reply",
             crate::DraftKind::ReplyAll => "replyAll",
             crate::DraftKind::Forward => "forward",
+            crate::DraftKind::EditAgain => "editAgain",
         };
         let deleted = request.template_id.is_none();
         let state = self.accounts()?.set_default_template(request)?;
@@ -1721,6 +1725,7 @@ impl MailxCore {
             crate::DraftKind::Reply => "reply",
             crate::DraftKind::ReplyAll => "replyAll",
             crate::DraftKind::Forward => "forward",
+            crate::DraftKind::EditAgain => "editAgain",
         };
         let deleted = matches!(request.selection, crate::AccountTemplateMode::FollowDefault);
         let state = self.accounts()?.set_account_default_template(request)?;

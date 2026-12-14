@@ -873,6 +873,7 @@
   "templatesKindReply": "回复",
   "templatesKindReplyAll": "回复全部",
   "templatesKindForward": "转发",
+  "templatesKindEditAgain": "再次编辑",
   "templatesKindReplyAndAll": "回复和回复全部",
   "templatesKindValue": "{{kind}}：{{name}}",
   "templatesSubjectPreview": "主题：{{subject}}",

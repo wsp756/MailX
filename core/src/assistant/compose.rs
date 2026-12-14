@@ -127,9 +127,10 @@ fn read(
     // The email answered, read through the tool layer so the scope applies;
     // missing, out of scope or not downloaded leaves it out.
     let source = match (&draft.kind, &draft.source_email_id) {
-        (DraftKind::Reply | DraftKind::ReplyAll | DraftKind::Forward, Some(id))
-            if matches!(task, ComposeTask::Draft { .. }) =>
-        {
+        (
+            DraftKind::Reply | DraftKind::ReplyAll | DraftKind::Forward | DraftKind::EditAgain,
+            Some(id),
+        ) if matches!(task, ComposeTask::Draft { .. }) => {
             let context = RequestContext::new(
                 Principal::BuiltinAgent {
                     run_id: "compose-assist".to_owned(),
@@ -190,7 +191,7 @@ fn build(
         let _ = writeln!(input, "To: {}", recipients.join(", "));
     }
     let kind = match draft.kind {
-        DraftKind::New => "new email",
+        DraftKind::New | DraftKind::EditAgain => "new email",
         DraftKind::Reply | DraftKind::ReplyAll => "reply",
         DraftKind::Forward => "forward",
     };

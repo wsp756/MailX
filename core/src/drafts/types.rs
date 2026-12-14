@@ -14,6 +14,9 @@ pub enum DraftKind {
     Reply,
     ReplyAll,
     Forward,
+    /// Reopens a sent message as a fresh editable draft: its recipients,
+    /// subject, body and attachments are carried over unchanged.
+    EditAgain,
 }
 
 impl DraftKind {
@@ -23,6 +26,10 @@ impl DraftKind {
             Self::Reply => "reply",
             Self::ReplyAll => "replyAll",
             Self::Forward => "forward",
+            // A reopened message is stored as an ordinary new draft: its own
+            // body, recipients and files were copied in at creation. This
+            // keeps the drafts schema unchanged, so no migration is needed.
+            Self::EditAgain => "new",
         }
     }
 
@@ -32,6 +39,7 @@ impl DraftKind {
             "reply" => Self::Reply,
             "replyAll" => Self::ReplyAll,
             "forward" => Self::Forward,
+            "editAgain" => Self::EditAgain,
             _ => return None,
         })
     }

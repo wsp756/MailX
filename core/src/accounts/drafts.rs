@@ -353,7 +353,10 @@ impl AccountService {
             .iter()
             .filter_map(|file| file.content_id.clone())
             .collect();
-        let original = if request.kind == crate::DraftKind::Forward {
+        let original = if matches!(
+            request.kind,
+            crate::DraftKind::Forward | crate::DraftKind::EditAgain
+        ) {
             crate::drafts::body::quote_cached_source_for_forward(
                 cached
                     .as_ref()
@@ -418,12 +421,15 @@ impl AccountService {
             &content.to,
             Some(&detail.summary),
         )?;
+        // An edited-again message already carries its own body and signature:
+        // treat it as supplied text so no default template is prepended.
+        let template_has_body = has_intro || request.kind == crate::DraftKind::EditAgain;
         let template = self.prepare_template_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
             request.kind,
             request.template.as_ref(),
-            has_intro,
+            template_has_body,
             &values,
         )?;
         if let Some(template) = &template {

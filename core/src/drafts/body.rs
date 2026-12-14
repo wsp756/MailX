@@ -396,7 +396,7 @@ fn is_forward_divider(node: ego_tree::NodeRef<'_, Node>) -> bool {
 /// and drafts without a quote end at `nodes.len()`.
 fn quote_start(nodes: &[ego_tree::NodeRef<'_, Node>], kind: DraftKind) -> usize {
     match kind {
-        DraftKind::New => nodes.len(),
+        DraftKind::New | DraftKind::EditAgain => nodes.len(),
         DraftKind::Reply | DraftKind::ReplyAll => {
             // Find the last top-level <blockquote> and the non-empty intro paragraph before it.
             let last_quote = nodes.iter().rposition(|n| {

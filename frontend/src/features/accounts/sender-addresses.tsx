@@ -198,6 +198,7 @@ function kindLabel(kind: DraftKind): string {
     case 'reply': return t('settings:templatesKindReply')
     case 'replyAll': return t('settings:templatesKindReplyAll')
     case 'forward': return t('settings:templatesKindForward')
+    case 'editAgain': return t('settings:templatesKindEditAgain')
   }
 }
 

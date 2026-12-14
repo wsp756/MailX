@@ -879,6 +879,7 @@
   "templatesKindReply": "Reply",
   "templatesKindReplyAll": "Reply all",
   "templatesKindForward": "Forward",
+  "templatesKindEditAgain": "Edit again",
   "templatesKindReplyAndAll": "Reply and reply all",
   "templatesKindValue": "{{kind}}: {{name}}",
   "templatesSubjectPreview": "Subject: {{subject}}",

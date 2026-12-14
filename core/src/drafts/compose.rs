@@ -103,6 +103,10 @@ pub(crate) fn prefixed_subject(subject: &str, kind: DraftKind) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     let subject = cleaned.trim();
+    // "Edit again" reopens the message itself: the subject stays exactly as sent.
+    if kind == DraftKind::EditAgain {
+        return truncate(subject, MAX_SUBJECT_BYTES).trim_end().to_owned();
+    }
     let (prefixes, add) = match kind {
         DraftKind::Forward => (FORWARD_PREFIXES, "Fwd: "),
         _ => (REPLY_PREFIXES, "Re: "),
@@ -195,6 +199,12 @@ pub(crate) fn compose(
             &display_list(&source.to),
         );
         format!("{}{original}", plain_text_to_html(&header))
+    } else if kind == DraftKind::EditAgain {
+        // Reopen the message as-is: keep its recipients and its own body, with
+        // no reply intro, quote block or forward divider added.
+        to = source.to.iter().filter_map(clean_address).collect();
+        cc = source.cc.iter().filter_map(clean_address).collect();
+        original.to_owned()
     } else {
         let mut taken = Vec::new();
         let primary = if source.reply_to.is_empty() {
@@ -217,7 +227,7 @@ pub(crate) fn compose(
     };
 
     let (in_reply_to, references) = match (&headers.message_id, kind) {
-        (_, DraftKind::Forward) => (None, None),
+        (_, DraftKind::Forward | DraftKind::EditAgain) => (None, None),
         (id, _) => {
             let mut ids = headers.references.clone();
             if let Some(id) = id {

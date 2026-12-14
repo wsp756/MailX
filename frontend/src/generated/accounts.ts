@@ -1546,7 +1546,7 @@ export type AvatarImage = { mimeType: string,
  */
 data: string, kind: AvatarKind, };
 
-export type DraftKind = "new" | "reply" | "replyAll" | "forward";
+export type DraftKind = "new" | "reply" | "replyAll" | "forward" | "editAgain";
 
 export type DraftOrigin = "user" | "mcp" | "ai";
 

@@ -97,7 +97,7 @@ fn clean_template_subject(raw: &str) -> Result<String, AppError> {
 
 /// Reply-all has no global default of its own: it follows reply.
 fn has_global_default(kind: DraftKind) -> bool {
-    kind != DraftKind::ReplyAll
+    kind != DraftKind::ReplyAll && kind != DraftKind::EditAgain
 }
 
 /// Checks a template's regular attachments against its limits.
