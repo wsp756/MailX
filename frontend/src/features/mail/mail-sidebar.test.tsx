@@ -91,10 +91,10 @@ describe('mail sidebar', () => {
   it('opens a cross-account unread view from under Inbox with only unread rows', async () => {
     const nav = await renderSidebar()
     const inbox = topRow(nav, '收件箱')
-    const unread = within(inbox.closest('ul')!.parentElement!).getByRole('button', { name: /未读邮件/ })
+    const unread = within(inbox.closest('ul')!.parentElement!).getByRole('button', { name: /全部未读/ })
     expect(unread).toBeInTheDocument()
     await userEvent.click(unread)
-    expect(screen.getByRole('heading', { name: '未读邮件' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '全部未读' })).toBeInTheDocument()
     const rows = within(screen.getByRole('list', { name: '邮件列表' })).getAllByRole('listitem')
     expect(rows.length).toBeGreaterThan(0)
     for (const row of rows) expect(within(row).getByLabelText('未读')).toBeInTheDocument()

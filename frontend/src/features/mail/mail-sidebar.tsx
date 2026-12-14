@@ -15,7 +15,7 @@ import {
   Folder01Icon,
   FolderExportIcon,
   InboxIcon,
-  MailOpen01Icon,
+  Mail01Icon,
   MailUpload01Icon,
   MoreHorizontalIcon,
   PaintBoardIcon,
@@ -353,15 +353,10 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
             <SidebarMenu>
               {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
               <SidebarMenuItem>
-                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })} className={unifiedUnread > 0 ? 'pr-8' : undefined}>
-                  <HugeiconsIcon icon={MailOpen01Icon} />
-                  <span>{t('mail:unreadView')}</span>
+                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })}>
+                  <HugeiconsIcon icon={Mail01Icon} />
+                  <span>{t('mail:allUnread')}</span>
                 </SidebarMenuButton>
-                {(unifiedCountsKnown ? unifiedUnread > 0 : true) && (
-                  <SidebarMenuBadge aria-label={!unifiedCountsKnown ? t('mail:unreadCountUnknown') : t('mail:railUnread', { label: t('mail:unreadView'), count: unifiedUnread })}>
-                    {unifiedCountsKnown ? unifiedUnread : '—'}
-                  </SidebarMenuBadge>
-                )}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>

@@ -586,7 +586,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
     : unreadView ? countsUnread(folder)
     : folderId ? folder.id === folderId
-      : (starredView || unreadView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+      : (starredView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
   const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
     folder.id,
@@ -635,17 +635,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     receivedBefore,
     groupSenders: false,
     limit: PAGE_SIZE,
-  }) : unreadView ? emailQuery({
-    archive: 'include',
-    snooze: 'include',
-    excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: true,
-    ...(listPriorityFilter ? { priority: true } : {}),
-    text: queryText || null,
-    receivedAfter,
-    receivedBefore,
-    groupSenders: false,
-    limit: PAGE_SIZE,
   }) : emailQuery({
     folderId,
     folderRole,
@@ -669,7 +658,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, snoozedView, starredView, unreadView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -1414,7 +1403,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [assistantUsable, assistantEnabled])
 
-  // A listed message opened in an unread view stays in it once read; see `keptIds`.
+  // A listed message opened in the Unread view stays in it once read; see `keptIds`.
   const keepListed = useCallback((id: string) => {
     if (!listQuery.unread || !emails.some((email) => email.id === id)) return
     setKept((current) => {

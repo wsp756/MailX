@@ -58,8 +58,8 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profil
     case 'now': return t('mail:nowView')
     case 'unified': return (profileScoped ? ROLE_LABELS[mailbox.role] : null) ?? UNIFIED_TITLES[mailbox.role]
     case 'folder': return folderLabel(mailbox.folder)
+    case 'unread': return t('mail:allUnread')
     case 'starred': return t('mail:starredView')
-    case 'unread': return t('mail:unreadView')
     case 'snoozed': return mailbox.accountId ? t('mail:snoozedFolder') : t('mail:allSnoozed')
     case 'archived': return mailbox.accountId || profileScoped ? t('mail:archivedFolder') : t('mail:allArchived')
     case 'blocked': return t('mail:blockedView')
