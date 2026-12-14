@@ -600,7 +600,7 @@ function renderLegacyDocParagraph(p: DocParagraph, ctx: DocRenderContext): strin
 }
 
 /** BEL (0x07) ends a cell; two in a row end a table row. */
-function splitLegacyDocRow(text: string): string[] {
+function splitLegacyDocRow(text: string, hasMergeInfo = false): string[] {
   const normalized = (text ?? '').replace(/\u00a0/g, ' ')
   const parts = normalized.includes('\x07')
     ? normalized.split('\x07')
@@ -608,8 +608,34 @@ function splitLegacyDocRow(text: string): string[] {
       ? normalized.split(/\t+/)
       : [normalized]
   const cells = parts.map((part) => part.trim())
+  // Trailing BEL marks end a row and carries no value. A leading BEL is usually
+  // a carry-over from the previous row's terminator, so drop it to keep columns
+  // aligned — except on rows with merge metadata, where an empty first cell can
+  // be a genuine vertical-merge continuation and must stay in place.
   while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop()
+  if (!hasMergeInfo) {
+    while (cells.length > 1 && cells[0] === '') cells.shift()
+  }
   return cells
+}
+
+/** True when a paragraph has no visible text; BEL/picture markers are structural only. */
+function isBlankDocParagraph(p: DocParagraph): boolean {
+  // Strip control markers with string splitting so no-control-regex stays clean.
+  const t = (p.text ?? '')
+    .split('\u00a0').join(' ')
+    .split('\x07').join('')
+    .split('\u0001').join('')
+    .split('\u000b').join('')
+    .split('\u000c').join('')
+  return t.trim() === ''
+}
+
+/** A table row carries BEL-separated cells (or is flagged in-table) and has visible text. */
+function isDocTableRow(p: DocParagraph): boolean {
+  if (isBlankDocParagraph(p)) return false
+  const t = p.text ?? ''
+  return Boolean(p.paraFormat?.table?.inTable) || t.includes('\x07')
 }
 
 /** A single paragraph can hold several rows, separated by a run of 2+ BELs. */
@@ -636,28 +662,58 @@ function collectLegacyDocRows(
   start: number,
 ): { rows: DocRow[]; next: number } | null {
   const rows: DocRow[] = []
-  const isTable = (p: DocParagraph): boolean =>
-    Boolean(p.paraFormat?.table?.inTable) || (p.text ?? '').includes('\x07')
   let i = start
-  while (i < paragraphs.length && isTable(paragraphs[i])) {
+  while (i < paragraphs.length) {
+    // Word tables frequently have empty spacer paragraphs between rows. They
+    // are not row content: look ahead and keep the table contiguous instead of
+    // letting a blank paragraph split one table into many tiny ones.
+    if (isBlankDocParagraph(paragraphs[i])) {
+      let next = i + 1
+      while (next < paragraphs.length && isBlankDocParagraph(paragraphs[next])) next++
+      if (next < paragraphs.length && isDocTableRow(paragraphs[next])) { i = next; continue }
+      break
+    }
+    if (!isDocTableRow(paragraphs[i])) break
     const info = paragraphs[i].paraFormat?.table
     const charFormat = paragraphs[i].charFormat
     const paraFormat = paragraphs[i].paraFormat
     const depth = docNumber(info?.depth, 1, 8) ?? 1
     const segments = splitLegacyDocRowGroups(paragraphs[i].text ?? '')
+    const hasMergeInfo = Boolean(info?.cells?.some((cell) => cell.verticalMerge || cell.horizontalMerge))
     let added = false
     for (const segment of segments) {
-      const cells = splitLegacyDocRow(segment)
+      const cells = splitLegacyDocRow(segment, hasMergeInfo)
       if (cells.length === 0) continue
       rows.push({ cells, info, charFormat, paraFormat, depth })
       added = true
     }
-    // A merged continuation row can be empty after the parser strips BEL marks;
-    // keep a placeholder so rowspan computation still lines up with the cells.
     if (!added) rows.push({ cells: [''], info, charFormat, paraFormat, depth })
     i++
   }
   return rows.length > 0 ? { rows, next: i } : null
+}
+
+/**
+ * The parser reports `bold=true` for nearly every table paragraph, so its flag
+ * cannot tell a field label from the value typed into it. Recognise labels by
+ * their shape instead: a trailing colon, CJK words spaced out for emphasis, a
+ * parenthetical hint, or a known field-name ending. Used only to choose which
+ * table cells read as bold; values stay regular weight like the reference app.
+ */
+function docCellLooksLikeLabel(text: string): boolean {
+  const t = cleanDocText(text).trim()
+  if (!t) return false
+  if (/[：:]\s*$/.test(t)) return true
+  if (/[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/.test(t) && t.length <= 14) return true
+  if (/[\u4e00-\u9fff]/.test(t) && /[（(][^）)]{1,10}[）)]/.test(t)) return true
+  if (!/[\dA-Za-z]/.test(t) && t.length <= 10 &&
+      /(姓名|性别|民族|身高|体重|出生年月|出生|籍贯|婚姻状况|婚育情况|子女情况|联系电话|电话|身份证号|邮箱|住址|学历|学位|毕业院校|学校|专业|单位|职位|日期|代码|调剂|职称|外语水平|政治面貌|健康状况|户籍地|现居地|关系|联系方式|起止时间|最后职位|直接上级|联系人|教育经历|工作经历|主要教育经历|社会工作经历)$/.test(t)) return true
+  return false
+}
+
+function docCellCharFormat(row: DocRow, text: string, isHeader: boolean): DocCharFormat {
+  const base: DocCharFormat = row.charFormat ?? {}
+  return { ...base, bold: isHeader || docCellLooksLikeLabel(text) }
 }
 
 function renderLegacyDocTable(rows: DocRow[], headerRowCount: number, ctx: DocRenderContext): string {
@@ -693,14 +749,16 @@ function renderLegacyDocTable(rows: DocRow[], headerRowCount: number, ctx: DocRe
           else break
         }
       }
-      const cellStyles = ['border:1px solid rgba(127,127,127,.4)', 'padding:6px 10px', ...docCharStyles(row.charFormat)]
+      const cellText = row.cells[c] ?? ''
+      const cellFormat = docCellCharFormat(row, cellText, isHeader)
+      const cellStyles = ['border:1px solid rgba(127,127,127,.4)', 'padding:6px 10px', ...docCharStyles(cellFormat)]
       const cellRule = docBorder(cell?.borders?.top)
       if (cellRule) cellStyles.push(`border:${cellRule}`)
       const width = docNumber(cell?.widthTwips, 1, 4000)
       if (width) cellStyles.push(`width:${Math.round(width / 15)}px`)
-      if (isHeader) cellStyles.push('font-weight:700', 'text-align:center', 'background-color:rgba(127,127,127,.1)')
+      if (isHeader) cellStyles.push('text-align:center', 'background-color:rgba(127,127,127,.1)')
       const cpStart = docNumber(row._cpStart, 0, Number.MAX_SAFE_INTEGER) ?? Number.MAX_SAFE_INTEGER
-      const text = renderDocInline(row.cells[c] ?? '', row.charFormat, ctx, cpStart)
+      const text = renderDocInline(cellText, cellFormat, ctx, cpStart)
       const tag = isHeader ? 'th' : 'td'
       out += `<${tag}${rowspan > 1 ? ` rowspan="${rowspan}"` : ''}${colspan > 1 ? ` colspan="${colspan}"` : ''} style="${cellStyles.join(';')}">${text}</${tag}>`
     }
@@ -732,13 +790,21 @@ function renderLegacyDocHtml(paragraphs: DocParagraph[], ctx: DocRenderContext, 
   while (i < paragraphs.length) {
     const block = collectLegacyDocRows(paragraphs, i)
     if (block) {
-      const maxCols = block.rows.reduce((max, row) => Math.max(max, row.cells.filter(Boolean).length), 0)
+      const maxCols = block.rows.reduce((max, row) => Math.max(max, row.cells.length), 0)
       let headerRowCount = 0
       if (block.rows.length >= 2 && maxCols >= 2) {
         const first = block.rows[0].cells.filter(Boolean).length
         const second = block.rows[1].cells.filter(Boolean).length
-        const firstBold = block.rows[0].charFormat?.bold === true
-        if (firstBold || (first === 1 && first < maxCols) || (first > 0 && first < maxCols && second === maxCols)) {
+        // The parser's bold flag is unreliable for table rows, so infer a header
+        // from layout: a single-cell title line, or a row all of whose cells read
+        // as field names and is narrower than the widest data row.
+        const firstRowLabels = block.rows[0].cells.filter(Boolean).every(docCellLooksLikeLabel)
+        const firstRowShort = block.rows[0].cells.filter(Boolean).every((cell) => cell.length <= 4)
+        const firstRowBold = block.rows[0].charFormat?.bold === true
+        if ((first === 1 && first < maxCols) ||
+            (first > 0 && first < maxCols && second === maxCols) ||
+            (firstRowLabels && first <= maxCols) ||
+            (firstRowBold && firstRowShort && first === maxCols)) {
           headerRowCount = 1
         }
       }

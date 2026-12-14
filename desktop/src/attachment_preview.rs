@@ -14,14 +14,87 @@ use std::{
 };
 
 use mailx_core::{AppError, ErrorCode};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::attachment_save::write_unique_in_dir;
+use crate::window_access::ATTACHMENT_PREVIEW_LABEL;
 
 const PREVIEW_DIRECTORY: &str = "previews";
 const PREVIEW_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const WINDOW_WIDTH: f64 = 1280.0;
+const WINDOW_HEIGHT: f64 = 860.0;
+const MIN_WIDTH: f64 = 720.0;
+const MIN_HEIGHT: f64 = 520.0;
 
 fn storage_error() -> AppError {
     AppError::new(ErrorCode::StorageUnavailable)
+}
+
+fn window_error() -> AppError {
+    AppError::new(ErrorCode::Internal)
+}
+
+/// The preview page stays inside the bundled app; only this query identifies
+/// which received attachment the standalone window should read.
+fn preview_window_url(email_id: &str, attachment_id: &str, filename: &str, size: u64) -> String {
+    let mut url = tauri::Url::parse("tauri://localhost/index.html")
+        .expect("the bundled app URL is a constant");
+    url.query_pairs_mut()
+        .append_pair("attachmentPreview", "1")
+        .append_pair("emailId", email_id)
+        .append_pair("attachmentId", attachment_id)
+        .append_pair("filename", filename)
+        .append_pair("size", &size.to_string());
+    format!("index.html?{}", url.query().unwrap_or_default())
+}
+
+/// Opens the attachment viewer, reusing one native window for every preview.
+/// Navigation keeps the webview alive; closing it destroys the only instance.
+pub(crate) fn open_preview_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    email_id: &str,
+    attachment_id: &str,
+    filename: &str,
+    size: u64,
+) -> Result<(), AppError> {
+    if email_id.is_empty() || attachment_id.is_empty() {
+        return Err(AppError::validation("request"));
+    }
+    let relative_url = preview_window_url(email_id, attachment_id, filename, size);
+    let query = relative_url
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or("");
+    let title = if filename.trim().is_empty() {
+        "附件预览"
+    } else {
+        filename
+    };
+
+    if let Some(existing) = app.get_webview_window(ATTACHMENT_PREVIEW_LABEL) {
+        let mut target = existing.url().map_err(|_| window_error())?;
+        target.set_query(Some(query));
+        let _ = existing.set_title(title);
+        existing.navigate(target).map_err(|_| window_error())?;
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        return existing.set_focus().map_err(|_| window_error());
+    }
+
+    let window = WebviewWindowBuilder::new(
+        app,
+        ATTACHMENT_PREVIEW_LABEL,
+        WebviewUrl::App(relative_url.into()),
+    )
+    .title(title)
+    .inner_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+    .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
+    .center()
+    .resizable(true)
+    .decorations(true)
+    .build()
+    .map_err(|_| window_error())?;
+    window.set_focus().map_err(|_| window_error())
 }
 
 /// The host-owned directory preview files are written into.
@@ -126,5 +199,30 @@ mod tests {
         assert!(recent.exists());
         assert!(root.join("nested").is_dir());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn preview_window_url_stays_in_the_app_and_encodes_the_request() {
+        let url = preview_window_url("email-1", "att-2", "季度 报告.pdf", 123);
+        assert!(url.starts_with("index.html?attachmentPreview=1&"));
+        assert!(url.contains("emailId=email-1"));
+        assert!(url.contains("attachmentId=att-2"));
+        assert!(url.contains("filename=%E5%AD%A3%E5%BA%A6+%E6%8A%A5%E5%91%8A.pdf"));
+        assert!(url.contains("size=123"));
+    }
+
+    #[test]
+    fn opening_a_second_attachment_navigates_the_existing_window() {
+        let app = tauri::test::mock_app();
+        open_preview_window(app.handle(), "email-1", "att-1", "one.pdf", 10).unwrap();
+        open_preview_window(app.handle(), "email-2", "att-2", "two.pdf", 20).unwrap();
+
+        let windows = app.webview_windows();
+        assert_eq!(windows.len(), 1, "the preview webview is reused");
+        let window = windows.get(ATTACHMENT_PREVIEW_LABEL).unwrap();
+        let query = window.url().unwrap().query().unwrap_or_default().to_owned();
+        assert!(query.contains("emailId=email-2"), "{query}");
+        assert!(query.contains("attachmentId=att-2"), "{query}");
+        assert!(query.contains("size=20"), "{query}");
     }
 }

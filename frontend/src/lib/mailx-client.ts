@@ -325,10 +325,14 @@ export interface MailxClient {
    */
   saveEmailsToLocal(emailIds: string[], targetFolderId: string, deleteOriginal: boolean): Promise<LocalFolderSave>
   /**
-   * Opens the host's file picker and imports `.eml` / mbox files into a local
+   * Opens the host's picker and imports `.eml` / mbox files into a folder.
+   * `source` selects multiple files (default) or every mail file in a chosen
    * folder. `null` means the picker was cancelled; the batch can be undone.
    */
-  importLocalMessages(folderId: string): Promise<LocalImportReport | null>
+  importLocalMessages(
+    folderId: string,
+    source?: 'files' | 'folder',
+  ): Promise<LocalImportReport | null>
   /** Removes every message an import batch created. */
   undoLocalImport(batchId: string): Promise<number>
   /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
@@ -1006,7 +1010,7 @@ export function createDesktopClient(): MailxClient {
     finishOAuthReauthorization: (sessionId) => call<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),
 
     // --- Local Import/Export & Attachments (OS dialogs) ---
-    importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
+    importLocalMessages: (folderId, source) => call<LocalImportReport | null>('local_import', { folderId, source: source ?? 'files' }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),

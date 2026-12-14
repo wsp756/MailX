@@ -469,7 +469,14 @@ where
     }
 }
 
+/// 本地定制：用户决定不再跟进作者新版本，永久关闭更新检查。
+/// 保留检查流程代码以便日后恢复，仅在此统一短路；定时、手动与下载触发的检查都经过这里。
+const UPDATE_CHECK_DISABLED: bool = true;
+
 async fn run_check(app: &AppHandle, state: &UpdaterState, manual: bool) {
+    if UPDATE_CHECK_DISABLED {
+        return;
+    }
     initialize(app, state).await;
     refresh_settings(app).await;
     let (generation, previous, source, cancel_rx) = {

@@ -686,6 +686,14 @@
     "open": "打开",
     "markAllRead": "全部标为已读"
   },
+  "sentImport": {
+    "menuLabel": "导入邮件到已发送…",
+    "title": "导入邮件到已发送",
+    "description": "选择一个邮箱账号，再把本机 .eml / mbox 邮件或文件夹导入到它的已发送中。导入的邮件仅保存在本机，不会上传到服务器。",
+    "account": "选择账号",
+    "fromFiles": "选择邮件文件…",
+    "fromFolder": "选择文件夹…"
+  },
   "markedScopeRead_other": "已将 {{count}} 封邮件标为已读",
   "markedScopeReadNone": "没有未读邮件",
   "markScopeReadFailed": "全部标为已读失败",

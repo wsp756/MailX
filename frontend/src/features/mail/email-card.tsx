@@ -623,7 +623,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot marks unread rows; their sender and subject also read heavier. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unread ? 'font-medium text-foreground' : 'text-foreground/75', isGroup && 'pr-5')}>
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unread ? 'font-semibold text-foreground' : 'text-foreground/75', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}

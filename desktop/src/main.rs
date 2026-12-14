@@ -482,6 +482,7 @@ fn main() {
             commands::attachments_preview_image,
             commands::attachments_open,
             commands::attachments_read,
+            commands::attachments_preview_window_open,
             commands::emails_preview_body_image,
             commands::avatars_get,
             commands::image_cache_clear,

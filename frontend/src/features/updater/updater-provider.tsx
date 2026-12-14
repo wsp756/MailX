@@ -21,7 +21,7 @@ type ManualCheck = {
  * turns transitions into toasts and mounts the modal. Composer windows never
  * mount this.
  */
-export function UpdaterProvider({ client, children }: { client: MailxClient; children: ReactNode }) {
+export function UpdaterProvider({ client, children, noticesDisabled = false }: { client: MailxClient; children: ReactNode; noticesDisabled?: boolean }) {
   useTranslation()
   const [snapshot, setSnapshot] = useState<UpdateSnapshot>(IDLE_UPDATE)
   const [installedUpdate, setInstalledUpdate] = useState<InstalledUpdateInfo | null>(null)
@@ -44,17 +44,22 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
     setSnapshot(next)
     if (next.installedUpdate) setInstalledUpdate(next.installedUpdate)
     if (previous.phase === 'checking' && next.phase !== 'checking') setChecked(true)
+    // 本地定制：用户决定不再跟进作者新版本，手动检查也不再提示或弹窗。
     if (manualAnswer) {
       setChecked(true)
-      if (next.phase === 'idle') {
-        toast.success(t('updater:statusLatest'))
-      } else if (updateVersion(next)) {
-        // The host may have already started or finished an automatic download.
-        openRef.current = true
-        setOpen(true)
+      if (!noticesDisabled) {
+        if (next.phase === 'idle') {
+          toast.success(t('updater:statusLatest'))
+        } else if (updateVersion(next)) {
+          // The host may have already started or finished an automatic download.
+          openRef.current = true
+          setOpen(true)
+        }
       }
     }
-    for (const notice of announcements(previous, next, manualAnswer || suppressNotice)) {
+    // 本地定制：应用入口传入 noticesDisabled 后，任何更新状态都不再弹窗提示。
+    const notices = noticesDisabled ? [] : announcements(previous, next, manualAnswer || suppressNotice)
+    for (const notice of notices) {
       const show = shouldAnnounce(notice, announced.current, openRef.current)
       announced.current.add(announcementKey(notice))
       if (!show) continue
@@ -85,7 +90,7 @@ export function UpdaterProvider({ client, children }: { client: MailxClient; chi
         })
       }
     }
-  }, [client])
+  }, [client, noticesDisabled])
 
   useLayoutEffect(() => {
     let disposed = false

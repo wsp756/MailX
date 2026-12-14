@@ -416,10 +416,59 @@ pub(crate) async fn accounts_open_provider_help(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalFolderArgs {
     folder_id: String,
+    /// `files` opens a multi-file picker; `folder` imports every eml/mbox inside
+    /// a chosen directory. Optional so the existing file import stays unchanged.
+    #[serde(default)]
+    source: Option<LocalImportSource>,
 }
 
-/// Picks `.eml` / mbox files in the native dialog and imports them into a local
-/// folder. The request names the folder only; no path crosses the IPC boundary.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum LocalImportSource {
+    Files,
+    Folder,
+}
+
+/// Collects the importable mail files directly inside a folder chosen by the
+/// native picker. Only regular files with a known mail extension are used; the
+/// list is capped at the core import limit. Runs on the blocking pool so no
+/// filesystem walk happens on the async runtime.
+fn collect_mail_files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let is_mail = entry
+            .path()
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "eml" | "mbox" | "mboxrd" | "mbx"
+                )
+            });
+        if is_mail {
+            files.push(entry.path());
+        }
+        if files.len() >= mailx_core::MAX_IMPORT_FILES {
+            break;
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Picks `.eml` / mbox files or a folder of them in the native dialog and
+/// imports them into the named folder. The request names the target folder and
+/// a source mode only; no path crosses the IPC boundary.
 #[tauri::command]
 pub(crate) async fn local_import(
     app: tauri::AppHandle,
@@ -432,24 +481,47 @@ pub(crate) async fn local_import(
         authorize(&window, "local_import").and_then(|_| parse::<LocalFolderArgs>(request.body()));
     let result = async {
         let args = args?;
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
-            .pick_files(move |paths| {
-                let _ = reply.send(paths);
-            });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let Some(picked) = picked else {
-            return Ok(None);
+        let by_folder = matches!(args.source, Some(LocalImportSource::Folder));
+        let paths: Vec<std::path::PathBuf> = if by_folder {
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .pick_folder(move |folder| {
+                    let _ = reply.send(folder);
+                });
+            let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let Some(folder) = picked else {
+                return Ok(None);
+            };
+            let folder = folder
+                .into_path()
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+            tauri::async_runtime::spawn_blocking(move || collect_mail_files(&folder))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+        } else {
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
+                .pick_files(move |paths| {
+                    let _ = reply.send(paths);
+                });
+            let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let Some(picked) = picked else {
+                return Ok(None);
+            };
+            picked
+                .into_iter()
+                .filter_map(|path| path.into_path().ok())
+                .collect()
         };
-        let paths: Vec<std::path::PathBuf> = picked
-            .into_iter()
-            .filter_map(|path| path.into_path().ok())
-            .collect();
         if paths.is_empty() {
             return Ok(None);
         }
@@ -1211,6 +1283,15 @@ struct AttachmentImagePreviewArgs {
     attachment_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentPreviewWindowArgs {
+    email_id: String,
+    attachment_id: String,
+    filename: String,
+    size: u64,
+}
+
 /// Returns the decoded raw bytes of an attachment from the local raw copy, for
 /// in-app previewing of documents (PDF, Word, Excel, text, HTML, Markdown). The
 /// webview already holds the trusted mime/filename metadata; this command only
@@ -1228,6 +1309,28 @@ pub(crate) async fn attachments_read(
         .attachment_content(args.email_id, args.attachment_id)
         .await?;
     Ok(tauri::ipc::Response::new(file.bytes))
+}
+
+/// Opens the standalone attachment viewer. The host owns window creation and
+/// navigation so repeated previews reuse one webview instead of spawning a new
+/// native window each time.
+#[tauri::command]
+pub(crate) fn attachments_preview_window_open(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> ApiResult<()> {
+    let args = authorize(&window, "attachments_preview_window_open")
+        .and_then(|_| parse::<AttachmentPreviewWindowArgs>(request.body()));
+    respond(args.and_then(|args| {
+        crate::attachment_preview::open_preview_window(
+            &app,
+            &args.email_id,
+            &args.attachment_id,
+            &args.filename,
+            args.size,
+        )
+    }))
 }
 
 /// Returns a validated, static raster preview (JPEG or PNG) of an image

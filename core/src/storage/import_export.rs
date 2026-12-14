@@ -31,8 +31,10 @@ pub(crate) struct LocalExportRow {
 }
 
 impl Storage {
-    /// Opens an import batch into a user-created local folder. Returns the
-    /// batch id and the folder's account/source for the caller's inserts.
+    /// Opens an import batch into a user-created local folder or an account's
+    /// Sent folder. Returns the batch id and the folder's account/source for the
+    /// caller's inserts. Local imports into Sent keep the account's source so
+    /// they surface in that account's Sent view; sync skips them as local_only.
     pub(crate) fn start_local_import(
         &mut self,
         folder_id: &str,
@@ -41,7 +43,7 @@ impl Storage {
         let folder: Option<(String, String, String, bool)> = tx
             .query_row(
                 "SELECT account_id, mailbox_source_id, role, selectable
-                 FROM folders WHERE id = ?1 AND origin = 'local'",
+                 FROM folders WHERE id = ?1 AND (origin = 'local' OR role = 'sent')",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -49,7 +51,9 @@ impl Storage {
         let Some((account_id, mailbox_source_id, role, selectable)) = folder else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        if !selectable || role != "other" {
+        // Local folders hold arbitrary imported mail; Sent receives it too,
+        // but no other structural role may be an import target.
+        if !selectable || (role != "other" && role != "sent") {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let batch_id = Uuid::new_v4().to_string();
@@ -94,14 +98,20 @@ impl Storage {
         if batch_folder != folder_id || undone_at.is_some() {
             return Err(AppError::new(ErrorCode::Validation));
         }
+        // The imported message must carry its target folder's source so it is
+        // visible through VISIBLE_MESSAGES, which joins on account AND source.
+        let source_id: String = tx.query_row(
+            "SELECT mailbox_source_id FROM folders WHERE id = ?1",
+            [folder_id],
+            |row| row.get(0),
+        )?;
         let duplicate: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM message_bodies b
                 JOIN messages m ON m.id = b.message_id
-                JOIN folders f ON f.id = m.folder_id
-                WHERE b.raw_sha256 = ?1 AND f.origin = 'local' AND f.account_id = ?2
+                WHERE b.raw_sha256 = ?1 AND m.account_id = ?2 AND m.mailbox_source_id = ?3
             )",
-            params![blob.sha256, account_id],
+            params![blob.sha256, account_id, source_id],
             |row| row.get(0),
         )?;
         if duplicate {
@@ -126,12 +136,13 @@ impl Storage {
                 in_reply_to, references_header, body_state, preview_state, preview,
                 sync_link_state, body_retention, import_batch_id, detected_category, is_code_candidate,
                 list_unsubscribe)
-             VALUES (?1, ?2, 'local', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                1, 0, '[]', ?16, 'present', ?17, ?18, '', ?19, ?20, 'ready', 'ready', ?21,
-                'local_only', 'authoritative', ?22, ?23, ?24, ?25)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                1, 0, '[]', ?17, 'present', ?18, ?19, '', ?20, ?21, 'ready', 'ready', ?22,
+                'local_only', 'authoritative', ?23, ?24, ?25, ?26)",
             params![
                 message_id,
                 account_id,
+                source_id,
                 folder_id,
                 PROXY_GENERATION.get(),
                 uid,

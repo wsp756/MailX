@@ -79,6 +79,7 @@ import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-s
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
+import { SentImportDialog } from './sent-import-dialog'
 import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
 import { TagDialog } from './tag-dialog'
@@ -99,6 +100,9 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
   const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
   const [busyLocal, setBusyLocal] = useState(false)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
+  // Sent import: the unified Sent row opens an account picker, then imports
+  // external eml/mbox mail straight into that account's Sent folder.
+  const [sentImportOpen, setSentImportOpen] = useState(false)
   const [creatingTag, setCreatingTag] = useState(false)
   const [editingTag, setEditingTag] = useState<MailTag | null>(null)
   const [removingTag, setRemovingTag] = useState<MailTag | null>(null)
@@ -264,12 +268,13 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     }
     return undefined
   }
-  const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null) => (
+  const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null, viewActions?: React.ReactNode) => (
     <TopRow
       icon={icon} label={label} badge={badge}
       active={isUnified(role)} onSelect={() => onSelect({ kind: 'unified', role })}
       accounts={byAccount(role)} open={isOpen(`role:${role}`)} onOpenChange={(next) => setOpen(`role:${role}`, next)} onSelectChild={onSelect}
       markAllRead={unifiedMarkAllRead(role, label)}
+      viewActions={viewActions}
     />
   )
   const moreRows: [string, () => React.ReactNode][] = [
@@ -388,7 +393,12 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                   <span>{t('mail:drafts')}</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              {roleRow('sent', SentIcon, t('mail:sent'))}
+              {roleRow('sent', SentIcon, t('mail:sent'), null, (
+                <ContextMenuItem onClick={() => setSentImportOpen(true)}>
+                  <HugeiconsIcon icon={MailUpload01Icon} />
+                  {t('mail:sentImport.menuLabel')}
+                </ContextMenuItem>
+              ))}
               {onOpenContacts && (
                 <SidebarMenuItem>
                   <SidebarMenuButton isActive={contactsActive} onClick={onOpenContacts}>
@@ -794,6 +804,18 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>
+      {sentImportOpen && (
+        <SentImportDialog
+          open
+          targets={remoteAccounts.flatMap((account) => {
+            const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === 'sent')
+            return folder ? [{ account, folder }] : []
+          })}
+          client={client}
+          refresh={onFoldersChanged ?? (() => {})}
+          onClose={() => setSentImportOpen(false)}
+        />
+      )}
       {client && creatingLocalFolder && (
         <LocalFolderDialog
           open
@@ -928,7 +950,7 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead }: {
+function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, viewActions }: {
   icon: IconSvgElement
   label: string
   badge: React.ReactNode
@@ -939,6 +961,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
   onOpenChange: (open: boolean) => void
   onSelectChild: (mailbox: Mailbox) => void
   markAllRead?: MarkAllReadMenuAction
+  viewActions?: React.ReactNode
 }) {
   useTranslation()
   const expandable = accounts.length > 1
@@ -951,8 +974,8 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
   )
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} render={<SidebarMenuItem />}>
-      {markAllRead ? (
-        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead}>
+      {markAllRead || viewActions ? (
+        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead} viewActions={viewActions}>
           {rowButton}
         </FolderContextMenu>
       ) : rowButton}

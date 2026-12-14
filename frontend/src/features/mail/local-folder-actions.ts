@@ -12,8 +12,9 @@ export async function importIntoLocalFolder(
   client: MailxClient,
   folder: Folder,
   refresh: () => void | Promise<unknown>,
+  source: 'files' | 'folder' = 'files',
 ) {
-  const report = await client.importLocalMessages(folder.id)
+  const report = await client.importLocalMessages(folder.id, source)
   if (!report) return
   await refresh()
   const title = report.failed > 0

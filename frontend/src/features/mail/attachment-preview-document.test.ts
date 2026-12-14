@@ -149,6 +149,38 @@ describe('prepareAttachmentDocument', () => {
     expect(html.match(/<tr>/g)).toHaveLength(3)
   })
 
+  it('keeps one table across blank spacer paragraphs and strips the extra leading BEL cell', async () => {
+    legacyDoc.success = true
+    legacyDoc.paragraphs = [
+      { text: '岗位代码：\x071/会计岗\x07\x07', charFormat: { bold: true }, paraFormat: { table: { inTable: true } } },
+      { text: '' },
+      { text: '\x07' },
+      { text: '\x07姓  名\x07乐新桂\x07\x07', charFormat: { bold: true } },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    // All rows stay inside a single table instead of becoming one table each.
+    expect(html.match(/<table>/g)).toHaveLength(1)
+    expect(html.match(/<tr>/g)).toHaveLength(2)
+    // The leading BEL of the second row is a row terminator, not an empty column.
+    expect(html).toContain('姓  名')
+    expect(html).toContain('乐新桂')
+    expect(html).toContain('1/会计岗')
+  })
+
+  it('bolds field labels but not the values typed into a legacy .doc table cell', async () => {
+    legacyDoc.success = true
+    legacyDoc.paragraphs = [
+      { text: '姓  名\x07乐新桂\x07备注：长期\x07\x07', charFormat: { bold: true }, paraFormat: { table: { inTable: true } } },
+      { text: '身  高\x07159cm\x07备注：健康\x07\x07', charFormat: { bold: true }, paraFormat: { table: { inTable: true } } },
+    ]
+    const html = (await prepareAttachmentDocument('doc', bytes('fake ole2'))).html ?? ''
+    expect(html).toContain('<span style="font-weight:700')
+    expect(html).toContain('姓  名')
+    // Field labels are bold; the values typed into cells are regular weight.
+    expect(html).not.toMatch(/font-weight:700[^>]*>乐新桂/)
+    expect(html).not.toMatch(/font-weight:700[^>]*>159cm/)
+  })
+
   it('preserves merged legacy .doc cells via rowspan and colspan', async () => {
     legacyDoc.success = true
     legacyDoc.paragraphs = [

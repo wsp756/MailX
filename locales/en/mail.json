@@ -733,6 +733,14 @@
     "open": "Open",
     "markAllRead": "Mark all as read"
   },
+  "sentImport": {
+    "menuLabel": "Import mail to Sent…",
+    "title": "Import mail to Sent",
+    "description": "Choose a mail account, then import local .eml / mbox files or a folder into its Sent folder. Imported mail stays on this device and is never uploaded.",
+    "account": "Choose account",
+    "fromFiles": "Choose files…",
+    "fromFolder": "Choose folder…"
+  },
   "markedScopeRead_one": "Marked {{count}} message as read",
   "markedScopeRead_other": "Marked {{count}} messages as read",
   "markedScopeReadNone": "No unread messages",

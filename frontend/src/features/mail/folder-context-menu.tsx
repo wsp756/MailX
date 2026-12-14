@@ -25,6 +25,8 @@ type FolderContextMenuProps = {
   markAllRead?: MarkAllReadMenuAction
   /** Extra items shown only for folders inside the local container. */
   localActions?: ReactNode
+  /** Extra items for a view row, such as importing into the unified Sent view. */
+  viewActions?: ReactNode
   children: ReactElement
 }
 
@@ -34,11 +36,12 @@ export function FolderContextMenu({
   onOpen,
   markAllRead,
   localActions,
+  viewActions,
   children,
 }: FolderContextMenuProps) {
   useTranslation()
   const hasPrimary = Boolean(onOpen || markAllRead)
-  if (!hasPrimary && !localActions) return children
+  if (!hasPrimary && !localActions && !viewActions) return children
 
   return (
     <ContextMenuPrimitive.Root>
@@ -59,8 +62,9 @@ export function FolderContextMenu({
             {t('mail:folderMenu.markAllRead')}
           </ContextMenuItem>
         )}
-        {hasPrimary && localActions && <ContextMenuSeparator />}
+        {hasPrimary && (localActions || viewActions) && <ContextMenuSeparator />}
         {localActions}
+        {viewActions}
       </ContextMenuContent>
     </ContextMenuPrimitive.Root>
   )

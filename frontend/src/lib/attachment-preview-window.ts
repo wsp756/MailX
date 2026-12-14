@@ -3,8 +3,8 @@
  * webmail client's attachment viewer. The window loads the same bundle with a
  * small query payload; only the id and a display filename cross the boundary.
  */
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import type { AttachmentSummary } from '@/generated/accounts'
+import { invoke } from '@tauri-apps/api/core'
+import type { ApiResult, AttachmentSummary } from '@/generated/accounts'
 import { onDesktopShell } from './host'
 
 export const ATTACHMENT_PREVIEW_LABEL = 'attachment-preview'
@@ -53,22 +53,10 @@ export async function openAttachmentPreviewWindow(emailId: string, attachment: A
     size: attachment.size,
   }
   try {
-    const existing = await WebviewWindow.getByLabel(ATTACHMENT_PREVIEW_LABEL)
-    if (existing) await existing.close()
-    const win = new WebviewWindow(ATTACHMENT_PREVIEW_LABEL, {
-      url: attachmentPreviewUrl(request),
-      title: request.filename || '附件预览',
-      width: 1280,
-      height: 860,
-      minWidth: 720,
-      minHeight: 520,
-      center: true,
-      resizable: true,
-      decorations: true,
-    })
-    // The OS window has its own controls; surface creation failures as a modal fallback instead.
-    void win.once('tauri://error', () => undefined)
-    return true
+    // The host navigates an existing preview window instead of creating a new
+    // WebView; a failure still falls back to the modal in the main window.
+    const result = await invoke<ApiResult<null>>('attachments_preview_window_open', { request })
+    return result.ok !== false
   } catch {
     return false
   }

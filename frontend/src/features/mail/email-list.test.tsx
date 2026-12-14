@@ -502,8 +502,8 @@ describe('unread emphasis', () => {
     const readSender = within(readRow).getByText('GitHub')
     expect(unreadSender).toHaveClass('font-semibold')
     expect(readSender).toHaveClass('font-normal')
-    expect(within(unreadRow).getByText('主题 a').parentElement).toHaveClass('font-medium')
-    expect(within(readRow).getByText('主题 b').parentElement).not.toHaveClass('font-medium')
+    expect(within(unreadRow).getByText('主题 a').parentElement).toHaveClass('font-semibold')
+    expect(within(readRow).getByText('主题 b').parentElement).not.toHaveClass('font-semibold')
   })
 })
 

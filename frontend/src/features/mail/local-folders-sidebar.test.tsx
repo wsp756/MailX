@@ -67,7 +67,7 @@ describe('local folder group', () => {
     expect(screen.getByRole('menuitem', { name: '删除文件夹…' })).toBeInTheDocument()
     client.importLocalMessages.mockResolvedValue({ batchId: 'batch', folderId: 'local-1', imported: 1, duplicates: 0, failed: 0 })
     await userEvent.click(screen.getByRole('menuitem', { name: '导入 .eml / mbox…' }))
-    await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1'))
+    await waitFor(() => expect(client.importLocalMessages).toHaveBeenCalledWith('local-1', 'files'))
   })
 
   it('leaves import, rename and delete off the Trash menu', async () => {

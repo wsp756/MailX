@@ -199,7 +199,7 @@ function AuthenticatedWorkbench({
             <div className="app-canvas flex h-svh flex-col overflow-hidden bg-sidebar text-foreground">
               <TitleBar host={windowHost} />
               {/* Encloses the gate too: Settings → About reads the update state. */}
-              <UpdaterProvider client={client}>
+              <UpdaterProvider client={client} noticesDisabled>
                 <UpdaterTitleBar
                   client={client}
                   webUser={webUser}
