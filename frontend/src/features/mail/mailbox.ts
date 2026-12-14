@@ -12,6 +12,7 @@ export type Mailbox =
   | { kind: 'now' }
   | { kind: 'unified'; role: FolderRole }
   | { kind: 'folder'; folder: Folder }
+  | { kind: 'unread' }
   | { kind: 'starred' }
   | { kind: 'unread' }
   | { kind: 'snoozed'; accountId: string | null }

@@ -8,7 +8,7 @@ import {
   MailReplyAll01Icon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
-import type { Account, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
+import type { Account, AttachmentSummary, EmailDetail, EmailSummary, Folder, MailAddress, MailTag } from '@/generated/accounts'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
@@ -16,6 +16,7 @@ import { t } from '@/i18n'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { AddressBoundary, AddressChip, AddressListRow, type AddressActions } from './address-popover'
+import { HeaderAttachmentButton, type SaveOneAttachment } from './attachment-list'
 import { PriorityMarkerSlot } from './blocked-sender-banner'
 import { displayName, distinctReplyTo, formatFullTime, formatListTime } from './format'
 import { LocalOnlyMarker } from './local-only-marker'
@@ -154,6 +155,8 @@ export function MessageCardHeader({
   onActivate,
   onHeaderClick,
   setImageDetailsSlot,
+  attachmentsOverride,
+  saveOneAttachment,
   trailingActions,
   detailsExpanded = false,
 }: {
@@ -176,6 +179,8 @@ export function MessageCardHeader({
   onActivate?: () => void
   onHeaderClick?: (event: React.MouseEvent<HTMLDivElement>) => void
   setImageDetailsSlot: (el: HTMLSpanElement | null) => void
+  attachmentsOverride?: AttachmentSummary[]
+  saveOneAttachment?: SaveOneAttachment
   trailingActions?: ReactNode
   /** Reader pane shows the full envelope block by default, like webmail clients. */
   detailsExpanded?: boolean
@@ -200,6 +205,7 @@ export function MessageCardHeader({
     : []
   const location = resolveEmailLocation(summary, accounts, folders)
   const canExpandDetails = Boolean(email && (recipientList.length > 0 || location || summary.from.address))
+  const headerAttachments = attachmentsOverride ?? email?.attachments ?? []
 
   return (
     <div className="flex flex-col">
@@ -341,6 +347,17 @@ export function MessageCardHeader({
           {showInlineStar && summary.isStarred && !localOnly && (
             <HugeiconsIcon icon={StarIcon} fill="currentColor" aria-hidden="true" className="mr-0.5 size-3.5 shrink-0 text-amber-500" />
           )}
+          {headerAttachments.some((attachment) => !attachment.isInline) && (
+            <FailureBoundary area="readingPane" onFailure={report} resetKey={summary.id}>
+              <HeaderAttachmentButton
+                key={summary.id}
+                client={client}
+                emailId={summary.id}
+                attachments={headerAttachments}
+                saveOne={saveOneAttachment}
+              />
+            </FailureBoundary>
+          )}
           <span ref={setImageDetailsSlot} className="flex shrink-0 items-center gap-1 empty:hidden" />
           <time
             dateTime={summary.receivedAt}
@@ -386,27 +403,10 @@ export function MessageCardHeader({
         </div>
       )}
 
-      {/* Expandable full sender, recipients, reply-to, delivery alias, and mailbox
-          location. Its own grey surface stays separate from the recipient line. */}
+      {/* Expandable recipients, reply-to, delivery alias, and mailbox location.
+          The sender already appears in the card header, so it is not repeated here. */}
       {recipientsOpen && email && (
         <div className="mx-1 mt-1 mb-1 flex flex-col gap-0.5 rounded-lg bg-muted/60 px-3 py-2 text-xs text-muted-foreground ring-1 ring-border/50 dark:bg-white/[0.05]">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-1 gap-y-0.5">
-            <span className="shrink-0">{t('mail:envelopeFrom')}</span>
-            <AddressBoundary
-              client={client}
-              address={namedFrom}
-              resetKey={summary.id}
-              className="max-w-full"
-            >
-              <AddressChip
-                client={client}
-                accountId={summary.accountId}
-                address={namedFrom}
-                actions={addressActions}
-                onOpen={onActivate}
-              />
-            </AddressBoundary>
-          </div>
           <AddressListRow
             label={t('mail:toLabel')}
             addresses={email.to}

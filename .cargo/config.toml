@@ -7,3 +7,10 @@
 # workspace's own crates stay unoptimized for quick rebuilds and debugging.
 [profile.dev.package."*"]
 opt-level = 2
+
+# 本地定制：cx448 0.1.1（由 picky 间接依赖）在 `From<&SigningKey> for
+# KeypairBytes` 中直接调用 PointBytes::from(GenericArray<u8, U57>)。
+# generic-array 0.14 只有启用 relaxed_coherence 时才提供该长度的数组转换，
+# 否则构建会报 E0277。这里统一为所有 cargo 命令打开该 cfg。
+[build]
+rustflags = ["--cfg", "relaxed_coherence"]

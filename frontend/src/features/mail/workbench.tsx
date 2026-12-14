@@ -54,6 +54,7 @@ import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
+import { countsUnread, UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
 import { useEmailBody, type OpenedEmail } from './use-email-body'
@@ -366,6 +367,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setRestoreScroll(0)
     if (oneAtATime) setOpened(null)
     const nextIsSent = (next.kind === 'unified' && next.role === 'sent') || (next.kind === 'folder' && next.folder.role === 'sent')
+    if (next.kind === 'unread') setFilter('all')
     if (next.kind === 'blocked' || next.kind === 'tag' || nextIsSent) {
       setFilter((current) => current === 'priority' ? 'all' : current)
     }
@@ -533,8 +535,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
-  const starredView = activeMailbox.kind === 'starred'
   const unreadView = activeMailbox.kind === 'unread'
+  const starredView = activeMailbox.kind === 'starred'
   const blockedView = activeMailbox.kind === 'blocked'
   const tagView = activeMailbox.kind === 'tag'
   const activeTagId = activeMailbox.kind === 'tag' ? activeMailbox.tagId : null
@@ -582,6 +584,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [focusedInboxSetting])
   const scopedFolders = (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (contactView
     ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
+    : unreadView ? countsUnread(folder)
     : folderId ? folder.id === folderId
       : (starredView || unreadView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
@@ -647,11 +650,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     folderId,
     folderRole,
     accountIds: narrowAccountIds(workspaceAccountIds, (archivedView || snoozedView) ? selectedAccountId : null),
-    archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
-    ...(snoozedView ? { snooze: 'only' as const } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+    // All Unread keeps the same folder and visibility rules even during search.
+    ...(unreadView ? {
+      excludeFolderRoles: [...UNCOUNTED_ROLES], archive: 'exclude', snooze: 'exclude', blocked: 'exclude',
+    } : {
+      archive: archivedView ? 'only' : (starredView || hasActiveSearch) ? 'include' : null,
+      ...(snoozedView ? { snooze: 'only' as const } : (starredView || hasActiveSearch) ? { snooze: 'include' as const } : {}),
+      excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
+    }),
     starred: starredView ? true : null,
-    excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
-    unread: filter === 'unread' ? true : null,
+    unread: unreadView || filter === 'unread' ? true : null,
     ...(listPriorityFilter ? { priority: true } : {}),
     text: queryText || null,
     receivedAfter,
@@ -1408,13 +1416,12 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // A listed message opened in an unread view stays in it once read; see `keptIds`.
   const keepListed = useCallback((id: string) => {
-    if (filter !== 'unread' && !unreadView) return
-    if (!emails.some((email) => email.id === id)) return
+    if (!listQuery.unread || !emails.some((email) => email.id === id)) return
     setKept((current) => {
       const ids = current.view === viewKey ? current.ids : NO_IDS
       return ids.includes(id) ? current : { view: viewKey, ids: [...ids, id].slice(-MAX_KEPT) }
     })
-  }, [emails, filter, unreadView, viewKey])
+  }, [emails, listQuery.unread, viewKey])
   // Activating a message inside the open conversation focuses it for shortcuts,
   // translation, AI summary, and reply without changing the thread session key.
   const activateInThread = useCallback((email: EmailSummary) => {
@@ -1839,7 +1846,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }
   const selectProfile = (id: string | null) => {
     if (id === activeProfileId || savingProfiles) return
-    const preserve = !hasActiveSearch && !contactView && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
+    const preserve = !hasActiveSearch && !contactView && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
     resetProfileView(preserve ? mailbox : INITIAL_MAILBOX)
     void updateActiveProfile(id)
   }
@@ -2082,7 +2089,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = (activeMailbox.kind === 'unified' || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || activeMailbox.kind === 'tag' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && profileAccounts.length > 1
+  const showAccountBadges = (activeMailbox.kind === 'unified' || unreadView || activeMailbox.kind === 'starred' || activeMailbox.kind === 'blocked' || activeMailbox.kind === 'tag' || ((activeMailbox.kind === 'archived' || activeMailbox.kind === 'snoozed') && !activeMailbox.accountId)) && profileAccounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchMailbox = !mailView ? (activeProfile ? t('mail:inbox') : mailboxTitle(INITIAL_MAILBOX)) : contactView
     ? contactView.name ?? contactView.address
@@ -2487,6 +2494,7 @@ export function Workbench({ client }: { client: MailxClient }) {
                 })
               }}
               sentView={sentView}
+              unreadView={unreadView && !contactView}
               blockedView={blockedView && !contactView}
               snoozedView={snoozedView && !contactView}
               activeTag={activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}

@@ -179,17 +179,19 @@ Windows ARM64 安装包由 Release 工作流在 `windows-11-arm` 上原生构建
 
 - `core/src/imap/mod.rs`：脚本化 IMAP 会话验证 STATUS → EXAMINE → UID SEARCH SINCE → UID FETCH，使用头部字面量；禁止 SELECT、STORE 与非 PEEK 正文读取；UID 集合压缩、BODYSTRUCTURE 附件判断，以及短 tag 的精确完成匹配。
 - `core/src/sync/headers.rs`：UTF-8 B / Q、GBK / GB2312 等 encoded-word、损坏字段兜底、地址组、收件日期优先级和 UTC 时间规范化；`mail-parser` 必须启用 `full_encoding`。
-- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
+- 全目录同步：完整 LIST → 目录解释 → SQLite → 目录调度链路，可选性来自 `\Noselect`；单目录 STATUS / EXAMINE / SEARCH / FETCH 拒绝、不完整 LIST、超时 / 断线后继续后续目录；非 `INBOX` 目录在 `EXAMINE` 阶段被服务器以完整 `NO` / `BAD` 拒绝时隔离为目录级 `folderUnavailable`、账号保持正常完成并在同 `LIST` 周期内冷却跳过（不递增目录修订号、不重复发命令），目录刷新或手动刷新后恢复探测，而 `INBOX` 被拒或无 `INBOX` 且全部目录被拒仍报账号部分失败；目录新增、删除、改名、变为不可选；同 UID 跨目录隔离；STATUS 计数未知与真实零值区分。STATUS 完整成功但目录名不可用时的 EXAMINE 兼容路径（如网易企业邮箱返回问号名称）不得把无法匹配的 STATUS 行当作目标目录数据。
 - 无匹配搜索：用脚本化 IMAP 服务分别验证 `UID SEARCH SINCE`、`UID SEARCH FLAGGED`、`UID SEARCH UID` 与 STATUS 计数回退的 `UID SEARCH UNSEEN`。无论 EXAMINE 报告 `0 EXISTS`、非零 EXISTS 还是未报告总数，显式空 SEARCH 和省略 SEARCH 数据的匹配 tagged OK 都视为无匹配，同步完成，计数回退提交零计数。搜索期间出现不同 UIDVALIDITY（untagged 或 tagged 响应码）时仍失败，且不删除缓存；tag 不匹配、命令拒绝和连接中断也不能被当作空结果。显式返回匹配 UID 的常规搜索仍能继续同步。真实服务商验收时，iCloud 应在有邮件但无旗标邮件的目录中完成同步。
 - 邮件头取回不完整：让首批邮件头抓取返回 tagged OK 及零条记录。定向复查无匹配后检查后续批次和同步完成状态。复查仍能找到缺失 UID，或响应报告不同 UIDVALIDITY 时，检查已取得的邮件仍可读，同步覆盖继续标记为未完成。
 - 未读搜索超过目录总数：用脚本化 IMAP 服务在有效历史未读之前返回超过 500 个过期 UID。检查有效未读仍能拉取、已消失的历史未读缓存经 FLAGS 与定向搜索完成对账，且未读计数保留 STATUS。
 - FLAGS 响应不完整：用脚本化 IMAP 服务让 `UID FETCH` 返回 tagged OK 并漏回部分请求的 UID。分别模拟重新搜索确认消失、仍存在且较小批次重试成功、仍存在且重试后仍缺少 FLAGS。确认只移除完整搜索确认消失的邮件，成功重试后应用新状态，始终缺失时保留旧缓存、继续同步其他邮件并报告可重试的 `flagsIncomplete`。目录和账号的成功时间不因未完成的标志同步推进，后续轮次能继续重试。定向搜索被拒绝、中断或只返回 tagged OK 时保留漏回邮件的本地记录。
 - `core/src/mail/render/`：真实 HTML 与纯文本区分、字符集解码、alternative / mixed 与嵌套附件、UTF-8 边界截断、MIME 深度、脚本 / URL / CSS 净化、远程图片计数、CID 与 data 图片的真实格式和预算；内嵌图片的通用 / 别名声明按字节识别、标成附件仍被正文引用的段可读取、Content-ID 大小写不一致仍匹配、相对文件名与 `Content-Location` 引用按 MIME 段解析、`background="cid:"` 绑定到同一图片路由，以及伪装成通用类型的 HTML / SVG 仍被拒绝。
 - `core/src/imap/body/`：EXAMINE 与 BODY.PEEK，只接受完整匹配完成响应；超限 literal 在预分配前拒绝，累计 payload 与控制数据预算，截断 / 重复 / 错误 UID / 超时拒绝。
+- 下载时将邮件标为已读，在正文前后插入同一封或其他邮件的独立 FLAGS 通知。确认完整正文可缓存、已读状态保留。仅有标记通知和完成响应时，下载仍应失败且可重试。
 - `core/src/storage/bodies/` 与 `core/src/sync/bodies/`：blob 原子保存与复用、事务失败、启动恢复与孤立文件清理、离线缓存读取与净化版本重建、同邮件单飞、每账号串行、来源 / revision / UIDVALIDITY / 删除保护。
 - 桌面收件箱预取：用合成 IMAP 与 EWS 邮件检查默认关闭、开启后先同步列表再按能力筛选（POP3 / 本地跳过）、超大邮件跳过、完整正文入库且保留未读状态、按批通知已缓存 ID。人工打开同一封时共用下载，打开同账号另一封时优先开始用户下载。检查单封超限/失效仅跳过本封不阻塞后续、网络失败中止本轮、关闭设置/修改连接/退出时取消外层循环与活动任务，且中断项仍可按需打开。
 - `desktop/src/body_protocol/`：两种平台 URL、响应头、当前邮件资源范围、跨邮件拒绝、文档令牌、一次性链接请求、失效身份重检与远程图片策略。
 - 图片失败提示用合成邮件验证：仅 1×1 或隐藏图失败时正文保持安静，封面或有明确用途的二维码失败时提供恢复入口。检查重复资源、未知尺寸、三张及半数阈值两侧、成功与失败混合、加载中及采样截止。分别在原文与译文检查键盘查看详情、手动重试及成功后恢复；尚未授权和离开邮件后的旧会话不能产生提示。
+- 全部未读：用合成账号检查收件箱、自定义目录、服务器归档的跨账号未读聚合与分组隔离。确认搜索预览、分页和全选均排除垃圾邮件、已删除、草稿、已发送、已屏蔽、延后中和本机归档。验证打开后保留、切换后移除、翻页失败重试、超过 500 封时提示截断、仅写入选中项及失败回滚。
 - 前端 `workbench-headers`、`use-email-body`、`body-document`、`mailx-client` 等测试：每页 100 条与加载更多、选中保留与取消、迟到响应、分页失败重试、空状态、格式自动选择、外链确认与一次性打开、IPC 不传任意 URL。
 
 真实账号验收只读执行，检查：
@@ -584,7 +586,7 @@ Windows 额外通过插件的 WebView2 设置关闭浏览器快捷键、触摸�
 
 契约见 [MCP](../contracts/mcp.md)。自动测试覆盖 Unix socket 与 stdio bridge 的端到端握手、工具目录、默认授权、逐字段错误、超时与权限、发现文件生命周期、关闭即断开、废纸篓权限默认关闭与开关前后的一致性（`tools/list` 可见性、调用拒绝、`notifications/tools/list_changed` 推送、关闭总开关后清零），客户端配置（JSON / JSONC、TOML、YAML）的无损读写、冲突修复与路径降级，以及整理工具、发送与附件工具的授权范围、账号隔离、幂等键、撤销与草稿版本绑定；Windows 命名管道与 DACL 代码只在 Windows CI 编译并运行。真实环境检查：
 
-- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
+- 各支持的客户端在 macOS、Windows、Linux 上的完整接入：一键写入配置（含 Hermes 在 Unix `~/.hermes/config.yaml` 与 Windows `%LOCALAPPDATA%\hermes\config.yaml` 下的写入、`/reload mcp` 生效与干净移除，Kimi Code 在 `~/.kimi-code/mcp.json` 下的写入、新建会话后生效与干净移除，以及 ZCode 在 `~/.zcode/cli/config.json` 下的写入、已打开任务 `/reload` 生效与干净移除）、备份与冲突处理、导入后需要用户确认、bridge 连接诊断、应用移动或数据目录迁移后的修复。
 - 平台、客户端与服务商组合：逐个记录客户端名称与版本、工具与账号，Linux 单独确认。
 - 工具行为：批量操作时当前邮件视图与未读数、界面与 Agent 交错操作后的撤销、打开既有草稿与关闭窗口、服务商策略停止状态下的工具响应。
 - 服务器移动：以同账号的真实归档文件夹为目标。核对排队时 `pendingChanges` 为 true，写回后在独立客户端核对原文件夹与目标文件夹。再覆盖原位置已变更、服务器拒绝和连接断开，核对结果后再重试。

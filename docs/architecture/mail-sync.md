@@ -19,7 +19,7 @@
 - 同步 LIST 中全部可选文件夹，包括已发送、草稿、归档、垃圾邮件、回收站和自定义目录；不可选容器仅显示层级。使用 `EXAMINE` 和 `BODY.PEEK[HEADER.FIELDS (DATE SUBJECT FROM TO CC REPLY-TO MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION IN-REPLY-TO REFERENCES)]`（另加端点兼容策略声明的字段），同时读取 UID、FLAGS、INTERNALDATE、RFC822.SIZE 与 BODYSTRUCTURE；不读取正文或附件内容，不发送 SELECT、STORE 或其他写命令。
 - STATUS 以 tagged OK 完成但没有可匹配数据（例如服务器把中文目录名返回成 `???`），或缺少请求的计数时，改用原始目录名执行只读 EXAMINE，从 EXISTS 取得总数，再用完整的 `UID SEARCH UNSEEN` 结果计算全目录未读数；不使用无法匹配的 STATUS 行，也不把 EXAMINE 的 `[UNSEEN n]` 序号当作计数。完整处理复用这次 EXAMINE 与未读 UID 列表，不再重复发送 `UID SEARCH UNSEEN`；取得的 UIDVALIDITY、UIDNEXT 与计数仍参与上述快速跳过判断。此路径只接受命令完整成功，不对拒绝或损坏连接降级。
 - 各类 `UID SEARCH`（窗口、旗标、未读、历史回填、UID 确认与移动找回）优先采用显式 SEARCH 结果。RFC 3501 要求无匹配时也返回空的 `* SEARCH`，但部分服务器（如 iCloud）在有邮件的目录里无匹配时只回匹配的 tagged OK。作为通用客户端，MailX 把省略 SEARCH 响应的匹配 tagged OK 视作无匹配，与显式空 SEARCH 同样处理，包括据此标记本地缓存已删除和提交零未读计数。唯一例外是搜索期间出现与当前选择不同的 UIDVALIDITY：此时结果可能属于另一代目录，仍视为失败，不清理缓存也不覆盖计数。命令被拒绝、tag 不匹配或连接中断仍按失败处理。
-- 明确消费完成的单目录命令拒绝只使该目录本轮失败，保留缓存并继续其他目录；STATUS 及其兼容路径失败时保留上次计数，新发现目录显示计数未知。超时、EOF、BYE 或不完整响应使会话失效，丢弃旧连接并退避重连，从下一未处理目录继续，避免一直卡在首个坏目录。认证 / 信任失败及明确的服务商安全策略拒绝仍停止整个账号。
+- 明确消费完成的单目录命令拒绝（`NO` / `BAD`）记为 `folderUnavailable`，保留缓存并在同一连接继续其他目录；STATUS 及其兼容路径失败时保留上次计数，新发现目录显示计数未知。若收件箱及其他正常目录本轮成功，仅个别**非收件箱**目录被服务器以完整 `NO` / `BAD` 拒绝，该失败隔离在对应目录的 `FolderSyncState` 内（打开该目录时就近提示），不将整个账号置为失败，也不打断自适应安静退避；其中在 `EXAMINE` 阶段被拒的非收件箱目录在当前目录刷新周期（10 分钟）内跳过常规轮询，直到下次 `LIST` 刷新或手动同步 / 休眠唤醒时再重新探测。`INBOX` 被拒、整轮无任何目录成功，以及超时、EOF、BYE 或不完整响应仍使账号报失败；传输中断会丢弃旧连接并退避重连，从下一未处理目录继续，避免一直卡在首个坏目录。认证 / 信任失败及明确的服务商安全策略拒绝仍停止整个账号。
 - `mail-parser` 启用 `full_encoding`，解码 UTF-8、GBK、GB2312、GB18030 等编码的主题和地址显示名。收件时间依次取 INTERNALDATE、Date 头和同步时间，保存为 UTC 毫秒时间；缺失或损坏字段按空值兜底，不记录原始邮件头。
 - 头部同步读取 `In-Reply-To` 与 `References` 并存入 `messages`（迁移 0027），写入批次之后立即尝试归并会话（`conversation_id`，账号内）：先按 `References` / `In-Reply-To`（取最近 20 个引用；命中被引用的邮件，也命中引用了同一根邮件的兄弟邮件，根邮件未缓存时同样成立），再对没有任何线索头部的邮件做主题兜底，兜底只接受 30 天内、同一对象之间、至少一封己方发出且一封对方发来的双向往来（≤20 封）；单向通知即使主题相同也不成会话。归并失败只留下无会话的邮件，不影响同步。会话规则变化时递增 `threading_version`（迁移 0028 清空旧值），后台按批（每批 200 封、批间释放服务锁、先旧后新）对旧版本的邮件重新归并，出错不影响使用，下次启动继续。已缓存邮件通过 `policy_key` 升级（`default:v2`、`qq:v2`）逐文件夹补抓这两个头部，见[邮箱服务商兼容层](provider-compatibility.md#33-存储与恢复)。
 - 附件标志来自 BODYSTRUCTURE：附件 disposition，或 multipart 下既非 text / multipart 且非 inline 的叶子部分，视为有附件；纯文本、HTML、multipart/alternative 中的正文部分不因此成为附件。头部同步本身不建立附件记录或正文预览。
@@ -34,6 +34,7 @@
 ## 已实现：按需正文
 
 - 打开缺少正文的邮件时，独立短连接按账号路由登录，EXAMINE 所在目录并核对 UIDVALIDITY，再用 `UID FETCH <uid> (UID BODY.PEEK[])` 下载完整 MIME，不改变已读标记。已缓存内容只读本地。
+- 其他连接写回已读状态时，服务器可能在正文前后单独推送 FLAGS。下载连接跳过这类通知，继续等待目标 UID 的完整正文和匹配的成功响应。如果只收到标记通知就结束，保留可重试的协议错误。
 - 同一邮件的请求共享结果；每账号正文串行，与头部同步分开。来源、账号 revision、可选目录、UIDVALIDITY、present 与任务代际在开始、提交和读取时验证；账号修改会取消旧任务。网络、MIME 解析和 blob I/O 不持全局服务锁。
 - 已知 RFC822.SIZE 超过 100 MiB 时不发 FETCH；接收层在超限 literal 预分配前拒绝，累计 payload 同样受限。正文 FETCH 预算为 `max(30s, size / 64 KiB/s)`，最多 10 分钟；未知大小用 10 分钟硬上限，其余命令仍为 30 秒。
 - 下载完成后净化并缓存正文、附件元数据和摘要，HTML 只经隔离协议提供。失败持久化受控原因码（包括 `providerPolicy`），界面保留手动重试；升级客户端不会自动重试此前失败的正文。缓存、图片与隔离边界见[存储设计](storage-search.md)和[网络安全](network-security.md)。

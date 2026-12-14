@@ -9,6 +9,27 @@ use crate::SyncFailureCode;
 /// The host owns persistence. Callbacks run inline and should return quickly.
 pub type DiagnosticSink = Arc<dyn Fn(DiagnosticEvent) + Send + Sync>;
 
+/// Process-local diagnostic sink cell shared across the primary writer
+/// [`crate::AccountService`] and its pooled read-only WAL snapshot siblings.
+#[derive(Clone, Default)]
+pub(crate) struct SharedDiagnosticSink(std::sync::Arc<std::sync::RwLock<Option<DiagnosticSink>>>);
+
+impl SharedDiagnosticSink {
+    pub(crate) fn get(&self) -> Option<DiagnosticSink> {
+        self.0
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set(&self, sink: Option<DiagnosticSink>) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = sink;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BodyFetchMode {
@@ -228,6 +249,12 @@ pub enum DiagnosticEvent {
         attempts: u32,
         failure: Option<crate::mail::BodyFailureCode>,
     },
+    /// A Windows unread indicator could not be painted after having been
+    /// painted once, so the number the interface shows and the one on the icon
+    /// may disagree. Only the surface name: the count stays out of the log.
+    UnreadIndicatorFailed {
+        surface: UnreadSurface,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -248,6 +275,16 @@ pub enum UiArea {
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,
+}
+
+/// The Windows surfaces that carry the unread number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadSurface {
+    /// The dot and tooltip on the notification-area icon.
+    Tray,
+    /// The number drawn over the main window's taskbar button.
+    TaskbarOverlay,
 }
 
 /// Runs an optional add-on of reading (quote folding, date detection, calendar
