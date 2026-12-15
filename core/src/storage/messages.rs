@@ -480,12 +480,7 @@ impl Storage {
         }
         drop(statement);
         let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
-        super::search_index::refresh_by_uids(
-            &tx,
-            &target.folder_id,
-            target.uid_validity,
-            &uids,
-        )?;
+        super::search_index::refresh_by_uids(&tx, &target.folder_id, target.uid_validity, &uids)?;
         super::outbox::reconcile_sent_copies(
             &tx,
             &target.account_id,

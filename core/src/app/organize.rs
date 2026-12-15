@@ -517,7 +517,9 @@ impl MailxCore {
 
     // ── Workbench ──────────────────────────────────────────────
 
-    pub fn workbench_list(&self) -> Result<Vec<crate::storage::workbench::WorkbenchItem>, AppError> {
+    pub fn workbench_list(
+        &self,
+    ) -> Result<Vec<crate::storage::workbench::WorkbenchItem>, AppError> {
         self.read_accounts()?.storage().workbench_list()
     }
 

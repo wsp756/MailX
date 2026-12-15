@@ -95,8 +95,8 @@ impl Storage {
     /// Insert or replace one workbench item.
     pub(crate) fn workbench_upsert(&mut self, item: &mut WorkbenchItem) -> Result<(), AppError> {
         item.validate()?;
-        let checklist_json =
-            serde_json::to_string(&item.checklist).map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
+        let checklist_json = serde_json::to_string(&item.checklist)
+            .map_err(|_| AppError::new(crate::ErrorCode::Internal))?;
         let now = now_ts();
         let updated_at = if item.created_at == 0 { now } else { now };
         if item.created_at == 0 {
@@ -126,7 +126,8 @@ impl Storage {
 
     /// Delete one workbench item by id.
     pub(crate) fn workbench_delete(&self, id: &str) -> Result<(), AppError> {
-        self.db.execute("DELETE FROM workbench_items WHERE id = ?1", params![id])?;
+        self.db
+            .execute("DELETE FROM workbench_items WHERE id = ?1", params![id])?;
         Ok(())
     }
 }
@@ -162,8 +163,14 @@ mod tests {
             date: "2026-12-15".into(),
             notes: "Due Friday".into(),
             checklist: vec![
-                WorkbenchChecklistEntry { text: "Draft".into(), done: true },
-                WorkbenchChecklistEntry { text: "Review".into(), done: false },
+                WorkbenchChecklistEntry {
+                    text: "Draft".into(),
+                    done: true,
+                },
+                WorkbenchChecklistEntry {
+                    text: "Review".into(),
+                    done: false,
+                },
             ],
             created_at: 0,
             updated_at: 0,

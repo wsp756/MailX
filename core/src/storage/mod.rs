@@ -79,7 +79,8 @@ pub(crate) struct Storage {
     /// In-memory cache for email list queries, keyed by query hash and validated
     /// against `PRAGMA data_version`. When the version is unchanged since the
     /// result was cached, the SQL query is skipped entirely.
-    list_cache: std::sync::Mutex<Option<(i64, std::collections::HashMap<u64, crate::mail::EmailPage>)>>,
+    list_cache:
+        std::sync::Mutex<Option<(i64, std::collections::HashMap<u64, crate::mail::EmailPage>)>>,
     /// Test-only overrides for accounts whose real column cannot express the
     /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
     /// outside `cfg(test)`.

@@ -131,7 +131,6 @@ pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
 pub use mail::*;
-pub use storage::workbench::{WorkbenchChecklistEntry, WorkbenchItem};
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;
@@ -167,6 +166,7 @@ pub use settings::{
     UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
+pub use storage::workbench::{WorkbenchChecklistEntry, WorkbenchItem};
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

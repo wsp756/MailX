@@ -18,14 +18,9 @@ pub async fn dispatch<C: HostRpcContext>(
     payload: Value,
 ) -> Option<Result<Value, AppError>> {
     match command {
-        "workbench_list" => Some(
-            async {
-                to_json(
-                    ctx.run_core(move |core| core.workbench_list()).await?,
-                )
-            }
-            .await,
-        ),
+        "workbench_list" => {
+            Some(async { to_json(ctx.run_core(move |core| core.workbench_list()).await?) }.await)
+        }
         "workbench_upsert" => Some(
             async {
                 let args: UpsertArgs = parse_args(payload)?;
@@ -39,8 +34,7 @@ pub async fn dispatch<C: HostRpcContext>(
         "workbench_delete" => Some(
             async {
                 let id: String = parse_args(payload)?;
-                ctx.run_core(move |core| core.workbench_delete(&id))
-                    .await?;
+                ctx.run_core(move |core| core.workbench_delete(&id)).await?;
                 Ok(Value::Null)
             }
             .await,

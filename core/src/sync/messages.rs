@@ -845,7 +845,16 @@ mod tests {
 
     #[test]
     fn initial_sync_uses_actual_uids_in_descending_order() {
-        let plan = plan_messages(&cursor(), &[], &[2, 98, 4, 98], &[], None, true, true, false);
+        let plan = plan_messages(
+            &cursor(),
+            &[],
+            &[2, 98, 4, 98],
+            &[],
+            None,
+            true,
+            true,
+            false,
+        );
         assert_eq!(plan.fetch, [98, 4, 2]);
         assert!(plan.refresh_flags.is_empty());
         assert!(plan.deleted.is_empty());
@@ -857,7 +866,16 @@ mod tests {
         let mut cursor = cursor();
         cursor.highest_uid = 100;
         let cached = vec![cached(100, "2026-10-17T00:00:00.000Z", true, false)];
-        let plan = plan_messages(&cursor, &cached, &[99, 100, 101], &[], None, true, true, false);
+        let plan = plan_messages(
+            &cursor,
+            &cached,
+            &[99, 100, 101],
+            &[],
+            None,
+            true,
+            true,
+            false,
+        );
         assert_eq!(plan.fetch, [101, 99]);
         assert_eq!(plan.refresh_flags, [100]);
     }
@@ -930,7 +948,16 @@ mod tests {
         // Historical stars beyond FLAGGED_WINDOW_LIMIT keep the newest ones without
         // marking the ordinary date window as capped.
         let many_flagged: Vec<u32> = (1..=(FLAGGED_WINDOW_LIMIT as u32 + 25)).collect();
-        let bounded = plan_messages(&cursor(), &[], &[10_000], &many_flagged, None, true, true, false);
+        let bounded = plan_messages(
+            &cursor(),
+            &[],
+            &[10_000],
+            &many_flagged,
+            None,
+            true,
+            true,
+            false,
+        );
         assert_eq!(bounded.fetch.len(), 1 + FLAGGED_WINDOW_LIMIT);
         assert_eq!(bounded.fetch.first(), Some(&10_000));
         assert_eq!(bounded.fetch.last(), Some(&26));
@@ -1055,7 +1082,16 @@ mod tests {
         assert_eq!(unreliable.fetch, [10_000]);
 
         // Non-unread roles do not refresh cached out-of-window unread rows either.
-        let non_unread = plan_messages(&cursor(), &cached_rows, &[10_000], &[], None, false, true, false);
+        let non_unread = plan_messages(
+            &cursor(),
+            &cached_rows,
+            &[10_000],
+            &[],
+            None,
+            false,
+            true,
+            false,
+        );
         assert!(non_unread.refresh_flags.is_empty());
         assert_eq!(non_unread.deleted, [9_500]);
     }
@@ -1067,18 +1103,36 @@ mod tests {
         // unread would bump UNSEEN, and becoming flagged would appear in the
         // separate flagged search. Skip them to avoid redundant UID FETCH.
         let cached = vec![
-            cached(1, "2026-10-10T00:00:00.000Z", true, false),   // read, not flagged → skip
-            cached(2, "2026-10-11T00:00:00.000Z", true, false),   // read, not flagged → skip
-            cached(3, "2026-10-12T00:00:00.000Z", false, false),  // unread → must refresh
-            cached(4, "2026-10-13T00:00:00.000Z", true, true),     // flagged → must refresh
-            cached(5, "2026-10-14T00:00:00.000Z", false, true),   // unread + flagged → must refresh
+            cached(1, "2026-10-10T00:00:00.000Z", true, false), // read, not flagged → skip
+            cached(2, "2026-10-11T00:00:00.000Z", true, false), // read, not flagged → skip
+            cached(3, "2026-10-12T00:00:00.000Z", false, false), // unread → must refresh
+            cached(4, "2026-10-13T00:00:00.000Z", true, true),  // flagged → must refresh
+            cached(5, "2026-10-14T00:00:00.000Z", false, true), // unread + flagged → must refresh
         ];
         // With status_unchanged=false, all cached UIDs in the window are refreshed.
-        let without_opt = plan_messages(&cursor(), &cached, &[1, 2, 3, 4, 5], &[], None, true, true, false);
+        let without_opt = plan_messages(
+            &cursor(),
+            &cached,
+            &[1, 2, 3, 4, 5],
+            &[],
+            None,
+            true,
+            true,
+            false,
+        );
         assert_eq!(without_opt.refresh_flags, [5, 4, 3, 2, 1]);
 
         // With status_unchanged=true, read + non-flagged UIDs (1, 2) are skipped.
-        let with_opt = plan_messages(&cursor(), &cached, &[1, 2, 3, 4, 5], &[], None, true, true, true);
+        let with_opt = plan_messages(
+            &cursor(),
+            &cached,
+            &[1, 2, 3, 4, 5],
+            &[],
+            None,
+            true,
+            true,
+            true,
+        );
         assert_eq!(with_opt.refresh_flags, [5, 4, 3]);
         assert!(!with_opt.refresh_flags.contains(&1));
         assert!(!with_opt.refresh_flags.contains(&2));
@@ -1098,8 +1152,8 @@ mod tests {
         // for star state, so UIDs found there must always be refreshed even when
         // status_unchanged is true and the cache says read+non-flagged.
         let cached = vec![
-            cached(1, "2026-10-10T00:00:00.000Z", true, false),  // cached as read+non-flagged
-            cached(2, "2026-10-11T00:00:00.000Z", true, false),  // cached as read+non-flagged
+            cached(1, "2026-10-10T00:00:00.000Z", true, false), // cached as read+non-flagged
+            cached(2, "2026-10-11T00:00:00.000Z", true, false), // cached as read+non-flagged
         ];
         // UID 1 is now flagged on the server (found in flagged search).
         let plan = plan_messages(&cursor(), &cached, &[1, 2], &[1], None, true, true, true);

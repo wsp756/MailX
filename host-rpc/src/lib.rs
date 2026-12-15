@@ -512,9 +512,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
             Some(RpcDomain::Tags)
         }
 
-        "workbench_list" | "workbench_upsert" | "workbench_delete" => {
-            Some(RpcDomain::Workbench)
-        }
+        "workbench_list" | "workbench_upsert" | "workbench_delete" => Some(RpcDomain::Workbench),
 
         "local_rules_list"
         | "local_rules_create"

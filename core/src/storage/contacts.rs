@@ -279,43 +279,47 @@ impl Storage {
              FROM contact_aggregations r
              WHERE r.address = ?1 AND r.sender_name_key = ?2",
         );
-        let item = self.db.prepare(&sql)?.query_row(params![address, sender_name_key], |row| {
-            let address: String = row.get(0)?;
-            let sender_name_key: String = row.get(1)?;
-            let sender_name: Option<String> = row.get(2)?;
-            let custom_name: Option<String> = row.get(3)?;
-            let created_at: String = row.get(4)?;
-            let count: i64 = row.get(5)?;
-            let raw_name: Option<String> = row.get(6)?;
-            let latest_received_at: Option<String> = row.get(7)?;
-            let multi_sender_address: bool = row.get(8)?;
-            let newest_name = raw_name
-                .map(|name| name.trim().to_owned())
-                .filter(|name| !name.is_empty());
-            let display_name = if let Some(custom) = &custom_name {
-                custom.clone()
-            } else if !sender_name_key.is_empty() {
-                newest_name
-                    .clone()
-                    .or_else(|| sender_name.clone())
-                    .unwrap_or_else(|| address.clone())
-            } else if multi_sender_address {
-                address.clone()
-            } else {
-                newest_name.clone().unwrap_or_else(|| address.clone())
-            };
-            Ok(ContactAggregation {
-                address,
-                name: newest_name,
-                sender_name,
-                custom_name,
-                display_name: Some(display_name),
-                multi_sender_address,
-                message_count: u32::try_from(count).unwrap_or(u32::MAX),
-                latest_received_at,
-                created_at,
+        let item = self
+            .db
+            .prepare(&sql)?
+            .query_row(params![address, sender_name_key], |row| {
+                let address: String = row.get(0)?;
+                let sender_name_key: String = row.get(1)?;
+                let sender_name: Option<String> = row.get(2)?;
+                let custom_name: Option<String> = row.get(3)?;
+                let created_at: String = row.get(4)?;
+                let count: i64 = row.get(5)?;
+                let raw_name: Option<String> = row.get(6)?;
+                let latest_received_at: Option<String> = row.get(7)?;
+                let multi_sender_address: bool = row.get(8)?;
+                let newest_name = raw_name
+                    .map(|name| name.trim().to_owned())
+                    .filter(|name| !name.is_empty());
+                let display_name = if let Some(custom) = &custom_name {
+                    custom.clone()
+                } else if !sender_name_key.is_empty() {
+                    newest_name
+                        .clone()
+                        .or_else(|| sender_name.clone())
+                        .unwrap_or_else(|| address.clone())
+                } else if multi_sender_address {
+                    address.clone()
+                } else {
+                    newest_name.clone().unwrap_or_else(|| address.clone())
+                };
+                Ok(ContactAggregation {
+                    address,
+                    name: newest_name,
+                    sender_name,
+                    custom_name,
+                    display_name: Some(display_name),
+                    multi_sender_address,
+                    message_count: u32::try_from(count).unwrap_or(u32::MAX),
+                    latest_received_at,
+                    created_at,
+                })
             })
-        }).optional()?;
+            .optional()?;
         item.ok_or_else(|| AppError::new(ErrorCode::NotFound))
     }
 
