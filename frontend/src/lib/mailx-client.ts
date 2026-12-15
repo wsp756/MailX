@@ -180,7 +180,6 @@ import type {
   E2eeSyncStatus,
   EwsSettingsDiscovery,
   UiArea,
-  WorkbenchItem,
 } from '@/generated/accounts'
 import type { StartupStatus } from '@/generated/startup'
 import type { McpAgent, McpAgentId, McpClientConfig, McpDiagnostic, McpSetupResult, McpStatus } from '@/features/mcp/types'
@@ -398,12 +397,6 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
-  /** Lists all workbench task items. */
-  listWorkbenchItems(): Promise<WorkbenchItem[]>
-  /** Creates or updates a workbench task item. */
-  upsertWorkbenchItem(item: WorkbenchItem): Promise<void>
-  /** Deletes a workbench task item. */
-  deleteWorkbenchItem(id: string): Promise<void>
   /** Lists automatic mail rules for an account. */
   listMailRules(accountId: string): Promise<MailRule[]>
   /** Creates an automatic mail rule. */

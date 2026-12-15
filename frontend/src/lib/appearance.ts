@@ -1,6 +1,6 @@
 import { syncWindowTheme } from '@/features/window-chrome/window-host'
 import { os, type HostOs } from '@/lib/host'
-import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ThemeMode, ThemePalette, ThreadOrder, WeekStartsOn } from '@/generated/accounts'
 
 export const INTERFACE_FONT_SIZE_MIN = 14
 export const INTERFACE_FONT_SIZE_MAX = 20
@@ -12,6 +12,7 @@ export const MAIL_FONT_SIZE_DEFAULT = 14
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'system',
+  themePalette: 'default',
   accentColor: '',
   interfaceFont: '',
   mailFont: '',
@@ -188,6 +189,9 @@ function applyTheme(theme: ThemeMode) {
 export function applyAppearance(appearance: AppearanceSettings) {
   const style = document.documentElement.style
   applyTheme(appearance.theme)
+  const palette = THEME_PALETTES.includes(appearance.themePalette) ? appearance.themePalette : 'default'
+  if (palette === 'default') document.documentElement.removeAttribute('data-theme-palette')
+  else document.documentElement.setAttribute('data-theme-palette', palette)
   const hasAccent = /^#[0-9a-f]{6}$/i.test(appearance.accentColor)
   if (hasAccent) {
     const foreground = accentForeground(appearance.accentColor)
@@ -211,6 +215,7 @@ const CACHE_KEY = 'mailx.appearance'
 const LEGACY_THEME_KEY = 'mailx.theme'
 
 const THEMES: readonly string[] = ['system', 'light', 'dark'] satisfies ThemeMode[]
+export const THEME_PALETTES: readonly ThemePalette[] = ['default', 'pine', 'github', 'vscode', 'dracula', 'catppuccin', 'solarized', 'nord', 'tokyo', 'blue', 'sand']
 const MAIL_THEMES: readonly string[] = ['follow', 'light'] satisfies MailTheme[]
 const LIST_DENSITIES: readonly string[] = ['compact', 'default', 'comfortable'] satisfies ListDensity[]
 const MAILBOX_LABELS: readonly string[] = ['name', 'bar', 'icon'] satisfies MailboxLabel[]
@@ -240,6 +245,7 @@ export function cachedAppearance(): AppearanceSettings {
       const legacy = legacyFontSizes(cached.fontSize)
       return {
         theme: THEMES.includes(cached.theme as string) ? (cached.theme as ThemeMode) : 'system',
+        themePalette: THEME_PALETTES.includes(cached.themePalette as ThemePalette) ? (cached.themePalette as ThemePalette) : 'default',
         accentColor: typeof cached.accentColor === 'string' ? cached.accentColor : '',
         interfaceFont: typeof cached.interfaceFont === 'string' ? cached.interfaceFont : '',
         mailFont: typeof cached.mailFont === 'string' ? cached.mailFont : '',

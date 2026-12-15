@@ -69,6 +69,25 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// A curated color palette, applied on top of the light/dark appearance mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePalette {
+    /// MailX's built-in graphite palette.
+    #[default]
+    Default,
+    Pine,
+    Github,
+    Vscode,
+    Dracula,
+    Catppuccin,
+    Solarized,
+    Nord,
+    Tokyo,
+    Blue,
+    Sand,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -167,6 +186,7 @@ impl<'de> Deserialize<'de> for ThreadOrder {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
     pub theme: ThemeMode,
+    pub theme_palette: ThemePalette,
     /// `""` or a lowercase `#rrggbb` color.
     pub accent_color: String,
     /// `""` or comma-separated font families, tried in order.
@@ -196,6 +216,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            theme_palette: ThemePalette::default(),
             accent_color: String::new(),
             interface_font: String::new(),
             mail_font: String::new(),
@@ -2447,6 +2468,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 .is_some_and(|value| serde_json::from_value::<WeekStartsOn>(value.clone()).is_err())
             {
                 appearance.remove("weekStartsOn");
+            }
+            if appearance
+                .get("themePalette")
+                .is_some_and(|value| serde_json::from_value::<ThemePalette>(value.clone()).is_err())
+            {
+                appearance.remove("themePalette");
             }
         }
         if let Some(mail) = settings.get_mut("mail") {

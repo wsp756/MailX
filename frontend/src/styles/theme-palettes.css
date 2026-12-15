@@ -1,0 +1,250 @@
+/*
+ * Curated palettes inspired by Anser (https://github.com/ansermail/anser).
+ * Each palette supplies light and dark values; the shared mapping below feeds
+ * them into MailX's existing semantic tokens, so components need no changes.
+ */
+
+:root[data-theme-palette] {
+  --palette-control-weight: 55%;
+  --background: var(--palette-canvas);
+  --foreground: var(--palette-text);
+  --card: var(--palette-panel);
+  --card-foreground: var(--palette-text);
+  --popover: var(--palette-panel);
+  --popover-foreground: var(--palette-text);
+  --primary: var(--palette-accent);
+  --primary-foreground: var(--palette-accent-text);
+  --secondary: color-mix(in srgb, var(--palette-panel), var(--palette-text) 4%);
+  --secondary-foreground: var(--palette-text);
+  --muted: color-mix(in srgb, var(--palette-canvas), var(--palette-text) 5%);
+  --muted-foreground: var(--palette-muted);
+  --accent: color-mix(in srgb, var(--palette-canvas), var(--palette-text) 6%);
+  --accent-foreground: var(--palette-text);
+  --border: var(--palette-border);
+  --input: color-mix(in srgb, var(--palette-canvas), var(--palette-text) var(--palette-control-weight));
+  --ring: var(--palette-accent);
+  --sidebar: var(--palette-sidebar);
+  --sidebar-foreground: var(--palette-text);
+  --sidebar-primary: var(--palette-accent);
+  --sidebar-primary-foreground: var(--palette-accent-text);
+  --sidebar-accent: color-mix(in srgb, var(--palette-sidebar), var(--palette-text) 5%);
+  --sidebar-accent-foreground: var(--palette-text);
+  --sidebar-border: var(--palette-border);
+  --sidebar-ring: var(--palette-accent);
+  --settings-canvas: var(--palette-sidebar);
+  --settings-card: var(--palette-panel);
+  --settings-divider: color-mix(in srgb, var(--palette-text) 8%, transparent);
+  --mail-list-divider: color-mix(in srgb, var(--palette-text) 10%, transparent);
+  --mail-selection-accent: var(--palette-accent);
+  --mail-selection: color-mix(in srgb, var(--palette-accent) 18%, var(--palette-canvas));
+  --mail-pick: color-mix(in srgb, var(--palette-accent) 8%, var(--palette-canvas));
+  --mail-selection-muted-foreground: var(--palette-text);
+  /* The new-mail bubble keeps a paper-like surface so it stays readable even
+     when the rest of the app runs dark; each palette supplies its light values. */
+  --toast-canvas: var(--palette-canvas-light, var(--palette-canvas));
+  --toast-foreground: var(--palette-text-light, var(--palette-text));
+}
+
+:root.dark[data-theme-palette] {
+  --palette-control-weight: 56%;
+  --popover: color-mix(in srgb, var(--palette-panel), var(--palette-text) 7%);
+  --secondary: color-mix(in srgb, var(--palette-panel), var(--palette-text) 6%);
+  --muted: color-mix(in srgb, var(--palette-canvas), var(--palette-panel) 50%);
+  --border: color-mix(in srgb, var(--palette-text) 14%, transparent);
+  --settings-divider: color-mix(in srgb, var(--palette-text) 12%, transparent);
+  --mail-list-divider: color-mix(in srgb, var(--palette-text) 14%, transparent);
+  --sidebar-accent: color-mix(in srgb, var(--palette-sidebar), var(--palette-text) 8%);
+  --mail-selection: color-mix(in srgb, var(--palette-accent) 25%, var(--palette-canvas));
+}
+
+/* Pine: Anser's default low-saturation green. */
+:root[data-theme-palette="pine"]:not(.dark),
+:root.dark[data-theme-palette="pine"] {
+  --palette-canvas-light: #ffffff;
+  --palette-text-light: #19241e;
+}
+:root[data-theme-palette="pine"]:not(.dark) {
+  --palette-canvas: #ffffff; --palette-sidebar: #f5f7f6; --palette-panel: #ffffff;
+  --palette-text: #19241e; --palette-muted: #53635a; --palette-border: #dce4df;
+  --palette-accent: #315f50; --palette-accent-text: #ffffff;
+  --palette-selected: #edf4ef; --palette-navigation: #e5eee8;
+}
+:root.dark[data-theme-palette="pine"] {
+  --palette-canvas: #121714; --palette-sidebar: #1a201d; --palette-panel: #202723;
+  --palette-text: #edf2ee; --palette-muted: #aab8af; --palette-border: #38443d;
+  --palette-accent: #a9d0b9; --palette-accent-text: #16241c;
+  --palette-selected: #25382d; --palette-navigation: #273c30;
+}
+
+/* GitHub. */
+:root[data-theme-palette="github"]:not(.dark),
+:root.dark[data-theme-palette="github"] {
+  --palette-canvas-light: #ffffff;
+  --palette-text-light: #1f2328;
+}
+:root[data-theme-palette="github"]:not(.dark) {
+  --palette-canvas: #ffffff; --palette-sidebar: #f6f8fa; --palette-panel: #ffffff;
+  --palette-text: #1f2328; --palette-muted: #57606a; --palette-border: #d0d7de;
+  --palette-accent: #0969da; --palette-accent-text: #ffffff;
+  --palette-selected: #ddedff; --palette-navigation: #e4edf7;
+}
+:root.dark[data-theme-palette="github"] {
+  --palette-canvas: #0d1117; --palette-sidebar: #010409; --palette-panel: #161b22;
+  --palette-text: #e6edf3; --palette-muted: #9da7b3; --palette-border: #30363d;
+  --palette-accent: #58a6ff; --palette-accent-text: #0d1117;
+  --palette-selected: #172b46; --palette-navigation: #18263a;
+}
+
+/* VS Code. */
+:root[data-theme-palette="vscode"]:not(.dark),
+:root.dark[data-theme-palette="vscode"] {
+  --palette-canvas-light: #ffffff;
+  --palette-text-light: #1f1f1f;
+}
+:root[data-theme-palette="vscode"]:not(.dark) {
+  --palette-canvas: #ffffff; --palette-sidebar: #f8f8f8; --palette-panel: #ffffff;
+  --palette-text: #1f1f1f; --palette-muted: #616161; --palette-border: #e5e5e5;
+  --palette-accent: #005fb8; --palette-accent-text: #ffffff;
+  --palette-selected: #e5ebf1; --palette-navigation: #e8e8e8;
+}
+:root.dark[data-theme-palette="vscode"] {
+  --palette-canvas: #1f1f1f; --palette-sidebar: #181818; --palette-panel: #252526;
+  --palette-text: #cccccc; --palette-muted: #adadad; --palette-border: #383838;
+  --palette-accent: #4ea6f0; --palette-accent-text: #080d12;
+  --palette-selected: #04395e; --palette-navigation: #313137;
+}
+
+/* Dracula. */
+:root[data-theme-palette="dracula"]:not(.dark),
+:root.dark[data-theme-palette="dracula"] {
+  --palette-canvas-light: #fffbeb;
+  --palette-text-light: #1f1f1f;
+}
+:root[data-theme-palette="dracula"]:not(.dark) {
+  --palette-canvas: #fffbeb; --palette-sidebar: #f2e9d2; --palette-panel: #fff6df;
+  --palette-text: #1f1f1f; --palette-muted: #625c44; --palette-border: #ded5be;
+  --palette-accent: #644ac9; --palette-accent-text: #ffffff;
+  --palette-selected: #eae2fa; --palette-navigation: #ece3d0;
+}
+:root.dark[data-theme-palette="dracula"] {
+  --palette-canvas: #282a36; --palette-sidebar: #21222c; --palette-panel: #2c2e3b;
+  --palette-text: #f8f8f2; --palette-muted: #c1c4da; --palette-border: #494b5e;
+  --palette-accent: #bd93f9; --palette-accent-text: #282a36;
+  --palette-selected: #44475a; --palette-navigation: #3c3950;
+}
+
+/* Catppuccin. */
+:root[data-theme-palette="catppuccin"]:not(.dark),
+:root.dark[data-theme-palette="catppuccin"] {
+  --palette-canvas-light: #eff1f5;
+  --palette-text-light: #4c4f69;
+}
+:root[data-theme-palette="catppuccin"]:not(.dark) {
+  --palette-canvas: #eff1f5; --palette-sidebar: #e6e9ef; --palette-panel: #f7f8fb;
+  --palette-text: #4c4f69; --palette-muted: #5c5f77; --palette-border: #ccd0da;
+  --palette-accent: #8839ef; --palette-accent-text: #ffffff;
+  --palette-selected: #e8def7; --palette-navigation: #dce0e8;
+  --palette-control-weight: 65%;
+}
+:root.dark[data-theme-palette="catppuccin"] {
+  --palette-canvas: #1e1e2e; --palette-sidebar: #181825; --palette-panel: #242437;
+  --palette-text: #cdd6f4; --palette-muted: #bac2de; --palette-border: #45475a;
+  --palette-accent: #cba6f7; --palette-accent-text: #1e1e2e;
+  --palette-selected: #36334d; --palette-navigation: #313244;
+}
+
+/* Solarized. */
+:root[data-theme-palette="solarized"]:not(.dark),
+:root.dark[data-theme-palette="solarized"] {
+  --palette-canvas-light: #fdf6e3;
+  --palette-text-light: #073642;
+}
+:root[data-theme-palette="solarized"]:not(.dark) {
+  --palette-canvas: #fdf6e3; --palette-sidebar: #eee8d5; --palette-panel: #fdf6e3;
+  --palette-text: #073642; --palette-muted: #455e65; --palette-border: #d8d0bb;
+  --palette-accent: #006c75; --palette-accent-text: #ffffff;
+  --palette-selected: #e9ede0; --palette-navigation: #e7e5d5;
+}
+:root.dark[data-theme-palette="solarized"] {
+  --palette-canvas: #002b36; --palette-sidebar: #00242e; --palette-panel: #073642;
+  --palette-text: #fdf6e3; --palette-muted: #9cb1b1; --palette-border: #2b4b56;
+  --palette-accent: #63c7c8; --palette-accent-text: #002b36;
+  --palette-selected: #164651; --palette-navigation: #123e48;
+}
+
+/* Nord. */
+:root[data-theme-palette="nord"]:not(.dark),
+:root.dark[data-theme-palette="nord"] {
+  --palette-canvas-light: #eceff4;
+  --palette-text-light: #2e3440;
+}
+:root[data-theme-palette="nord"]:not(.dark) {
+  --palette-canvas: #eceff4; --palette-sidebar: #e5e9f0; --palette-panel: #f8f9fb;
+  --palette-text: #2e3440; --palette-muted: #4c566a; --palette-border: #c4ccd8;
+  --palette-accent: #426580; --palette-accent-text: #ffffff;
+  --palette-selected: #d9e5f0; --palette-navigation: #d8dee9;
+}
+:root.dark[data-theme-palette="nord"] {
+  --palette-canvas: #2e3440; --palette-sidebar: #252a33; --palette-panel: #3b4252;
+  --palette-text: #eceff4; --palette-muted: #c5cedc; --palette-border: #4c566a;
+  --palette-accent: #88c0d0; --palette-accent-text: #2e3440;
+  --palette-selected: #414f65; --palette-navigation: #3b495d;
+}
+
+/* Tokyo Night. */
+:root[data-theme-palette="tokyo"]:not(.dark),
+:root.dark[data-theme-palette="tokyo"] {
+  --palette-canvas-light: #e1e2e7;
+  --palette-text-light: #343b58;
+}
+:root[data-theme-palette="tokyo"]:not(.dark) {
+  --palette-canvas: #e1e2e7; --palette-sidebar: #d5d6db; --palette-panel: #e7e8ed;
+  --palette-text: #343b58; --palette-muted: #4d5579; --palette-border: #b9bdcf;
+  --palette-accent: #2959aa; --palette-accent-text: #ffffff;
+  --palette-selected: #d4dff7; --palette-navigation: #cbd2e5;
+  --palette-control-weight: 60%;
+}
+:root.dark[data-theme-palette="tokyo"] {
+  --palette-canvas: #1a1b26; --palette-sidebar: #16161e; --palette-panel: #202231;
+  --palette-text: #c0caf5; --palette-muted: #a9b1d6; --palette-border: #383d57;
+  --palette-accent: #7aa2f7; --palette-accent-text: #1a1b26;
+  --palette-selected: #283456; --palette-navigation: #252e48;
+}
+
+/* Blue. */
+:root[data-theme-palette="blue"]:not(.dark),
+:root.dark[data-theme-palette="blue"] {
+  --palette-canvas-light: #fcfdff;
+  --palette-text-light: #17263a;
+}
+:root[data-theme-palette="blue"]:not(.dark) {
+  --palette-canvas: #fcfdff; --palette-sidebar: #edf3fa; --palette-panel: #ffffff;
+  --palette-text: #17263a; --palette-muted: #4c6076; --palette-border: #d6e2ef;
+  --palette-accent: #285b90; --palette-accent-text: #ffffff;
+  --palette-selected: #e6effb; --palette-navigation: #dfeaf8;
+}
+:root.dark[data-theme-palette="blue"] {
+  --palette-canvas: #101725; --palette-sidebar: #151f30; --palette-panel: #1b273a;
+  --palette-text: #eaf2ff; --palette-muted: #afbed4; --palette-border: #334563;
+  --palette-accent: #a7caff; --palette-accent-text: #162744;
+  --palette-selected: #223a59; --palette-navigation: #233b5c;
+}
+
+/* Sand. */
+:root[data-theme-palette="sand"]:not(.dark),
+:root.dark[data-theme-palette="sand"] {
+  --palette-canvas-light: #fffdf8;
+  --palette-text-light: #30251e;
+}
+:root[data-theme-palette="sand"]:not(.dark) {
+  --palette-canvas: #fffdf8; --palette-sidebar: #f6eee0; --palette-panel: #fffaf0;
+  --palette-text: #30251e; --palette-muted: #695647; --palette-border: #e6d8c6;
+  --palette-accent: #814b31; --palette-accent-text: #ffffff;
+  --palette-selected: #f5e8d7; --palette-navigation: #f0e0cd;
+}
+:root.dark[data-theme-palette="sand"] {
+  --palette-canvas: #1b1613; --palette-sidebar: #231c17; --palette-panel: #2b221c;
+  --palette-text: #f4ece2; --palette-muted: #c9b8a9; --palette-border: #4a3a30;
+  --palette-accent: #f0bb94; --palette-accent-text: #322117;
+  --palette-selected: #423022; --palette-navigation: #493327;
+}

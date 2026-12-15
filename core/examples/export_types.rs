@@ -164,6 +164,7 @@ fn main() {
         AccountBackfillTask,
         SyncWindow,
         ThemeMode,
+        ThemePalette,
         MailTheme,
         WeekStartsOn,
         ThreadOrder,

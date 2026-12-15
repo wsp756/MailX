@@ -889,6 +889,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "mail": { "prefetchInboxBodies": false, "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "focusedInbox": true, "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
+                    "themePalette": "default",
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",

@@ -57,7 +57,6 @@ pub(crate) mod summaries;
 pub(crate) mod tags;
 pub(crate) mod templates;
 pub(crate) mod translations;
-pub(crate) mod workbench;
 
 #[cfg(test)]
 mod phase1_tests;

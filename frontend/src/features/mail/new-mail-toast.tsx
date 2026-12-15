@@ -18,9 +18,9 @@ type Bubble = {
 }
 
 const MAX_BUBBLES = 3
-// NetEase-style digest: show the newest few arrivals per bubble instead of
-// flooding the screen when a sync round brings in a large batch.
-const MAX_PER_BUBBLE = 4
+// Show short batches as a plain list; only collapse the tail once a bubble has
+// more than three arrivals.
+const MAX_PER_BUBBLE = 3
 const DISMISS_AFTER_MS = 9000
 
 /** Short in-app new-mail digest. A failure here never touches reading or sync. */
@@ -97,7 +97,7 @@ export function NewMailToasts({ client }: { client: MailxClient }) {
         const shown = item.messages.slice(0, MAX_PER_BUBBLE)
         const hidden = item.messages.slice(MAX_PER_BUBBLE)
         return (
-          <div key={item.id} className="pointer-events-auto overflow-hidden rounded-xl border border-border bg-popover shadow-xl">
+          <div key={item.id} className="new-mail-bubble pointer-events-auto overflow-hidden rounded-xl border shadow-xl">
             <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
               <span className="min-w-0 truncate text-xs font-medium text-muted-foreground">{item.mail.accountName}</span>
               <Button
@@ -118,7 +118,7 @@ export function NewMailToasts({ client }: { client: MailxClient }) {
                     <SenderAvatar sender={message.from} accountId={item.mail.accountId} size="sm" className="shrink-0" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-semibold">{sender}</p>
-                      <p className="truncate text-[11px] text-muted-foreground">
+                      <p className="truncate text-[11px] text-foreground/80">
                         {showPreview ? message.subject.trim() : t('mail:newMailToastCount', { count: 1 })}
                       </p>
                     </div>

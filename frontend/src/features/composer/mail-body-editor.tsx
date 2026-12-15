@@ -161,9 +161,17 @@ export default function MailBodyEditor({ value, onChange, readOnly = false, edit
   const switchMode = (next: BodyMode) => {
     if (next === mode) return
     if (mode !== 'visual') {
-      const html = sourceToHtml(source, mode)
+      const converted = sourceToHtml(source, mode)
+      // Markdown drops an empty leading paragraph. Without a caret line in
+      // front of the signature, returning to the visual editor puts the text
+      // right under the toolbar and leaves nowhere to start typing.
+      const html = splitSignatureHtml(converted).body.trim() ? converted : `<p></p>${converted}`
       onChange(html)
-      if (editor && !editor.isDestroyed) editor.commands.setContent(html, { emitUpdate: false })
+      if (editor && !editor.isDestroyed) {
+        editor.commands.setContent(html, { emitUpdate: false })
+        editor.commands.setTextSelection(1)
+        editor.view.focus()
+      }
     } else {
       const current = editor && !editor.isDestroyed ? editor.getHTML() : value
       const split = splitSignatureHtml(current)

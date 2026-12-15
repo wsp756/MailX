@@ -162,11 +162,10 @@ pub use settings::{
     NotificationSettings, NotificationSound, NowArrangement, NowSettings, PreviewLines,
     ProfilesSettings, ProfilesSettingsPatch, ReadingMode, RemoteImagePolicy, SecuritySettings,
     ServiceRoute, SettingsChanged, SettingsPatch, SettingsSnapshot, SettingsStore, StartupView,
-    SwipeAction, SyncWindow, ThemeMode, ThreadOrder, TranslationProviderId, TranslationSettings,
-    UpdateSource, WeekStartsOn, mail_body_css,
+    SwipeAction, SyncWindow, ThemeMode, ThemePalette, ThreadOrder, TranslationProviderId,
+    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::StartupStatus;
-pub use storage::workbench::{WorkbenchChecklistEntry, WorkbenchItem};
 pub use sync::backfill::{AccountBackfillTask, BackfillControlAction, BackfillPhase};
 pub use sync::manager::{
     AccountSyncState, FlagWriteBack, FolderSyncPhase, FolderSyncState, MessagesDeleted,

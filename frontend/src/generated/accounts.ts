@@ -571,10 +571,6 @@ export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<st
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
-export type WorkbenchChecklistEntry = { text: string, done: boolean, };
-
-export type WorkbenchItem = { id: string, title: string, status: "todo" | "doing" | "done", priority: "low" | "normal" | "high", important: boolean, urgent: boolean, date: string, notes: string, checklist: Array<WorkbenchChecklistEntry>, createdAt: number, updatedAt: number, };
-
 export type RuleDirection = "incoming" | "outgoing";
 
 export type RuleMatchMode = "any" | "all";
@@ -1021,13 +1017,15 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type ThemePalette = "default" | "pine" | "github" | "vscode" | "dracula" | "catppuccin" | "solarized" | "nord" | "tokyo" | "blue" | "sand";
+
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
 
 export type ThreadOrder = "oldestFirst" | "newestFirst";
 
-export type AppearanceSettings = { theme: ThemeMode,
+export type AppearanceSettings = { theme: ThemeMode, themePalette: ThemePalette,
 /**
  * `""` or a lowercase `#rrggbb` color.
  */

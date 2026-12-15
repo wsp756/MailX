@@ -585,6 +585,19 @@ describe('MailBodyEditor', () => {
     expect(editor.getHTML()).toBe('<p><code>inline</code></p>')
   })
 
+  it('keeps the leading empty paragraph after a Markdown round-trip', async () => {
+    const signature = '<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>12321312</p></div>'
+    const view = renderEditor(`<p></p>${signature}`)
+    await userEvent.click(screen.getByRole('button', { name: 'Markdown' }))
+    await userEvent.click(screen.getByRole('button', { name: '正文' }))
+
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    expect(body.firstElementChild?.tagName).toBe('P')
+    expect(body.firstElementChild?.textContent).toBe('')
+    expect(body.textContent).toContain('12321312')
+    view.unmount()
+  })
+
   it('turns Markdown source into mail HTML and keeps the signature block', async () => {
     const signature = '<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>Sig</p></div>'
     const view = renderEditor(`<p>Hello</p>${signature}`)

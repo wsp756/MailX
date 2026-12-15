@@ -98,10 +98,6 @@ desktop_rpc_commands!(
     tags_update,
     tags_delete,
     tags_reorder,
-    // workbench
-    workbench_list,
-    workbench_upsert,
-    workbench_delete,
     local_rules_list,
     local_rules_create,
     local_rules_update,

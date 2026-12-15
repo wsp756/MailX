@@ -68,7 +68,6 @@ import type {
   OverviewActivity,
   OverviewSender,
   RouteConfig,
-  WorkbenchItem,
   TranslationProviderId,
   TranslationStatus,
   Template,
@@ -1054,8 +1053,6 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const emailTagSets = new Map<string, Set<string>>()
   /** Local automatic mail rules per account. */
   const mailRules: MailRule[] = []
-  /** Workbench task items. */
-  const workbenchItems: WorkbenchItem[] = []
   /** Local address-book entries per account. */
   const mailContacts: MailContact[] = []
 
@@ -2035,18 +2032,6 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })
       emitTagChange()
       return structuredClone(listMockTags())
-    },
-    async listWorkbenchItems() {
-      return structuredClone(workbenchItems)
-    },
-    async upsertWorkbenchItem(item) {
-      const index = workbenchItems.findIndex((i) => i.id === item.id)
-      if (index >= 0) workbenchItems[index] = structuredClone(item)
-      else workbenchItems.push(structuredClone(item))
-    },
-    async deleteWorkbenchItem(id: string) {
-      const index = workbenchItems.findIndex((i) => i.id === id)
-      if (index >= 0) workbenchItems.splice(index, 1)
     },
     async listMailRules(accountId: string) {
       return structuredClone(mailRules.filter((rule) => rule.accountId === accountId))
