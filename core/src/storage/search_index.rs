@@ -8,7 +8,7 @@
 //! fills it for rows that predate it.
 
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use serde_json::Value as Json;
 
 use super::Storage;
@@ -321,6 +321,39 @@ pub(crate) fn refresh_by_uid(
         Some(id) => refresh_message(db, &id),
         None => Ok(()),
     }
+}
+
+/// Batch variant of [`refresh_by_uid`]: looks up all message IDs for the given
+/// UIDs in one query, then refreshes each. Avoids N+1 SELECT round-trips when
+/// storing a batch of new messages.
+pub(crate) fn refresh_by_uids(
+    db: &Connection,
+    folder_id: &str,
+    uid_validity: u32,
+    uids: &[u32],
+) -> rusqlite::Result<()> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    let placeholders = vec!["?"; uids.len()].join(",");
+    let mut statement = db.prepare(&format!(
+        "SELECT id, uid FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid IN ({placeholders})",
+    ))?;
+    let mut param_values: Vec<Value> = vec![
+        Value::Text(folder_id.to_string()),
+        Value::Integer(uid_validity as i64),
+    ];
+    param_values.extend(uids.iter().map(|uid| Value::Integer(*uid as i64)));
+    let ids = statement
+        .query_map(params_from_iter(param_values), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, u32>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for (id, _) in &ids {
+        refresh_message(db, id)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn remove_folder(db: &Connection, folder_id: &str) -> rusqlite::Result<()> {
