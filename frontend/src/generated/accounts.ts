@@ -571,6 +571,10 @@ export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<st
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
+export type WorkbenchChecklistEntry = { text: string, done: boolean, };
+
+export type WorkbenchItem = { id: string, title: string, status: "todo" | "doing" | "done", priority: "low" | "normal" | "high", important: boolean, urgent: boolean, date: string, notes: string, checklist: Array<WorkbenchChecklistEntry>, createdAt: number, updatedAt: number, };
+
 export type RuleDirection = "incoming" | "outgoing";
 
 export type RuleMatchMode = "any" | "all";

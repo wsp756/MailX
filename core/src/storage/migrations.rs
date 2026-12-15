@@ -454,6 +454,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ],
         sql: include_str!("migrations/0067_openpgp_keys.sql"),
     },
+    Migration {
+        version: 68,
+        description: "workbench task items",
+        required_tables: &["workbench_items"],
+        sql: include_str!("migrations/0068_workbench.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

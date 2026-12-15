@@ -514,6 +514,23 @@ impl MailxCore {
                 }));
         }
     }
+
+    // ── Workbench ──────────────────────────────────────────────
+
+    pub fn workbench_list(&self) -> Result<Vec<crate::storage::workbench::WorkbenchItem>, AppError> {
+        self.read_accounts()?.storage().workbench_list()
+    }
+
+    pub fn workbench_upsert(
+        &self,
+        item: &mut crate::storage::workbench::WorkbenchItem,
+    ) -> Result<(), AppError> {
+        self.accounts()?.storage_mut().workbench_upsert(item)
+    }
+
+    pub fn workbench_delete(&self, id: &str) -> Result<(), AppError> {
+        self.read_accounts()?.storage().workbench_delete(id)
+    }
 }
 
 #[cfg(test)]

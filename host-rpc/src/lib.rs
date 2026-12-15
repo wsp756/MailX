@@ -27,6 +27,7 @@ pub mod sync;
 pub mod tags;
 pub mod templates;
 pub mod translation;
+pub mod workbench;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -270,6 +271,10 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
+    // workbench (3)
+    "workbench_list",
+    "workbench_upsert",
+    "workbench_delete",
     // rules (7)
     "local_rules_list",
     "local_rules_create",
@@ -435,6 +440,7 @@ enum RpcDomain {
     Folders,
     Emails,
     Tags,
+    Workbench,
     Rules,
     Sync,
     Contacts,
@@ -504,6 +510,10 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
 
         "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
             Some(RpcDomain::Tags)
+        }
+
+        "workbench_list" | "workbench_upsert" | "workbench_delete" => {
+            Some(RpcDomain::Workbench)
         }
 
         "local_rules_list"
@@ -677,6 +687,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
+        RpcDomain::Workbench => workbench::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
         RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,

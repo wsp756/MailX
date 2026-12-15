@@ -131,6 +131,7 @@ pub use mail::action_items::{
     ActionItemExportInput, ActionItemKind, ActionItemSource, ActionItemStatus, DetectedActionItem,
 };
 pub use mail::*;
+pub use storage::workbench::{WorkbenchChecklistEntry, WorkbenchItem};
 pub use net::certificate::{CertificateDetails, CertificateProblem};
 pub use net::images::ImageFetchError;
 pub use net::install_platform_tls_root_certs;

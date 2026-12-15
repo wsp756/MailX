@@ -43,6 +43,8 @@ import { ProfileFields } from './profile-fields'
 import { SenderAddresses } from './sender-addresses'
 import { useAccount } from './use-account'
 import { RemoveAccountDialog } from './remove-account-dialog'
+import { Workbench } from './workbench'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 
 /** Where the dialog opens; without `accountId` it selects the first account. */
 export type AccountsTarget = { accountId?: string; section?: 'profiles' }
@@ -306,6 +308,7 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
   const passed = verificationReport(verification.state) !== null && !verificationFailed(verification.state)
 
   const needsConnectionFix = Boolean(issues.needsTrust || (issues.stopped && !issues.stoppedForSignIn))
+  const [activeTab, setActiveTab] = useState('settings')
 
   return (
     <SettingsPage>
@@ -316,6 +319,12 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         sync={sync}
         issues={issues}
       />
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="flex flex-1 flex-col">
+        <TabsList variant="line" className="w-fit">
+          <TabsTrigger value="settings">{t('accounts:tabSettings')}</TabsTrigger>
+          <TabsTrigger value="workbench">{t('accounts:tabWorkbench')}</TabsTrigger>
+        </TabsList>
+        <TabsContent value="settings" className="flex-1">
       <fieldset disabled={removing} className="contents"><ProfileEditor
         client={client}
         account={account}
@@ -399,6 +408,11 @@ function LoadedAccount({ client, account, sync, profiles, edits, holdEdits, drop
         onRemoved={(result) => { dropEdits(); onRemoved(result) }}
         onReload={() => { setConfirming(false); void reload() }}
       />}
+        </TabsContent>
+        <TabsContent value="workbench" className="flex-1">
+          <Workbench client={client} />
+        </TabsContent>
+      </Tabs>
     </SettingsPage>
   )
 }
