@@ -536,13 +536,16 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
     expect(body.querySelector('hr')).not.toBeNull()
 
-    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
-    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
+    // Tab on a plain paragraph indents the block and keeps the caret in the body;
+    // inside a list it nests, and Shift+Tab lifts (or outdents outside a list).
     act(() => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
-    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p data-indent="1">plain</p>')
+    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
+    expect(editor.getHTML()).toContain('<p>plain</p>')
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
 
@@ -610,6 +613,22 @@ describe('MailBodyEditor', () => {
     const body = await screen.findByRole('textbox', { name: '正文' })
     expect(body.querySelector('table')).not.toBeNull()
     expect(body.querySelectorAll('tr')).toHaveLength(3)
+  })
+
+  it('leaves Tab inside a table to the table extension for cell navigation', async () => {
+    renderEditor('<p>Body</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => {
+      editor.commands.setContent('<table><tbody><tr><td><p>A</p></td><td><p>B</p></td></tr></tbody></table>')
+      let firstText = -1
+      editor.state.doc.descendants((node, pos) => { if (node.isText && firstText < 0) firstText = pos })
+      editor.commands.setTextSelection(firstText)
+    })
+    const before = editor.state.selection.from
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
+    expect(editor.getHTML()).not.toContain('data-indent')
+    expect(editor.state.selection.from).not.toBe(before)
   })
 
   it('supports paragraph and heading block indentation via toolbar, shortcuts, Backspace, clear formatting, and list conversion', async () => {

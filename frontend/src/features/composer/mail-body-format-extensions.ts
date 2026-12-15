@@ -516,6 +516,16 @@ function insideListItem(doc: ProseMirrorNode, pos: number): boolean {
   return false
 }
 
+/** The table extension owns Tab inside cells (next / previous cell), so leave those events to it. */
+function insideTableCell(editor: Editor): boolean {
+  const { $from } = editor.state.selection
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const name = $from.node(depth).type.name
+    if (name === 'tableCell' || name === 'tableHeader') return true
+  }
+  return false
+}
+
 function stepBlockIndent(delta: 1 | -1 | 0): Command {
   return ({ tr, dispatch }) => {
     const storedMarks = tr.storedMarks
@@ -641,19 +651,23 @@ export const MailBlockIndent = Extension.create({
   },
 })
 
-/** Tab / Shift+Tab list nesting (without trapping focus outside lists) plus Mod+]/[ block indent. */
+/** Tab / Shift+Tab nest lists, otherwise indent the block (never move focus out of the body); Mod+]/[ mirrors it. */
 export const MailListIndent = Extension.create({
   name: 'mailListIndent',
   addKeyboardShortcuts() {
     return {
       Tab: () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.sinkListItem('listItem')
+        if (insideTableCell(this.editor)) return false
+        if (this.editor.isActive('listItem')) this.editor.commands.sinkListItem('listItem')
+        else this.editor.commands.indentMailBlock()
+        // Always consume Tab: at the maximum indent there is nothing to change,
+        // but the caret must stay in the body instead of jumping to the next control.
         return true
       },
       'Shift-Tab': () => {
-        if (!this.editor.isActive('listItem')) return false
-        this.editor.commands.liftListItem('listItem')
+        if (insideTableCell(this.editor)) return false
+        if (this.editor.isActive('listItem')) this.editor.commands.liftListItem('listItem')
+        else this.editor.commands.outdentMailBlock()
         return true
       },
       'Mod-]': () => this.editor.isActive('listItem')
