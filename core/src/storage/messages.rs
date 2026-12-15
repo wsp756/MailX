@@ -763,6 +763,51 @@ impl Storage {
         &self,
         validated: &ValidatedEmailQuery,
     ) -> Result<EmailPage, AppError> {
+        let query_hash = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            validated.query.limit.hash(&mut hasher);
+            validated.query.cursor.hash(&mut hasher);
+            validated.query.account_ids.hash(&mut hasher);
+            validated.query.folder_id.hash(&mut hasher);
+            validated.query.folder_role.hash(&mut hasher);
+            validated.query.text.hash(&mut hasher);
+            validated.query.unread.hash(&mut hasher);
+            validated.query.starred.hash(&mut hasher);
+            validated.query.received_after.hash(&mut hasher);
+            validated.query.received_before.hash(&mut hasher);
+            hasher.finish()
+        };
+        let data_version: i64 = self
+            .db
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        let cache = self.list_cache.lock().unwrap();
+        let cached_version = cache.as_ref().map(|(v, _)| *v);
+        drop(cache);
+        if cached_version == Some(data_version) {
+            let cache = self.list_cache.lock().unwrap();
+            if let Some((_, entries)) = cache.as_ref() {
+                if let Some(cached_page) = entries.get(&query_hash) {
+                    return Ok(cached_page.clone());
+                }
+            }
+        }
+        let result = self.list_emails_uncached(validated)?;
+        let mut cache_guard = self.list_cache.lock().unwrap();
+        if cache_guard.is_none() {
+            *cache_guard = Some((data_version, std::collections::HashMap::new()));
+        }
+        if let Some((_, entries)) = cache_guard.as_mut() {
+            entries.insert(query_hash, result.clone());
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn list_emails_uncached(
+        &self,
+        validated: &ValidatedEmailQuery,
+    ) -> Result<EmailPage, AppError> {
         let query = &validated.query;
         let scoped_folders = self.scoped_folders(query)?;
         let code_cutoff = verification_code_cutoff();

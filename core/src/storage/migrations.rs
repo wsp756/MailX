@@ -460,6 +460,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["workbench_items"],
         sql: include_str!("migrations/0068_workbench.sql"),
     },
+    Migration {
+        version: 69,
+        description: "search_docs covering index",
+        required_tables: &["search_docs"],
+        sql: include_str!("migrations/0069_search_docs_covering_index.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

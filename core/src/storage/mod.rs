@@ -76,6 +76,10 @@ pub(crate) struct Storage {
     /// Shared across the writer and read-only WAL snapshot connections.
     reported_local_body_anomalies:
         std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// In-memory cache for email list queries, keyed by query hash and validated
+    /// against `PRAGMA data_version`. When the version is unchanged since the
+    /// result was cached, the SQL query is skipped entirely.
+    list_cache: std::sync::Mutex<Option<(i64, std::collections::HashMap<u64, crate::mail::EmailPage>)>>,
     /// Test-only overrides for accounts whose real column cannot express the
     /// backend yet (Phase 1 has no `accounts.protocol_kind`). Never populated
     /// outside `cfg(test)`.
@@ -142,6 +146,7 @@ impl Storage {
             diagnostics: self.diagnostics.clone(),
             startup_diagnostics: Vec::new(),
             reported_local_body_anomalies: self.reported_local_body_anomalies.clone(),
+            list_cache: std::sync::Mutex::new(None),
             #[cfg(test)]
             test_backends: self.test_backends.clone(),
             _lock: None,
@@ -182,6 +187,7 @@ impl Storage {
             reported_local_body_anomalies: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
             )),
+            list_cache: std::sync::Mutex::new(None),
             #[cfg(test)]
             test_backends: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),

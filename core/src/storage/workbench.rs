@@ -135,12 +135,22 @@ impl Storage {
 mod tests {
     use super::*;
 
+    fn test_storage() -> Storage {
+        let dir = std::env::temp_dir().join(format!(
+            "mailx-workbench-test-{}.db",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let storage = Storage::open(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        storage
+    }
+
     #[test]
     fn workbench_round_trip() {
-        let mut db = rusqlite::Connection::open_in_memory().unwrap();
-        let sql = include_str!("migrations/0068_workbench.sql");
-        db.execute_batch(sql).unwrap();
-        let mut storage = Storage { db };
+        let mut storage = test_storage();
 
         let mut item = WorkbenchItem {
             id: "test-1".into(),
@@ -174,10 +184,7 @@ mod tests {
 
     #[test]
     fn workbench_rejects_empty_title() {
-        let mut db = rusqlite::Connection::open_in_memory().unwrap();
-        let sql = include_str!("migrations/0068_workbench.sql");
-        db.execute_batch(sql).unwrap();
-        let mut storage = Storage { db };
+        let mut storage = test_storage();
         let mut item = WorkbenchItem {
             id: "x".into(),
             title: "  ".into(),
