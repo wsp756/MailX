@@ -27,6 +27,10 @@ pub(crate) use overview::{
     CodeSource, NewMailRows, OverviewScope, SenderCount, SentRecipient, TopSender,
 };
 
+/// Maximum entries in the email list query cache. When full, all entries are
+/// cleared — the next query repopulates. Prevents unbounded growth.
+const MAX_LIST_CACHE_ENTRIES: usize = 64;
+
 /// The folder a message shows in: where it is moving to, else where it is.
 macro_rules! shown_folder {
     () => {
@@ -767,39 +771,59 @@ impl Storage {
             use std::collections::hash_map::DefaultHasher;
             use std::hash::{Hash, Hasher};
             let mut hasher = DefaultHasher::new();
-            validated.query.limit.hash(&mut hasher);
-            validated.query.cursor.hash(&mut hasher);
             validated.query.account_ids.hash(&mut hasher);
             validated.query.folder_id.hash(&mut hasher);
             validated.query.folder_role.hash(&mut hasher);
+            validated.query.exclude_folder_roles.hash(&mut hasher);
+            validated.query.archive.hash(&mut hasher);
+            validated.query.snooze.hash(&mut hasher);
             validated.query.text.hash(&mut hasher);
             validated.query.unread.hash(&mut hasher);
+            validated.query.keep_ids.hash(&mut hasher);
             validated.query.starred.hash(&mut hasher);
+            validated.query.priority.hash(&mut hasher);
+            validated.query.blocked.hash(&mut hasher);
+            validated.query.category.hash(&mut hasher);
+            validated.query.focused_inbox.hash(&mut hasher);
+            validated.query.tag_id.hash(&mut hasher);
+            validated.query.has_attachment.hash(&mut hasher);
+            validated.query.from_address.hash(&mut hasher);
+            validated.query.from_sender_name.hash(&mut hasher);
+            validated.query.group_senders.hash(&mut hasher);
             validated.query.received_after.hash(&mut hasher);
             validated.query.received_before.hash(&mut hasher);
+            validated.query.limit.hash(&mut hasher);
+            validated.query.cursor.hash(&mut hasher);
             hasher.finish()
         };
         let data_version: i64 = self
             .db
             .query_row("PRAGMA data_version", [], |row| row.get(0))?;
-        let cache = self.list_cache.lock().unwrap();
-        let cached_version = cache.as_ref().map(|(v, _)| *v);
-        drop(cache);
-        if cached_version == Some(data_version) {
+        // Single lock: check cache, and if miss, release before running the query.
+        {
             let cache = self.list_cache.lock().unwrap();
-            if let Some((_, entries)) = cache.as_ref() {
-                if let Some(cached_page) = entries.get(&query_hash) {
-                    return Ok(cached_page.clone());
+            if let Some((cached_version, entries)) = cache.as_ref() {
+                if *cached_version == data_version {
+                    if let Some(cached_page) = entries.get(&query_hash) {
+                        return Ok(cached_page.clone());
+                    }
                 }
             }
         }
         let result = self.list_emails_uncached(validated)?;
-        let mut cache_guard = self.list_cache.lock().unwrap();
-        if cache_guard.is_none() {
-            *cache_guard = Some((data_version, std::collections::HashMap::new()));
-        }
-        if let Some((_, entries)) = cache_guard.as_mut() {
-            entries.insert(query_hash, result.clone());
+        {
+            let mut cache = self.list_cache.lock().unwrap();
+            if cache.is_none() {
+                *cache = Some((data_version, std::collections::HashMap::new()));
+            }
+            if let Some((_, entries)) = cache.as_mut() {
+                // Bound the cache to avoid unbounded growth over long sessions.
+                // When full, clear all entries — the next query repopulates.
+                if entries.len() >= MAX_LIST_CACHE_ENTRIES {
+                    entries.clear();
+                }
+                entries.insert(query_hash, result.clone());
+            }
         }
         Ok(result)
     }

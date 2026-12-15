@@ -225,10 +225,14 @@ fn plan_messages(
     // are already read and not flagged cannot have changed flags: becoming
     // unread would bump UNSEEN, and becoming flagged would appear in the
     // separate flagged search. Skip them to avoid redundant UID FETCH + write.
+    // UIDs in flagged_uids are excluded even when status_unchanged: a message
+    // can be starred without STATUS changing, and the flagged search is the
+    // authoritative source for star state.
+    let flagged_remote: HashSet<u32> = flagged_uids.iter().copied().collect();
     let stable_uids: HashSet<u32> = if status_unchanged {
         cached
             .iter()
-            .filter(|item| item.is_read && !item.is_flagged)
+            .filter(|item| item.is_read && !item.is_flagged && !flagged_remote.contains(&item.uid))
             .map(|item| item.uid)
             .collect()
     } else {
@@ -237,6 +241,7 @@ fn plan_messages(
 
     let mut refresh_flags: Vec<u32> = selected
         .into_iter()
+        .filter(|uid| !stable_uids.contains(uid))
         .chain(extra_flagged)
         // Out-of-window unread mail the cache does not hold yet is fetched with
         // headers above; one already cached as unread is confirmed by the search
@@ -247,7 +252,6 @@ fn plan_messages(
                 .filter(|uid| !cached_unread.contains(uid)),
         )
         .filter(|uid| cached_ids.contains(uid) && !deleted_ids.contains(uid))
-        .filter(|uid| !stable_uids.contains(uid))
         .chain(
             cached
                 .iter()
@@ -1085,5 +1089,24 @@ mod tests {
         // Flagged cached UIDs are never skipped, even when status is unchanged.
         assert!(with_opt.refresh_flags.contains(&4));
         assert!(with_opt.refresh_flags.contains(&5));
+    }
+
+    #[test]
+    fn status_unchanged_does_not_skip_uids_found_in_flagged_search() {
+        // A message can be starred on the server without STATUS changing (starring
+        // does not affect MESSAGES or UNSEEN). The flagged search is authoritative
+        // for star state, so UIDs found there must always be refreshed even when
+        // status_unchanged is true and the cache says read+non-flagged.
+        let cached = vec![
+            cached(1, "2026-10-10T00:00:00.000Z", true, false),  // cached as read+non-flagged
+            cached(2, "2026-10-11T00:00:00.000Z", true, false),  // cached as read+non-flagged
+        ];
+        // UID 1 is now flagged on the server (found in flagged search).
+        let plan = plan_messages(&cursor(), &cached, &[1, 2], &[1], None, true, true, true);
+        // UID 1 must be refreshed despite being in stable_uids, because the
+        // flagged search found it.
+        assert!(plan.refresh_flags.contains(&1));
+        // UID 2 is not in flagged search and is read+non-flagged → skipped.
+        assert!(!plan.refresh_flags.contains(&2));
     }
 }

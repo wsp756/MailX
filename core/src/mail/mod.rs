@@ -708,7 +708,7 @@ pub const MAX_KEEP_IDS: usize = 500;
 
 /// Which locally archived inbox messages a list contains. This is the local
 /// archive, not the server's `FolderRole::Archive` folder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ArchiveScope {
     /// Hide archived messages (inbox views).
@@ -720,7 +720,7 @@ pub enum ArchiveScope {
 }
 
 /// Which locally snoozed inbox messages a list contains.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SnoozeScope {
     /// Hide actively snoozed messages (inbox views); awakened messages appear at top.
@@ -732,7 +732,7 @@ pub enum SnoozeScope {
 }
 
 /// Which locally blocked senders' messages a list contains.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum BlockedScope {
     /// Hide blocked senders' messages (default for ordinary views and text search).
