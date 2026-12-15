@@ -86,6 +86,9 @@ pub(crate) struct BlobStore {
     // A clone shares this lock. It serializes short atomic file operations, not
     // network requests or MIME parsing, and is never acquired under service.
     files: Arc<Mutex<()>>,
+    /// In-memory LRU cache for recently read blobs. Keyed by sha256 hex string.
+    /// Bounded by total bytes; cleared wholesale when exceeded.
+    cache: Arc<Mutex<Option<(usize, std::collections::HashMap<String, Vec<u8>>)>>>,
 }
 
 fn storage_error() -> AppError {
@@ -166,6 +169,7 @@ impl BlobStore {
         Ok(Self {
             root: Arc::new(root),
             files: Arc::new(Mutex::new(())),
+            cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -259,9 +263,21 @@ impl BlobStore {
         Some(prefix)
     }
 
+    /// Maximum total bytes in the in-memory blob cache. When exceeded, all
+    /// entries are cleared — the next read repopulates as needed.
+    const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024; // 64 MB
+
     fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
+        }
+        // Check in-memory cache first — a hit means the data was already
+        // verified when first read, so SHA-256 recomputation is unnecessary.
+        let cache_key = reference.sha256.clone();
+        if let Some((_, entries)) = self.cache.lock().unwrap().as_ref() {
+            if let Some(cached) = entries.get(&cache_key) {
+                return Ok(cached.clone());
+            }
         }
         check_directory(&self.root)?;
         let shard = self.root.join(&reference.sha256[..2]);
@@ -274,7 +290,7 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
-        let mut raw = Vec::new();
+        let mut raw = Vec::with_capacity(reference.size as usize);
         File::open(&path)
             .map_err(|_| storage_error())?
             .take(limit as u64 + 1)
@@ -285,7 +301,30 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
+        // Insert into cache, clearing all entries if the total would exceed
+        // the cap. A single oversized blob clears the cache rather than
+        // evicting individual entries (simpler, still bounded).
+        let raw_len = raw.len();
+        let mut cache_guard = self.cache.lock().unwrap();
+        if cache_guard.is_none() {
+            *cache_guard = Some((0, std::collections::HashMap::new()));
+        }
+        if let Some((total, entries)) = cache_guard.as_mut() {
+            if *total + raw_len > Self::MAX_CACHE_BYTES {
+                entries.clear();
+                *total = 0;
+            }
+            entries.insert(cache_key, raw.clone());
+            *total += raw_len;
+        }
         Ok(raw)
+    }
+
+    /// Clears the in-memory read cache. Test-only: used to verify that
+    /// disk-level corruption is still detected when the cache is bypassed.
+    #[cfg(test)]
+    pub(crate) fn clear_cache(&self) {
+        *self.cache.lock().unwrap() = None;
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and

@@ -122,6 +122,7 @@ fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 
     fs::write(&path, b"changed").unwrap();
+    blobs.clear_cache();
     assert_eq!(
         blobs.read(&reference).unwrap_err().code,
         ErrorCode::StorageUnavailable

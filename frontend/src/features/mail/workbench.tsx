@@ -588,12 +588,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     : folderId ? folder.id === folderId
       : (starredView || blockedView || tagView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
         : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId)))
-  const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
-    folder.id,
-    accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
-    currentSyncStates[folder.accountId]?.generation ?? 0,
-    currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
-  ]).sort())
+  const scopeRevision = useMemo(() => scopedFolders.map((folder) => {
+    const account = accounts.find((a) => a.id === folder.accountId)
+    const state = currentSyncStates[folder.accountId]
+    const revision = state?.folders.find((s) => s.folderId === folder.id)?.dataRevision ?? 0
+    return `${folder.id}:${account?.mailboxSourceId ?? ''}:${state?.generation ?? 0}:${revision}`
+  }).sort().join('|'), [scopedFolders, accounts, currentSyncStates])
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
   const listPriorityFilter = filter === 'priority' && !blockedView && !sentView && !tagView && !showingCategoryList
   const focusedInboxActive = inboxView && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
@@ -664,7 +664,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
   // The ids ride along with every fetch of this list but are not part of its
   // key: opening a message must not start the list over from its first page.
-  const viewKey = JSON.stringify(listKey)
+  const viewKey = useMemo(() => JSON.stringify(listKey), [listKey])
   // Coming back to the same view later starts with nothing kept.
   if (kept.ids.length > 0 && kept.view !== viewKey) setKept({ view: '', ids: NO_IDS })
   const keptIds = kept.view === viewKey ? kept.ids : NO_IDS
