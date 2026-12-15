@@ -104,6 +104,33 @@ fn v3_upgrade_preserves_headers_and_previous_migration_history() {
 }
 
 #[test]
+fn blob_cache_evicts_least_recently_used_instead_of_clearing_all() {
+    let mut cache = BlobCache::default();
+    let budget = 10;
+    cache.insert("a".into(), vec![1; 4], budget);
+    cache.insert("b".into(), vec![2; 4], budget);
+    // Touch "a" so "b" becomes the least-recently-used entry.
+    assert_eq!(cache.get("a"), Some(vec![1; 4]));
+    // This insert pushes total to 12 > 10; only "b" should be evicted.
+    cache.insert("c".into(), vec![3; 4], budget);
+    assert!(cache.get("b").is_none(), "LRU entry should be evicted");
+    assert_eq!(
+        cache.get("a"),
+        Some(vec![1; 4]),
+        "recent entry should survive"
+    );
+    assert_eq!(
+        cache.get("c"),
+        Some(vec![3; 4]),
+        "newest entry should survive"
+    );
+    // An oversized blob is not cached and does not evict existing entries.
+    cache.insert("huge".into(), vec![9; 11], budget);
+    assert_eq!(cache.get("a"), Some(vec![1; 4]));
+    assert_eq!(cache.get("c"), Some(vec![3; 4]));
+}
+
+#[test]
 fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
     let directory = TempDir::new().unwrap();
     let blobs = BlobStore::open(directory.path()).unwrap();

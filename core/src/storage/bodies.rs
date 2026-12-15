@@ -5,7 +5,7 @@
 //! short database transactions. Task-generation checks belong to BodyManager,
 //! which must hold its generation guard across each guarded database mutation.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -87,8 +87,60 @@ pub(crate) struct BlobStore {
     // network requests or MIME parsing, and is never acquired under service.
     files: Arc<Mutex<()>>,
     /// In-memory LRU cache for recently read blobs. Keyed by sha256 hex string.
-    /// Bounded by total bytes; cleared wholesale when exceeded.
-    cache: Arc<Mutex<Option<(usize, std::collections::HashMap<String, Vec<u8>>)>>>,
+    /// Bounded by total bytes; least-recently-used entries are evicted when full.
+    cache: Arc<Mutex<BlobCache>>,
+}
+
+/// Bounded byte-budget LRU. `clock` is a monotonically increasing access stamp;
+/// eviction drops the entry with the smallest stamp until back within budget.
+#[derive(Default)]
+struct BlobCache {
+    total_bytes: usize,
+    clock: u64,
+    entries: HashMap<String, (Vec<u8>, u64)>,
+}
+
+impl BlobCache {
+    fn get(&mut self, key: &str) -> Option<Vec<u8>> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock += 1;
+        entry.1 = self.clock;
+        Some(entry.0.clone())
+    }
+
+    fn insert(&mut self, key: String, bytes: Vec<u8>, budget: usize) {
+        let len = bytes.len();
+        if len > budget {
+            // An oversized blob can never fit; leave existing entries intact
+            // rather than evicting everything just to drop it again.
+            return;
+        }
+        if let Some((previous, _)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.len());
+        }
+        self.clock += 1;
+        self.entries.insert(key, (bytes, self.clock));
+        self.total_bytes += len;
+        // Evict least-recently-used entries until within budget. Eviction only
+        // runs when the budget is exceeded, so the O(n) scan is rare; reads stay
+        // O(1) and a large attachment no longer wipes the whole cache.
+        while self.total_bytes > budget && !self.entries.is_empty() {
+            let lru_key = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, stamp))| *stamp)
+                .map(|(key, _)| key.clone())
+                .expect("entries is not empty");
+            if let Some((data, _)) = self.entries.remove(&lru_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(data.len());
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
 }
 
 fn storage_error() -> AppError {
@@ -169,7 +221,7 @@ impl BlobStore {
         Ok(Self {
             root: Arc::new(root),
             files: Arc::new(Mutex::new(())),
-            cache: Arc::new(Mutex::new(None)),
+            cache: Arc::new(Mutex::new(BlobCache::default())),
         })
     }
 
@@ -263,8 +315,8 @@ impl BlobStore {
         Some(prefix)
     }
 
-    /// Maximum total bytes in the in-memory blob cache. When exceeded, all
-    /// entries are cleared — the next read repopulates as needed.
+    /// Maximum total bytes in the in-memory blob cache. When exceeded, the
+    /// least-recently-used entries are evicted until the budget is met again.
     const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 
     fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
@@ -273,11 +325,9 @@ impl BlobStore {
         }
         // Check in-memory cache first — a hit means the data was already
         // verified when first read, so SHA-256 recomputation is unnecessary.
-        let cache_key = reference.sha256.clone();
-        if let Some((_, entries)) = self.cache.lock().unwrap().as_ref() {
-            if let Some(cached) = entries.get(&cache_key) {
-                return Ok(cached.clone());
-            }
+        // A hit also refreshes recency for LRU eviction.
+        if let Some(cached) = self.cache.lock().unwrap().get(&reference.sha256) {
+            return Ok(cached);
         }
         check_directory(&self.root)?;
         let shard = self.root.join(&reference.sha256[..2]);
@@ -301,22 +351,13 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
-        // Insert into cache, clearing all entries if the total would exceed
-        // the cap. A single oversized blob clears the cache rather than
-        // evicting individual entries (simpler, still bounded).
-        let raw_len = raw.len();
-        let mut cache_guard = self.cache.lock().unwrap();
-        if cache_guard.is_none() {
-            *cache_guard = Some((0, std::collections::HashMap::new()));
-        }
-        if let Some((total, entries)) = cache_guard.as_mut() {
-            if *total + raw_len > Self::MAX_CACHE_BYTES {
-                entries.clear();
-                *total = 0;
-            }
-            entries.insert(cache_key, raw.clone());
-            *total += raw_len;
-        }
+        // Insert into the LRU cache; oversized or budget-exceeding reads evict
+        // only the oldest entries instead of wiping the whole cache.
+        self.cache.lock().unwrap().insert(
+            reference.sha256.clone(),
+            raw.clone(),
+            Self::MAX_CACHE_BYTES,
+        );
         Ok(raw)
     }
 
@@ -324,7 +365,7 @@ impl BlobStore {
     /// disk-level corruption is still detected when the cache is bypassed.
     #[cfg(test)]
     pub(crate) fn clear_cache(&self) {
-        *self.cache.lock().unwrap() = None;
+        self.cache.lock().unwrap().clear();
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and

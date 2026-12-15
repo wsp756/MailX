@@ -471,7 +471,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   }), [client, queryClient])
 
-  const accountIdentity = JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort())
+  const accountIdentity = useMemo(
+    () => JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort()),
+    [accounts],
+  )
   useLayoutEffect(() => {
     let active = true
     const currentAccounts = new Map<string, string>(JSON.parse(accountIdentity))
@@ -546,20 +549,20 @@ export function Workbench({ client }: { client: MailxClient }) {
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
   const inlineShown = inline.current !== null && !nowPage
-  const sourceIdentity = JSON.stringify([
+  const sourceIdentity = useMemo(() => JSON.stringify([
     activeProfileId,
     accounts.filter(({ id }) => (workspaceAccountIds === null || workspaceAccountIds.includes(id)) && (!selectedAccountId || id === selectedAccountId))
       .map((account) => [account.id, account.mailboxSourceId]).sort(),
-  ])
-  const currentSyncStates = Object.fromEntries(accounts.flatMap((account) => {
+  ]), [activeProfileId, accounts, workspaceAccountIds, selectedAccountId])
+  const currentSyncStates = useMemo(() => Object.fromEntries(accounts.flatMap((account) => {
     const state = syncStates[account.id]
     return state?.mailboxSourceId === account.mailboxSourceId ? [[account.id, state]] : []
-  }))
+  })), [accounts, syncStates])
   // Suggestions count synced Sent rows. A role change can add or remove a whole folder.
-  const sentRevision = JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
+  const sentRevision = useMemo(() => JSON.stringify(folders.filter((folder) => folder.role === 'sent' && folder.selectable).map((folder) => {
     const sync = currentSyncStates[folder.accountId]
     return [folder.id, sync?.mailboxSourceId, sync?.generation, sync?.folders.find((row) => row.folderId === folder.id)?.dataRevision ?? 0]
-  }).sort())
+  }).sort()), [folders, currentSyncStates])
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
   }, [queryClient, sentRevision])
@@ -715,7 +718,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     [pages],
   )
   // Picking messages: any change of mailbox, search or filter starts over.
-  const selection = useListSelection(emails, JSON.stringify([activeMailbox.kind, listKey]))
+  const selectionIdentity = useMemo(() => JSON.stringify([activeMailbox.kind, listKey]), [activeMailbox.kind, listKey])
+  const selection = useListSelection(emails, selectionIdentity)
   const selecting = mailView && selection.active
   const exitSelection = selection.exit
   const openedInProfile = !openedState || workspaceAccountIds === null || workspaceAccountIds.includes(openedState.accountId)

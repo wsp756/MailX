@@ -178,6 +178,12 @@ impl Storage {
         let mut db = Connection::open(directory.join("mailx.sqlite3"))?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // The primary connection serves all writes and most reads. Give it the
+        // same page-cache budget as the read-only sibling so repeated list/sync
+        // queries don't thrash SQLite's ~2MB default cache. mmap stays disabled
+        // on Windows (see open_read_only_sibling), so it is intentionally omitted.
+        db.pragma_update(None, "temp_store", "MEMORY")?;
+        db.pragma_update(None, "cache_size", -16_000i64)?;
         migrations::apply(&mut db, &local_migrations::EFFECTIVE)?;
         let blobs = bodies::BlobStore::open(directory)?;
         let mut storage = Self {

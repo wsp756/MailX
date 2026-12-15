@@ -590,6 +590,11 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
     if (!documentToken || !allowImages || !hasRemoteImages || !showing) return
     let live = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    // Back off the polling interval (1s → 2s → 4s → 8s) so a slow or hung
+    // remote image costs far fewer IPC round-trips and React re-renders than a
+    // fixed 1s poll. The cutoff below still bounds the total wait at 35s.
+    let delay = 1000
+    const MAX_POLL_DELAY = 8000
     if (observation.current?.token !== documentToken || observation.current.inspection !== inspection) {
       observation.current = { token: documentToken, inspection, deadline: Date.now() + 35_000 }
     }
@@ -604,7 +609,8 @@ export function BodySession({ client, emailId, allowImages = false, hasRemoteIma
         const waiting = !frameReady || statuses.some((status) => status.loading)
         setImagesSettled(!waiting || Date.now() >= deadline)
         if (waiting && Date.now() < deadline) {
-          timer = setTimeout(() => { void poll() }, 1000)
+          timer = setTimeout(() => { void poll() }, delay)
+          delay = Math.min(delay * 2, MAX_POLL_DELAY)
         } else clearTimeout(cutoff)
       } catch {
         // A released/stale document has no readable diagnostics. Never display
