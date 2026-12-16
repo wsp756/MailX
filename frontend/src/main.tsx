@@ -6,6 +6,7 @@ import App from './App.tsx'
 import { host, isMac, os } from './lib/host'
 import { applyAppearance, cachedAppearance } from './lib/appearance'
 import { installBrowserDefaultGuards } from './lib/browser-defaults'
+import { installWindowActivityTracking } from './lib/window-activity'
 import { initializeLanguage } from './i18n/locale'
 
 // Apply the last known appearance before the first paint to avoid a flash;
@@ -20,6 +21,9 @@ if (host === 'desktop' && isMac) {
 // (index.css restores text weight on 1x macOS screens). Set before the first text
 // paint: a late switch would change glyph weight visibly.
 if (host === 'desktop') document.documentElement.setAttribute('data-os', os)
+// Pause decoration animation while the window is unfocused or hidden, so an
+// idle inbox does not keep a WebKit core busy (Linux issue #558).
+installWindowActivityTracking()
 initializeLanguage()
 
 // A packaged app should not act like a browser tab. Development builds keep

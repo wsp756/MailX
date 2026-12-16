@@ -245,7 +245,9 @@ export function AddressBookDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <DialogContent className="flex h-[min(84vh,780px)] w-[min(96vw,1160px)] max-w-[96vw] flex-col gap-0 p-0 sm:max-w-none">
+      {/* Esc closes the dialog; leaving focus on the sidebar trigger would
+          paint a second "selected" row on top of the active mailbox. */}
+      <DialogContent finalFocus={false} className="flex h-[min(84vh,780px)] w-[min(96vw,1160px)] max-w-[96vw] flex-col gap-0 p-0 sm:max-w-none">
         <DialogHeader className="border-b px-5 py-4">
           <DialogTitle>{label(mode === 'pick' ? 'settings:addressBookPickTitle' : 'settings:addressBookTitle')}</DialogTitle>
           <DialogDescription>

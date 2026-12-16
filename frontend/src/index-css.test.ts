@@ -38,4 +38,11 @@ describe('text weight at 1x', () => {
     expect(main).toMatch(/if \(host === 'desktop'\) document\.documentElement\.setAttribute\('data-os', os\)/)
     expect(main).toMatch(/import \{[^}]*\bos\b[^}]*\} from '\.\/lib\/host'/)
   })
+
+  it('pauses animation while the window is unfocused or hidden', () => {
+    // An open but unfocused window stays `visible`, so visibilitychange alone
+    // cannot stop the infinite animations that pin a WebKit core (issue #558).
+    expect(css).toMatch(/:root\[data-window-inactive\] \*,\s*:root\[data-window-inactive\] \*::before,\s*:root\[data-window-inactive\] \*::after\s*\{\s*animation-play-state: paused !important;\s*\}/)
+    expect(main).toMatch(/installWindowActivityTracking\(\)/)
+  })
 })

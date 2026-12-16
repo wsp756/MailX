@@ -20,6 +20,7 @@ use crate::e2ee_sync::model::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::mail::address_book::{validate_account_id, validate_contact_fields};
+use crate::mail::rules::MailRule;
 use crate::mail::{MailCategory, MailContactFields};
 use crate::settings::SyncWindow;
 
@@ -1029,6 +1030,11 @@ impl Storage {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Every automatic mail rule, including its condition and action lists.
+    pub(crate) fn export_synced_mail_rules(&self) -> Result<Vec<MailRule>, AppError> {
+        super::rules::load_rules(self, None)
     }
 
     pub(crate) fn export_synced_sender_rules(
@@ -2210,6 +2216,103 @@ impl Storage {
     pub(crate) fn delete_synced_mail_tag(&self, id: &str) -> Result<(), AppError> {
         self.db
             .execute("DELETE FROM mail_tags WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Upserts one automatic mail rule from a backup or a sync document.
+    /// The account id must already have been remapped to the local vault.
+    pub(crate) fn apply_synced_mail_rule(
+        &mut self,
+        payload: &MailRule,
+        now: &str,
+    ) -> Result<(), AppError> {
+        let valid_id = |id: &str| Uuid::parse_str(id).is_ok() && id.len() == 36;
+        let name = payload.name.trim();
+        if !valid_id(&payload.id)
+            || !(1..=64).contains(&name.chars().count())
+            || payload.conditions.is_empty()
+            || payload.conditions.len() > 16
+            || payload.actions.is_empty()
+            || payload.actions.len() > 16
+        {
+            return Err(AppError::new(ErrorCode::SyncCorruptData));
+        }
+        let account_exists: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
+            [&payload.account_id],
+            |row| row.get(0),
+        )?;
+        if !account_exists {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        for condition in &payload.conditions {
+            let value = condition.value.trim();
+            if !valid_id(&condition.id)
+                || !(1..=512).contains(&value.len())
+                || (matches!(
+                    condition.operator,
+                    crate::mail::rules::RuleConditionOperator::Regex
+                ) && regex::RegexBuilder::new(value).build().is_err())
+            {
+                return Err(AppError::new(ErrorCode::SyncCorruptData));
+            }
+        }
+        for action in &payload.actions {
+            if !valid_id(&action.id) || action.target.len() > 512 {
+                return Err(AppError::new(ErrorCode::SyncCorruptData));
+            }
+        }
+
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM mail_rules WHERE id = ?1", [&payload.id])?;
+        tx.execute(
+            "INSERT INTO mail_rules(id, account_id, name, enabled, direction, match_mode, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+            params![
+                payload.id,
+                payload.account_id,
+                name,
+                i64::from(payload.enabled),
+                payload.direction.as_db_str(),
+                payload.match_mode.as_db_str(),
+                payload.sort_order,
+                now,
+            ],
+        )?;
+        for condition in &payload.conditions {
+            tx.execute(
+                "INSERT INTO mail_rule_conditions(id, rule_id, field, operator, value, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    condition.id,
+                    payload.id,
+                    condition.field.as_db_str(),
+                    condition.operator.as_db_str(),
+                    condition.value.trim(),
+                    condition.sort_order,
+                ],
+            )?;
+        }
+        for action in &payload.actions {
+            tx.execute(
+                "INSERT INTO mail_rule_actions(id, rule_id, kind, target, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    action.id,
+                    payload.id,
+                    action.kind.as_db_str(),
+                    action.target,
+                    action.sort_order,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_synced_mail_rule(&self, id: &str) -> Result<(), AppError> {
+        self.db
+            .execute("DELETE FROM mail_rules WHERE id = ?1", [id])?;
         Ok(())
     }
 

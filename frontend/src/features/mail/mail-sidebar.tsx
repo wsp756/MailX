@@ -1,7 +1,7 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
 import { errorText } from '@/i18n/errors'
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState, type ComponentProps } from 'react'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Add01Icon,
@@ -65,7 +65,7 @@ import {
 import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
-import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded, type FolderNode } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, loadFolderOrder, orderFolderTree, saveCollapsed, saveExpanded, saveFolderOrder, type FolderNode } from './folder-tree'
 import { folderLabel, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
@@ -87,7 +87,7 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag }: MailSidebarProps) {
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags }: MailSidebarProps) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
@@ -107,6 +107,42 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
   const [editingTag, setEditingTag] = useState<MailTag | null>(null)
   const [removingTag, setRemovingTag] = useState<MailTag | null>(null)
   const [busyTag, setBusyTag] = useState(false)
+  const [draggedTag, setDraggedTag] = useState<string | null>(null)
+  const [draggedFolder, setDraggedFolder] = useState<{ accountId: string; id: string } | null>(null)
+  const [folderOrder, setFolderOrder] = useState(loadFolderOrder)
+  const moveFolder = (accountId: string, from: string, to: string) => {
+    if (from === to) return
+    setFolderOrder((current) => {
+      const ids = [...(current[accountId] ?? [])]
+      const fromIndex = ids.indexOf(from)
+      const toIndex = ids.indexOf(to)
+      if (fromIndex < 0) ids.unshift(from)
+      if (toIndex < 0) ids.push(to)
+      const source = ids.indexOf(from)
+      const target = ids.indexOf(to)
+      ids.splice(target, 0, ids.splice(source, 1)[0])
+      const next = { ...current, [accountId]: ids }
+      saveFolderOrder(next)
+      return next
+    })
+  }
+  const folderDragProps = (accountId: string, id: string): ComponentProps<'li'> => ({
+    draggable: true,
+    className: draggedFolder?.accountId === accountId && draggedFolder.id === id ? 'opacity-50' : undefined,
+    onDragStart: (event) => {
+      event.dataTransfer.effectAllowed = 'move'
+      setDraggedFolder({ accountId, id })
+    },
+    onDragOver: (event) => {
+      if (draggedFolder?.accountId === accountId && draggedFolder.id !== id) event.preventDefault()
+    },
+    onDrop: (event) => {
+      event.preventDefault()
+      if (draggedFolder?.accountId === accountId) moveFolder(accountId, draggedFolder.id, id)
+      setDraggedFolder(null)
+    },
+    onDragEnd: () => setDraggedFolder(null),
+  })
   // The local container has no inbox and its own group at the foot of the list.
   const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
   const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
@@ -459,7 +495,31 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                     </SidebarMenuButton>
                   )
                   return (
-                    <SidebarMenuItem key={tag.id}>
+                    <SidebarMenuItem
+                      key={tag.id}
+                      draggable={Boolean(onReorderTags)}
+                      className={draggedTag === tag.id ? 'opacity-50' : undefined}
+                      onDragStart={(event) => {
+                        if (!onReorderTags) return
+                        event.dataTransfer.effectAllowed = 'move'
+                        setDraggedTag(tag.id)
+                      }}
+                      onDragOver={(event) => {
+                        if (draggedTag && draggedTag !== tag.id) event.preventDefault()
+                      }}
+                      onDrop={(event) => {
+                        event.preventDefault()
+                        if (onReorderTags && draggedTag && draggedTag !== tag.id) {
+                          const ids = tags.map((item) => item.id)
+                          const source = ids.indexOf(draggedTag)
+                          const target = ids.indexOf(tag.id)
+                          ids.splice(target, 0, ids.splice(source, 1)[0])
+                          void onReorderTags(ids)
+                        }
+                        setDraggedTag(null)
+                      }}
+                      onDragEnd={() => setDraggedTag(null)}
+                    >
                       <ContextMenu>
                         <ContextMenuTrigger render={rowButton} />
                         <ContextMenuContent className="min-w-44">
@@ -546,7 +606,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                 ))}
               {remoteAccounts.map((account) => {
                 const own = folders.filter((folder) => folder.accountId === account.id)
-                const tree = accountTrees.get(account.id) ?? []
+                const tree = orderFolderTree(accountTrees.get(account.id) ?? [], folderOrder[account.id])
                 const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
                 const countsKnown = tree.every((node) => node.countsKnown)
                 const accountArchivedUnread = own
@@ -679,6 +739,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                               onToggle={toggle}
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                               onMarkScopeRead={onMarkScopeRead}
+                              dragProps={folderDragProps(account.id, node.folder.id)}
                             />
                             {node.folder.role === 'inbox' && node.folder.selectable && (
                               <>
@@ -737,7 +798,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                 // The group appears with the first local folder. Mail its last
                 // folder moved to Trash stays reachable from the unified Trash.
                 if (!own.some((folder) => folder.role !== 'trash')) return null
-                const tree = buildFolderTree(own)
+                const tree = orderFolderTree(buildFolderTree(own), folderOrder[account.id])
                 const open = isOpen(`account:${account.id}`)
                 return (
                   <Collapsible
@@ -771,6 +832,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                             onSelect={(folder) => onSelect({ kind: 'folder', folder })}
                             onLocalAction={runLocalFolderAction}
                             onMarkScopeRead={onMarkScopeRead}
+                            dragProps={folderDragProps(account.id, node.folder.id)}
                           />
                         ))}
                       </SidebarMenuSub>
@@ -1124,9 +1186,10 @@ type FolderItemProps = {
   /** Right-click actions, set for folders of the local container only. */
   onLocalAction?: (folder: Folder, action: LocalFolderAction) => void
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
+  dragProps?: ComponentProps<'li'>
 }
 
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead }: FolderItemProps) {
+function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead, dragProps }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
   const hasChildren = children.length > 0
@@ -1195,7 +1258,7 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
   ) : undefined
 
   return (
-    <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem />}>
+    <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem {...dragProps} />}>
       {folder.selectable ? (
         <FolderContextMenu
           label={folderLabel(folder)}

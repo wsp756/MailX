@@ -14,3 +14,23 @@ opt-level = 2
 # 否则构建会报 E0277。这里统一为所有 cargo 命令打开该 cfg。
 [build]
 rustflags = ["--cfg", "relaxed_coherence"]
+
+# 打包提速：只看源码改动的 workspace crate 用 opt-level 2，外部依赖仍保持 3。
+[profile.release]
+incremental = true
+strip = "symbols"
+
+[profile.release.package.mailx-core]
+opt-level = 2
+
+[profile.release.package.mailx-desktop]
+opt-level = 2
+
+[profile.release.package.mailx-host-rpc]
+opt-level = 2
+
+[profile.release.package.mailx-mcp-server]
+opt-level = 2
+
+[profile.release.package.mailx-mcp-bridge]
+opt-level = 2

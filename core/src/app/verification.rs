@@ -300,6 +300,10 @@ enum SavedPlans {
         Result<crate::accounts::sync_plan::SyncPlan, PlanError>,
         Result<crate::smtp::SmtpPlan, PlanError>,
     ),
+    Pop3(
+        Result<Option<crate::accounts::sync_plan::Pop3Plan>, PlanError>,
+        Result<crate::smtp::SmtpPlan, PlanError>,
+    ),
     Ews(Result<Option<crate::accounts::sync_plan::EwsPlan>, PlanError>),
 }
 
@@ -416,8 +420,19 @@ impl MailxCore {
                 // open after it is released. Do not resolve another secret after
                 // an earlier blocking operation outlived cancellation/deadline.
                 check_active(&prepare_control, deadline)?;
-                if service.sync_identity(&account_id)?.is_ews() {
+                let identity = service.sync_identity(&account_id)?;
+                if identity.is_ews() {
                     return Ok::<_, AppError>(SavedPlans::Ews(service.ews_plan(&account_id)));
+                }
+                if identity.is_pop3() {
+                    // POP3 accounts cannot produce an IMAP plan. Probe the
+                    // saved POP3 endpoint instead of reporting a false
+                    // "incoming failed" from the wrong protocol's plan.
+                    let pop3 = service.pop3_plan(&account_id);
+                    check_active(&prepare_control, deadline)?;
+                    let smtp = service.smtp_plan(&account_id);
+                    check_active(&prepare_control, deadline)?;
+                    return Ok(SavedPlans::Pop3(pop3, smtp));
                 }
                 let imap = service.sync_plan(&account_id);
                 check_active(&prepare_control, deadline)?;
@@ -443,6 +458,26 @@ impl MailxCore {
                     };
                     let (imap, smtp) = tokio::join!(incoming, outgoing);
                     (imap, smtp, None)
+                }
+                SavedPlans::Pop3(pop3, smtp) => {
+                    let incoming = async {
+                        match pop3 {
+                            Err(error) => plan_failure(error),
+                            Ok(Some(plan)) => Box::pin(verify_pop3(&plan.route, &plan.login)).await,
+                            Ok(None) => ProtocolVerification::failed(
+                                ConnectionVerificationStage::Configuration,
+                                ConnectionVerificationCode::Configuration,
+                            ),
+                        }
+                    };
+                    let outgoing = async {
+                        match smtp {
+                            Err(error) => plan_failure(error),
+                            Ok(plan) => Box::pin(verify_smtp(&plan.route, &plan.login)).await,
+                        }
+                    };
+                    let (pop3, smtp) = tokio::join!(incoming, outgoing);
+                    (pop3, smtp, None)
                 }
                 SavedPlans::Ews(plan) => {
                     let outcome = match plan {

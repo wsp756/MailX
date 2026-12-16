@@ -379,9 +379,9 @@ pub(crate) fn settings_changed(app: &AppHandle, snapshot: &mailx_core::SettingsS
     }
 }
 
-/// The Windows tray picture: the app tile, with a yellow envelope while there
-/// is unread mail, blinking for new mail when asked to. Every change runs on
-/// the main thread, so a flash tick and the stop that ends it cannot cross.
+/// The Windows tray picture: the app tile, with a red unread-count badge in
+/// its top-right corner, blinking for new mail when asked to. Every change
+/// runs on the main thread, so a flash tick and the stop that ends it cannot cross.
 #[cfg(target_os = "windows")]
 mod windows_icon {
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -406,7 +406,8 @@ mod windows_icon {
     struct Frames {
         size: u32,
         plain: Vec<u8>,
-        envelope: Vec<u8>,
+        /// Indexed by unread count: 1..=9, then 10 for "9+".
+        badges: [Option<Vec<u8>>; 11],
         blank: Vec<u8>,
     }
 
@@ -437,10 +438,19 @@ mod windows_icon {
                 }
                 let size = tray_size();
                 let plain = unread_icons::downscale(image.rgba(), source, size);
+                let labels = ["", "1", "2", "3", "4", "5", "6", "7", "8", "9", "9+"];
+                let badges = std::array::from_fn(|index| {
+                    let label = labels[index];
+                    if label.is_empty() {
+                        None
+                    } else {
+                        Some(unread_icons::tray_badge(&plain, size, label))
+                    }
+                });
                 Some(Frames {
                     size: size as u32,
-                    envelope: unread_icons::envelope(size),
                     plain,
+                    badges,
                     blank: unread_icons::blank(size),
                 })
             })
@@ -448,11 +458,11 @@ mod windows_icon {
     }
 
     fn steady(frames: &Frames, unread: u32) -> &[u8] {
-        if unread > 0 {
-            &frames.envelope
-        } else {
-            &frames.plain
+        if unread == 0 {
+            return &frames.plain;
         }
+        let index = if unread > 9 { 10 } else { unread as usize };
+        frames.badges[index].as_deref().unwrap_or(&frames.plain)
     }
 
     fn set_picture(app: &AppHandle, frames: &Frames, pixels: &[u8]) -> bool {

@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import type { NewMail, NewMailMessage } from '@/generated/accounts'
 import { testClient } from '@/features/accounts/test-fixtures'
+import { OPEN_UNREAD_EVENT } from './mail-navigation'
 import { NewMailToasts } from './new-mail-toast'
 
 const message = (id: string, name: string, subject: string): NewMailMessage => ({
@@ -52,33 +53,46 @@ describe('new mail toast', () => {
     expect(screen.getByText('周会纪要')).toBeTruthy()
   })
 
-  it('lists three arrivals in full and only collapses from the fourth onward', async () => {
+  it('lists two arrivals in full and only collapses from the third onward', async () => {
     const { client, emit } = setup()
     await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
-    emit(arrival(Array.from({ length: 3 }, (_, index) => message(`s${index}`, `列表${index}`, `列表主题${index}`))))
+    emit(arrival(Array.from({ length: 2 }, (_, index) => message(`s${index}`, `列表${index}`, `列表主题${index}`))))
 
     expect(await screen.findByText('列表0')).toBeTruthy()
     expect(screen.getByText('列表1')).toBeTruthy()
-    expect(screen.getByText('列表2')).toBeTruthy()
-    expect(screen.queryByText(/还有 \d+ 封新邮件/)).toBeNull()
+    expect(screen.queryByText(/全部未读/)).toBeNull()
   })
 
-  it('keeps only three rows and offers to mark the hidden remainder read', async () => {
+  it('keeps two rows and offers a tap to the whole unread list', async () => {
+    const dispatched = vi.spyOn(window, 'dispatchEvent')
     const { client, emit } = setup()
     await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
     const messages = Array.from({ length: 6 }, (_, index) => message(`e${index}`, `发件人${index}`, `主题${index}`))
     emit(arrival(messages))
 
     expect(await screen.findByText('发件人0')).toBeTruthy()
-    expect(screen.getByText('发件人2')).toBeTruthy()
-    expect(screen.queryByText('发件人3')).toBeNull()
-    expect(screen.getByText('还有 3 封新邮件')).toBeTruthy()
+    expect(screen.getByText('发件人1')).toBeTruthy()
+    expect(screen.queryByText('发件人2')).toBeNull()
+    expect(screen.getByRole('button', { name: '全部未读：6条' })).toBeTruthy()
 
+    await userEvent.click(screen.getByRole('button', { name: '全部未读：6条' }))
+    expect(dispatched).toHaveBeenCalledWith(expect.objectContaining({ type: OPEN_UNREAD_EVENT }))
+    expect(screen.queryByRole('button', { name: '全部未读：6条' })).toBeNull()
+    dispatched.mockRestore()
+  })
+
+  it('still offers to mark the hidden remainder read', async () => {
+    const { client, emit } = setup()
+    await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
+    const messages = Array.from({ length: 6 }, (_, index) => message(`e${index}`, `发件人${index}`, `主题${index}`))
+    emit(arrival(messages))
+
+    expect(await screen.findByText('发件人0')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: '全部标为已读' }))
-    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e3', 'read', true))
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e2', 'read', true))
+    expect(client.setFlag).toHaveBeenCalledWith('e3', 'read', true)
     expect(client.setFlag).toHaveBeenCalledWith('e4', 'read', true)
     expect(client.setFlag).toHaveBeenCalledWith('e5', 'read', true)
-    expect(screen.queryByText('还有 3 封新邮件')).toBeNull()
   })
 
   it('deletes just the arrival whose delete button was clicked', async () => {

@@ -62,4 +62,6 @@ export type MailSidebarProps = {
   onCreateTag?: (request: CreateMailTagRequest) => Promise<MailTag>
   onUpdateTag?: (request: UpdateMailTagRequest) => Promise<MailTag>
   onDeleteTag?: (id: string) => Promise<void>
+  /** Persists the sidebar tag order after a drag. */
+  onReorderTags?: (tagIds: string[]) => Promise<unknown> | void
 }

@@ -48,6 +48,7 @@ import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
+import { OPEN_UNREAD_EVENT } from './mail-navigation'
 import { AddressBookDialog } from './address-book-dialog'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
@@ -397,6 +398,13 @@ export function Workbench({ client }: { client: MailxClient }) {
     switchMailbox(next)
   }, [inline, leaveInline, switchMailbox])
   const leaveInlineFor = useCallback(() => { if (inline.draftId() !== null) void leaveInline() }, [inline, leaveInline])
+  // The new-mail toast lives outside this component; its unread link asks the
+  // workbench to switch views without reaching through React internals.
+  useEffect(() => {
+    const openUnread = () => showMailbox({ kind: 'unread' })
+    window.addEventListener(OPEN_UNREAD_EVENT, openUnread)
+    return () => window.removeEventListener(OPEN_UNREAD_EVENT, openUnread)
+  }, [showMailbox])
   const outboxGone = mailbox.kind === 'outbox' && outbox.isSuccess && outboxCount === 0
   const selectOutboxItem = useCallback((outboxId: string, accountId: string) => {
     openOutsideProfile(accountId, () => {
@@ -2181,6 +2189,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     onCreateTag: mailTags.createTag,
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
+    onReorderTags: mailTags.reorderTags,
   }
 
   return (

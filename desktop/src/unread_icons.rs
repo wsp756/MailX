@@ -1,18 +1,20 @@
 //! Pictures for the unread indicators that Windows does not draw itself: the
-//! number laid over the taskbar button and the dot on the tray icon. Both are
-//! drawn in code, so no extra artwork has to be kept in step with the logo.
+//! number laid over the taskbar button and the number badge on the tray icon.
+//! Both are drawn in code, so no extra artwork has to be kept in step with the logo.
 //!
-//! The overlay is 32×32 RGBA, which Windows shrinks to the small icon size;
-//! its digits are drawn on 2-pixel cells and centred by their ink. The tray
-//! icon is drawn at the size the notification area really uses, scaled down
-//! here from a large source.
+//! The taskbar overlay is 32×32 RGBA, which Windows shrinks to the small icon
+//! size; its digits are drawn on 2-pixel cells and centred by their ink. The
+//! tray icon is drawn at the size the notification area really uses, scaled
+//! down here from a large source, with its own small number badge.
 
 /// Edge length of the overlay.
 pub(crate) const SIZE: u32 = 32;
 
 const OVERLAY_RED: [u8; 3] = [0xD9, 0x30, 0x25];
+const BADGE_RING: [u8; 3] = [0x8E, 0x20, 0x18];
 #[cfg(test)]
 const TRAY_BLUE: [u8; 3] = [0x25, 0x63, 0xEB];
+#[cfg(test)]
 const TRAY_YELLOW: [u8; 3] = [0xFF, 0xC2, 0x0C];
 const WHITE: [u8; 3] = [0xFF, 0xFF, 0xFF];
 
@@ -103,6 +105,63 @@ pub(crate) fn overlay(count: u32) -> Option<Vec<u8>> {
     Some(pixels)
 }
 
+/// The tray icon (`base`) with a red count badge in its top-right corner.
+/// Counts above nine reuse the taskbar's "9+" label. A thin darker ring keeps
+/// the number readable on both light and dark taskbars without covering the
+/// app letters.
+pub(crate) fn tray_badge(base: &[u8], size: usize, label: &str) -> Vec<u8> {
+    let mut pixels = base.to_vec();
+    let unit = size as f32;
+    let radius = (unit * 0.32).max(5.0).min(unit * 0.40);
+    let (cx, cy) = (unit - radius * 0.55, radius * 0.55);
+    let ring = (unit / 20.0).max(1.0);
+
+    cut_disc(&mut pixels, size, cx, cy, radius + ring);
+    paint_disc(&mut pixels, size, cx, cy, radius + ring, BADGE_RING);
+    paint_disc(&mut pixels, size, cx, cy, radius, OVERLAY_RED);
+
+    // Two-pixel digits are legible on a 32-pixel icon; smaller notification
+    // areas use one-pixel cells so "9+" still fits inside the disc.
+    let scale: isize = if size >= 32 { 2 } else { 1 };
+    let gap: isize = if scale == 2 { GAP as isize } else { 0 };
+    let mut cells = Vec::new();
+    let mut origin = 0isize;
+    for rows in label.chars().filter_map(glyph) {
+        for (row, bits) in rows.iter().enumerate() {
+            for column in 0..GLYPH_WIDTH {
+                if bits & (0x10 >> column) != 0 {
+                    cells.push((origin + column as isize * scale, row as isize * scale));
+                }
+            }
+        }
+        origin += GLYPH_WIDTH as isize * scale + gap;
+    }
+    let (Some(min_x), Some(max_x), Some(min_y), Some(max_y)) = (
+        cells.iter().map(|&(x, _)| x).min(),
+        cells.iter().map(|&(x, _)| x).max(),
+        cells.iter().map(|&(_, y)| y).min(),
+        cells.iter().map(|&(_, y)| y).max(),
+    ) else {
+        return pixels;
+    };
+    let width = (max_x - min_x + scale) as f32;
+    let height = (max_y - min_y + scale) as f32;
+    let x0 = (cx - width / 2.0).round() as isize - min_x;
+    let y0 = (cy - height / 2.0).round() as isize - min_y;
+    for (x, y) in cells {
+        for dy in 0..scale {
+            for dx in 0..scale {
+                let px = x0 + x + dx;
+                let py = y0 + y + dy;
+                if px >= 0 && py >= 0 && (px as usize) < size && (py as usize) < size {
+                    blend(&mut pixels, size, px as usize, py as usize, WHITE, 1.0);
+                }
+            }
+        }
+    }
+    pixels
+}
+
 /// Shrinks a square RGBA picture to `size`×`size` by averaging every source
 /// pixel that falls in each target pixel, weighted by alpha so transparent
 /// edges do not darken. Thin strokes blend in instead of being skipped,
@@ -157,9 +216,9 @@ pub(crate) fn with_dot(base: &[u8], size: usize) -> Vec<u8> {
     pixels
 }
 
-/// A small yellow envelope for the Windows tray while mail is unread. Drawn
-/// from shapes so the notification area has no extra brand artwork to keep in
-/// step with the app icon.
+/// A small yellow envelope, kept only for the picture-level regression test of
+/// the old tray indicator. The live tray now uses `tray_badge`.
+#[cfg(test)]
 pub(crate) fn envelope(size: usize) -> Vec<u8> {
     let mut pixels = vec![0u8; size * size * 4];
     let unit = size as f32;
@@ -209,6 +268,7 @@ pub(crate) fn envelope(size: usize) -> Vec<u8> {
 }
 
 /// Paints a finite white line of `width` pixels by sampling each pixel centre.
+#[cfg(test)]
 fn stroke_line(pixels: &mut [u8], size: usize, x0: f32, y0: f32, x1: f32, y1: f32, width: f32) {
     let dx = x1 - x0;
     let dy = y1 - y0;
@@ -274,7 +334,6 @@ fn paint_disc(pixels: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32, col
 }
 
 /// Makes the circle transparent, softly at its edge.
-#[cfg(test)]
 fn cut_disc(pixels: &mut [u8], size: usize, cx: f32, cy: f32, radius: f32) {
     for y in 0..size {
         for x in 0..size {
@@ -416,6 +475,33 @@ mod tests {
             assert_eq!(at_size(&pixels, size, 0, 0)[3], 0);
             assert!(pixels.chunks(4).any(|p| p == [0xFF, 0xC2, 0x0C, 255]));
             assert!(pixels.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        }
+    }
+
+    #[test]
+    fn the_tray_badge_shows_the_count_without_covering_the_logo() {
+        for size in [16usize, 20, 24, 32] {
+            let base: Vec<u8> = [10u8, 20, 30, 255].repeat(size * size);
+            for label in ["1", "9", "9+"] {
+                let badge = tray_badge(&base, size, label);
+                assert_eq!(badge.len(), size * size * 4);
+                // The middle of the tile still belongs to the app logo.
+                assert_eq!(
+                    at_size(&badge, size, size / 2, size / 2),
+                    [10, 20, 30, 255],
+                    "size {size}, label {label}: badge covers the logo"
+                );
+                assert!(
+                    badge
+                        .chunks(4)
+                        .any(|p| p == [OVERLAY_RED[0], OVERLAY_RED[1], OVERLAY_RED[2], 255]),
+                    "size {size}, label {label}: no red badge"
+                );
+                assert!(
+                    badge.chunks(4).any(|p| p == [255, 255, 255, 255]),
+                    "size {size}, label {label}: no digits"
+                );
+            }
         }
     }
 

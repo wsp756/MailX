@@ -33,6 +33,7 @@
     "desktop:dev": "bun run tauri dev",
     "desktop:dev:isolated": "bun scripts/dev-isolated.mjs",
     "desktop:build": "bun run tauri build",
+    "desktop:build:fast": "node scripts/package-windows.mjs",
     "version:check": "bun scripts/check-version.mjs",
     "version:bump": "bun scripts/bump-version.mjs",
     "version:set": "bun scripts/bump-version.mjs set",

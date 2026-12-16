@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Folder } from '@/generated/accounts'
-import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, saveCollapsed, saveExpanded } from './folder-tree'
+import { buildFolderTree, countedUnread, countsUnread, loadCollapsed, loadExpanded, orderFolderTree, saveCollapsed, saveExpanded } from './folder-tree'
 
 function folder(id: string, overrides: Partial<Folder> = {}): Folder {
   return {
@@ -144,6 +144,20 @@ describe('uncounted system roles (trash, drafts, sent, junk)', () => {
     expect(byId.trash.unreadWithChildren).toBe(0)
     expect(byId.projects.unreadWithChildren).toBe(5)
     expect(byId.projects.countsKnown).toBe(true)
+  })
+
+  it('applies the saved sidebar order to parent and child folders', () => {
+    const tree = buildFolderTree([
+      folder('inbox', { role: 'inbox' }),
+      folder('projects', { role: 'other' }),
+      folder('archive', { role: 'archive' }),
+      folder('sub-a', { parentId: 'projects', role: 'other' }),
+      folder('sub-b', { parentId: 'projects', role: 'other' }),
+    ])
+    const ordered = orderFolderTree(tree, ['projects', 'sub-b', 'archive', 'inbox'])
+    expect(ordered.map((node) => node.folder.id)).toEqual(['projects', 'archive', 'inbox'])
+    const projects = ordered.find((node) => node.folder.id === 'projects')!
+    expect(projects.children.map((node) => node.folder.id)).toEqual(['sub-b', 'sub-a'])
   })
 
   it('still propagates unknown counts for inbox, archive, and custom folders', () => {

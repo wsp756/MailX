@@ -9,6 +9,7 @@ import { t } from '@/i18n'
 import type { NewMail, NewMailMessage } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { useSettings } from '@/features/settings/settings-queries'
+import { OPEN_UNREAD_EVENT } from './mail-navigation'
 import { SenderAvatar } from './sender-avatar'
 
 type Bubble = {
@@ -18,9 +19,9 @@ type Bubble = {
 }
 
 const MAX_BUBBLES = 3
-// Show short batches as a plain list; only collapse the tail once a bubble has
-// more than three arrivals.
-const MAX_PER_BUBBLE = 3
+// NetEase-style digest: always show two arrivals, then offer one tap to the
+// whole unread list instead of piling rows on screen.
+const MAX_PER_BUBBLE = 2
 const DISMISS_AFTER_MS = 9000
 
 /** Short in-app new-mail digest. A failure here never touches reading or sync. */
@@ -138,7 +139,16 @@ export function NewMailToasts({ client }: { client: MailxClient }) {
             </div>
             {hidden.length > 0 && (
               <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/40 px-3 py-1.5">
-                <span className="text-[11px] text-muted-foreground">{t('mail:newMailToastMore', { count: hidden.length })}</span>
+                <button
+                  type="button"
+                  className="min-w-0 truncate text-[11px] font-medium text-foreground underline-offset-2 hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/50"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent(OPEN_UNREAD_EVENT))
+                    dismiss(item.id)
+                  }}
+                >
+                  {t('mail:newMailToastAllUnread', { count: item.mail.count })}
+                </button>
                 <Button type="button" size="xs" variant="ghost" onClick={() => void act(item, hidden, 'read')}>
                   {t('mail:newMailToastMarkAllRead')}
                 </Button>

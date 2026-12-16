@@ -132,3 +132,35 @@ export function loadExpanded(): Set<string> {
 export function saveExpanded(expanded: Set<string>) {
   localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]))
 }
+
+/** Sidebar folder order, persisted per account in this browser. */
+const FOLDER_ORDER_KEY = 'mailx.sidebar.folderOrder'
+
+export function loadFolderOrder(): Record<string, string[]> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(FOLDER_ORDER_KEY) ?? '{}')
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    return Object.fromEntries(
+      Object.entries(value).filter(
+        (entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every((id) => typeof id === 'string'),
+      ),
+    )
+  } catch {
+    return {}
+  }
+}
+
+export function saveFolderOrder(order: Record<string, string[]>) {
+  localStorage.setItem(FOLDER_ORDER_KEY, JSON.stringify(order))
+}
+
+/** Applies the saved order to every level of one account's folder tree. */
+export function orderFolderTree(nodes: FolderNode[], ids: string[] | undefined): FolderNode[] {
+  const rank = (id: string) => {
+    const index = ids?.indexOf(id) ?? -1
+    return index < 0 ? Number.MAX_SAFE_INTEGER : index
+  }
+  return [...nodes]
+    .sort((a, b) => rank(a.folder.id) - rank(b.folder.id))
+    .map((node) => ({ ...node, children: orderFolderTree(node.children, ids) }))
+}

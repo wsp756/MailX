@@ -8,6 +8,20 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * A window that is open but unfocused is still "visible" to the page, so
+ * visibilitychange never fires and WebKit keeps compositing every infinite
+ * animation at full speed — enough to pin a CPU core (Linux issue #558). The
+ * window-activity tracker mirrors focus/visibility onto this attribute; pause
+ * animation until someone is looking again. One-shot animations simply resume
+ * where they stopped, and transitions are unaffected.
+ */
+:root[data-window-inactive] *,
+:root[data-window-inactive] *::before,
+:root[data-window-inactive] *::after {
+  animation-play-state: paused !important;
+}
+
 :root {
   /* Default interface font when the user's setting is empty; keep in sync with
      DEFAULT_INTERFACE_FONTS in lib/appearance.ts, which overrides it at runtime. */

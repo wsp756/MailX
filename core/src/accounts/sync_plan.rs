@@ -35,6 +35,10 @@ impl SyncIdentity {
     pub(crate) fn is_ews(&self) -> bool {
         self.backend == super::backend::MailBackend::Ews
     }
+
+    pub(crate) fn is_pop3(&self) -> bool {
+        self.backend == super::backend::MailBackend::Pop3
+    }
 }
 
 #[derive(Debug)]

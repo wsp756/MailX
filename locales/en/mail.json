@@ -837,6 +837,7 @@
   "newMailToastClose": "Dismiss",
   "newMailToastActionFailed": "Could not handle this message",
   "newMailToastMore": "{{count}} more new messages",
+  "newMailToastAllUnread": "All unread: {{count}}",
   "newMailToastMarkAllRead": "Mark all read",
   "quickReply": "Reply to this message",
   "quickReplyAll": "Reply all to this message",

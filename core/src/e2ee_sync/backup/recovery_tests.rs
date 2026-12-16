@@ -89,6 +89,64 @@ fn fresh_reader() -> (TempDir, AccountService, SettingsStore, Arc<MemorySecrets>
 }
 
 #[test]
+fn backup_restores_automatic_mail_rules_with_the_tags() {
+    use crate::mail::rules::CreateMailRuleRequest;
+    use serde_json::json;
+
+    let dir = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let settings = SettingsStore::open(dir.path()).unwrap();
+    let account = service
+        .create(mailbox_request("rules@example.test"))
+        .unwrap();
+    let request: CreateMailRuleRequest = serde_json::from_value(json!({
+        "accountId": account.id,
+        "name": "标记周报",
+        "direction": "incoming",
+        "matchMode": "any",
+        "conditions": [{"field":"subject","operator":"contains","value":"周报"}],
+        "actions": [{"kind":"star","target":""}]
+    }))
+    .unwrap();
+    let rule = service.create_mail_rule(&request).unwrap();
+
+    let bytes = export_backup_bytes(
+        &service,
+        &settings,
+        &*secrets,
+        PASSPHRASE,
+        false,
+        E2eeDocumentSource::ManualBackup,
+        Some(KdfParams::generate_fast_for_test().unwrap()),
+    )
+    .unwrap();
+
+    let (target_dir, mut target, target_settings, target_secrets) = fresh_reader();
+    import_backup_bytes(
+        &mut target,
+        &target_settings,
+        &*target_secrets,
+        target_dir.path(),
+        &bytes,
+        VaultUnlock::Passphrase(PASSPHRASE),
+        PASSPHRASE,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+    let restored = target.list().unwrap();
+    assert_eq!(restored.len(), 1);
+    let rules = target.storage().list_mail_rules(&restored[0].id).unwrap();
+    assert_eq!(
+        rules.len(),
+        1,
+        "automatic rules must survive a backup restore"
+    );
+    assert_eq!(rules[0].name, rule.name);
+    assert_eq!(rules[0].conditions[0].value, "周报");
+}
+
+#[test]
 fn recovery_phrase_previews_and_imports_a_backup_without_its_passphrase() {
     let (bytes, phrase) = archive_with_recovery_phrase();
     assert_eq!(phrase.split_whitespace().count(), 24);

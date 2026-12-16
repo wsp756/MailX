@@ -18,6 +18,7 @@ use crate::accounts::AccountService;
 use crate::accounts::types::MailConnection;
 use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
+use crate::mail::rules::MailRule;
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
     AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
@@ -580,6 +581,14 @@ pub(super) fn collect_local_records(
             let bytes = serde_json::to_vec(&tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::MAIL_TAG.to_owned(), tag.id.clone(), bytes));
         }
+        for mut rule in storage.export_synced_mail_rules()? {
+            // Rules are local, but their account id must follow the vault's
+            // account identity so another device can remap it on restore.
+            rule.account_id = map_account_id(&rule.account_id);
+            let bytes =
+                serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::MAIL_RULE.to_owned(), rule.id.clone(), bytes));
+        }
         for rule in storage.export_synced_sender_rules()? {
             // Privacy: hash sender email address so raw addresses never appear in outer keys.
             let rec_id = hmac_record_id(
@@ -988,6 +997,7 @@ pub fn preview_remote_document(
             record_kinds::SIGNATURE => remote_signature_count += 1,
             record_kinds::TEMPLATE => remote_template_count += 1,
             record_kinds::MAIL_TAG => remote_tag_count += 1,
+            record_kinds::MAIL_RULE => remote_rule_count += 1,
             record_kinds::SENDER_RULE => remote_rule_count += 1,
             record_kinds::CONTACT => remote_contact_count += 1,
             k if k.starts_with("pref_") => has_remote_preferences = true,
@@ -1147,9 +1157,10 @@ fn apply_remote_winners_inner(
     // 1: sender_identities
     // 2: signatures & templates
     // 3: bindings & dismissals
-    // 4: mail_tags & sender_rules
-    // 5: preference groups
-    // 6: secrets (applied after accounts/identities exist so secret_refs are ready)
+    // 4: mail_tags & contacts
+    // 5: automatic mail rules (after tags and accounts exist)
+    // 6: preference groups
+    // 7: secrets (applied after accounts/identities exist so secret_refs are ready)
     fn topo_rank(kind: &str) -> u8 {
         match kind {
             record_kinds::ACCOUNT => 0,
@@ -1159,8 +1170,9 @@ fn apply_remote_winners_inner(
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
             record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT => 4,
-            k if k.starts_with("pref_") => 5,
-            k if record_kinds::is_secret(k) => 6,
+            record_kinds::MAIL_RULE => 5,
+            k if k.starts_with("pref_") => 6,
+            k if record_kinds::is_secret(k) => 7,
             _ => 7,
         }
     }
@@ -1452,6 +1464,28 @@ fn apply_remote_winners_inner(
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
                     service.storage_mut().apply_synced_mail_tag(&tag, &now)?;
                     report.applied_records += 1;
+                }
+            }
+            record_kinds::MAIL_RULE => {
+                if env.deleted {
+                    service.storage().delete_synced_mail_rule(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut rule: MailRule = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(mapped) = account_id_remap.get(&rule.account_id) {
+                        rule.account_id = mapped.clone();
+                    }
+                    match service.storage_mut().apply_synced_mail_rule(&rule, &now) {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             record_kinds::SENDER_RULE => {

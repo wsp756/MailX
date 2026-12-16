@@ -786,6 +786,7 @@
   "newMailToastClose": "关闭提醒",
   "newMailToastActionFailed": "无法处理这封邮件",
   "newMailToastMore": "还有 {{count}} 封新邮件",
+  "newMailToastAllUnread": "全部未读：{{count}}条",
   "newMailToastMarkAllRead": "全部标为已读",
   "quickReply": "回复此邮件",
   "quickReplyAll": "全部回复此邮件",

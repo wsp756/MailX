@@ -203,6 +203,63 @@ fn setup_with_secrets(
     (directory, core, account)
 }
 
+fn setup_pop3(pop3_port: u16, smtp_port: Option<u16>) -> (TempDir, MailxCore, crate::Account) {
+    let directory = TempDir::new().unwrap();
+    let core = MailxCore::open(
+        directory.path(),
+        Arc::new(MemorySecrets::default()),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_: &crate::CoreEvent| {}),
+    )
+    .unwrap();
+    let mut value = json!({
+        "displayName": "POP3",
+        "emailAddress": "alice@example.com",
+        "providerId": null,
+        "backend": "pop3",
+        "pop3": {"host":"127.0.0.1","port":pop3_port,"tls":"none","username":"alice"},
+        "authentication":{"kind":"password","mode":"pop3",
+            "password":{"action":"replace","value":"mail-secret"}},
+        "route":{"kind":"direct"}
+    });
+    if let Some(port) = smtp_port {
+        value["smtp"] = json!({"host":"127.0.0.1","port":port,"tls":"none","username":"alice"});
+        value["authentication"]["smtpPassword"] = json!({"action":"replace","value":"smtp-secret"});
+    }
+    let account = core
+        .service
+        .lock()
+        .unwrap()
+        .create(
+            serde_json::from_value(json!({"requestId":Uuid::new_v4().to_string(), "config":value}))
+                .unwrap(),
+        )
+        .unwrap();
+    (directory, core, account)
+}
+
+#[tokio::test]
+async fn saved_pop3_account_probes_pop3_not_imap() {
+    use crate::pop3::fake_server::{Script, start};
+
+    let (port, seen) = start(Script::new("alice", "mail-secret")).await;
+    let (_directory, core, account) = setup_pop3(port, None);
+    let report = core
+        .verify_account_connection(request(&account))
+        .await
+        .unwrap();
+    assert_eq!(report.imap.status, ConnectionVerificationStatus::Verified);
+    let commands = seen.commands();
+    assert!(
+        commands.iter().any(|line| line.starts_with("USER ")),
+        "no POP3 USER in {commands:?}"
+    );
+    assert!(
+        commands.iter().any(|line| line.starts_with("QUIT")),
+        "no POP3 QUIT in {commands:?}"
+    );
+}
+
 #[tokio::test]
 async fn stale_revision_never_opens_a_socket() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -47,7 +47,10 @@ fn validate_value(raw: &str) -> Result<String, AppError> {
     Ok(trimmed.to_owned())
 }
 
-fn load_rules(storage: &Storage, account_id: Option<&str>) -> Result<Vec<MailRule>, AppError> {
+pub(crate) fn load_rules(
+    storage: &Storage,
+    account_id: Option<&str>,
+) -> Result<Vec<MailRule>, AppError> {
     let mut stmt = storage.db.prepare_cached(
         "SELECT id, account_id, name, enabled, direction, match_mode, sort_order, created_at, updated_at
          FROM mail_rules
