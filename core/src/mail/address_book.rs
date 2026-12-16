@@ -3,6 +3,7 @@
 //! explicitly created by the user and can carry arbitrary contact details.
 use std::collections::HashSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -17,7 +18,7 @@ pub const MAX_CONTACT_NOTES_CHARS: usize = 2000;
 /// Longest email address accepted for one contact.
 pub const MAX_CONTACT_EMAIL_CHARS: usize = 320;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailContact {
     pub id: String,

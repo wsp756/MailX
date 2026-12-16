@@ -19,9 +19,9 @@ type Bubble = {
 }
 
 const MAX_BUBBLES = 3
-// NetEase-style digest: always show two arrivals, then offer one tap to the
-// whole unread list instead of piling rows on screen.
-const MAX_PER_BUBBLE = 2
+// NetEase-style digest: show up to three arrivals in full, then offer one tap
+// to the whole unread list instead of piling rows on screen.
+const MAX_PER_BUBBLE = 3
 const DISMISS_AFTER_MS = 9000
 
 /** Short in-app new-mail digest. A failure here never touches reading or sync. */

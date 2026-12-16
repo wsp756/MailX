@@ -129,7 +129,10 @@ fn account_exists(storage: &Storage, account_id: &str) -> Result<bool, AppError>
 fn validate_conditions(
     conditions: &[RuleConditionInput],
 ) -> Result<Vec<(String, String, String)>, AppError> {
-    if conditions.is_empty() || conditions.len() > MAX_RULE_PARTS {
+    // An empty condition list is allowed: a restored legacy backup seeds inert
+    // draft rules (one per tag) for the user to finish. `rule_matches` returns
+    // false for an empty set, so such a rule can never act on mail by itself.
+    if conditions.len() > MAX_RULE_PARTS {
         return Err(AppError::validation("conditions"));
     }
     let mut out = Vec::with_capacity(conditions.len());

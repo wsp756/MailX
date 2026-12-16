@@ -9,6 +9,8 @@ import {
   Archive03Icon,
   ArrowRight01Icon,
   AtSignIcon,
+  Calendar03Icon,
+  CheckmarkCircle02Icon,
   Clock01Icon,
   Delete02Icon,
   File01Icon,
@@ -87,7 +89,7 @@ import { TagDialog } from './tag-dialog'
 /** What the right-click menu can do with a local folder. */
 type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
 
-export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags }: MailSidebarProps) {
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags }: MailSidebarProps) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
@@ -437,6 +439,22 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                     <span>{t('mail:contactsView')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
+              )}
+              {onOpenPlanner && (
+                <>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton isActive={plannerTab === 'event'} onClick={() => onOpenPlanner('event')}>
+                      <HugeiconsIcon icon={Calendar03Icon} />
+                      <span>{t('mail:plannerSchedule')}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton isActive={plannerTab === 'task'} onClick={() => onOpenPlanner('task')}>
+                      <HugeiconsIcon icon={CheckmarkCircle02Icon} />
+                      <span>{t('mail:plannerTodos')}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </>
               )}
               {outboxCount > 0 && (
                 <SidebarMenuItem>

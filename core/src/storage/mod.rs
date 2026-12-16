@@ -46,6 +46,7 @@ pub(crate) use migrations::with_durable_synchronous_mut;
 pub(crate) mod moves;
 pub(crate) mod openpgp;
 pub(crate) mod outbox;
+pub(crate) mod planner;
 pub(crate) mod previews;
 mod removal;
 pub(crate) mod rules;

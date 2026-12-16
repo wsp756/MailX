@@ -114,6 +114,12 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
+/** Local planner items (calendar events and to-dos); only user edits change them. */
+export const plannerKeys = {
+  all: ['planner'] as const,
+  list: () => [...plannerKeys.all, 'list'] as const,
+}
+
 /** Per-account automatic mail rules. */
 export const ruleKeys = {
   all: ['rules'] as const,
@@ -157,6 +163,8 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: identityKeys.all })
   void queryClient.invalidateQueries({ queryKey: templateKeys.all })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+  void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
+  void queryClient.invalidateQueries({ queryKey: plannerKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })
   void queryClient.invalidateQueries({ queryKey: translationKeys.all })

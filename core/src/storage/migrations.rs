@@ -466,6 +466,18 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["search_docs"],
         sql: include_str!("migrations/0069_search_docs_covering_index.sql"),
     },
+    Migration {
+        version: 70,
+        description: "local planner items",
+        required_tables: &["planner_items"],
+        sql: include_str!("migrations/0070_planner_items.sql"),
+    },
+    Migration {
+        version: 71,
+        description: "planner item reminders",
+        required_tables: &["planner_items"],
+        sql: include_str!("migrations/0071_planner_reminders.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {

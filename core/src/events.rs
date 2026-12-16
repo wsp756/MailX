@@ -61,6 +61,14 @@ pub enum CoreEvent {
     AssistantConversationsChanged(crate::assistant::ConversationsChanged),
     /// E2EE configuration sync phase, status, or applied remote changes updated.
     E2eeSync(Box<crate::e2ee_sync::model::E2eeSyncChanged>),
+    /// Settings changed outside the host's own settings command (e.g. by the
+    /// built-in assistant); listeners refetch the snapshot and re-apply it.
+    SettingsChanged(crate::settings::SettingsChanged),
+    /// A planner item's optional alarm came due while MailX is running.
+    PlannerReminder(PlannerReminderDue),
+    /// Local planner items changed (by the UI, the agent, MCP or remote sync);
+    /// open planner views refetch so agent writes become visible immediately.
+    PlannerChanged(PlannerChanged),
 }
 
 impl CoreEvent {
@@ -89,8 +97,30 @@ impl CoreEvent {
             Self::Assistant(_) => "mailx://assistant",
             Self::AssistantConversationsChanged(_) => "mailx://assistant-conversations",
             Self::E2eeSync(_) => "mailx://e2ee-sync",
+            Self::SettingsChanged(_) => "mailx://settings-changed",
+            Self::PlannerReminder(_) => "mailx://planner-reminder",
+            Self::PlannerChanged(_) => "mailx://planner-changed",
         }
     }
+}
+
+/// A planner write that any open planner view should refetch after.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannerChanged {
+    pub item_id: String,
+    pub source: MailChangeSource,
+}
+
+/// One planner alarm that fired. Text is the item title the user entered;
+/// `kind` drives which icon the desktop notification uses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannerReminderDue {
+    pub id: String,
+    pub title: String,
+    pub kind: crate::mail::PlannerKind,
+    pub remind_at: String,
 }
 
 /// Origin is selected by the trusted caller, never from mail content.

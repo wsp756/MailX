@@ -7,6 +7,7 @@
 //! async hosts must run them in `spawn_blocking`. Nothing here depends on
 //! Tauri, Axum, a UI or an MCP crate.
 mod accounts;
+mod appearance;
 mod attachments;
 mod audit;
 mod context;
@@ -14,9 +15,12 @@ mod discovery;
 mod drafts;
 mod error;
 mod help;
+mod local_data;
 mod mail;
 mod organize;
 mod paging;
+mod planner;
+mod rules;
 mod sending;
 mod spec;
 #[cfg(test)]
@@ -25,6 +29,7 @@ mod trusted;
 mod ui;
 
 pub use accounts::{AccountInfo, ListAccountsInput, ListAccountsOutput, SyncStatus};
+pub use appearance::{AppearanceSetInput, AppearanceSetOutput};
 pub use attachments::{
     AddDraftAttachmentInput, AddDraftAttachmentOutput, ReadAttachmentEncoding,
     ReadAttachmentFormat, ReadEmailAttachmentInput, ReadEmailAttachmentOutput,
@@ -40,6 +45,11 @@ pub use drafts::{
 };
 pub use error::{ToolError, ToolErrorCode};
 pub use help::{HelpEntry, HelpInput, HelpOutput};
+pub use local_data::{
+    ContactsCreateInput, ContactsDeleteInput, ContactsDeleteOutput, ContactsMutationOutput,
+    ContactsUpdateInput, TagsCreateInput, TagsDeleteInput, TagsDeleteOutput, TagsMutationOutput,
+    TagsUpdateInput,
+};
 pub use mail::{
     Address, AttachmentInfo, EmailHit, EmailTagInfo, HitSegment, ReadEmailInput, ReadEmailOutput,
     Recipients, SearchEmailsInput, SearchEmailsOutput,
@@ -47,6 +57,14 @@ pub use mail::{
 pub use organize::{
     ArchiveEmailsInput, ArchiveEmailsOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput,
     SetEmailFlagsOutput, SetMailTagsInput, SetMailTagsOutput, TagSummary,
+};
+pub use planner::{
+    PlannerCreateInput, PlannerDeleteInput, PlannerDeleteOutput, PlannerListInput,
+    PlannerListOutput, PlannerMutationOutput, PlannerUpdateInput,
+};
+pub use rules::{
+    RulesApplyHistoryInput, RulesDeleteInput, RulesDeleteOutput, RulesListInput, RulesListOutput,
+    RulesMutationOutput,
 };
 pub use sending::{
     ListOutboxInput, ListOutboxOutput, OutboxFailure, OutboxIdInput, OutboxInfo, SendAction,

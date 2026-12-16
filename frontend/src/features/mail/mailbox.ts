@@ -21,6 +21,7 @@ export type Mailbox =
   | { kind: 'tag'; tagId: string }
   | { kind: 'drafts' }
   | { kind: 'outbox' }
+  | { kind: 'planner'; tab: 'event' | 'task' }
 
 export const UNIFIED_TITLES: Record<FolderRole, string> = {
   get inbox() { return t('mail:allInboxes') },
@@ -66,6 +67,7 @@ export function mailboxTitle(mailbox: Mailbox, tags?: readonly MailTag[], profil
     case 'tag': return tags?.find((tag) => tag.id === mailbox.tagId)?.name ?? t('mail:tagsGroup')
     case 'drafts': return t('mail:drafts')
     case 'outbox': return t('mail:outbox')
+    case 'planner': return mailbox.tab === 'event' ? t('mail:plannerSchedule') : t('mail:plannerTodos')
   }
 }
 

@@ -290,6 +290,14 @@ pub fn import_backup_bytes(
 ) -> Result<(E2eeBackupImportOutcome, Option<u64>, Vec<String>), AppError> {
     let (doc, dek, blobs) = open_backup_archive(bytes, unlock)?;
 
+    // A legacy backup may carry tags but no automatic rules (rules were added to
+    // the backup format later). Remember that so we can seed inert draft rules
+    // from the restored tags once the import is done.
+    let backup_has_rules = doc
+        .records
+        .values()
+        .any(|env| env.kind == super::model::record_kinds::MAIL_RULE);
+
     // Save a local pre-restore safety snapshot before mutating local data.
     let _ = write_local_safety_snapshot(
         service,
@@ -370,6 +378,12 @@ pub fn import_backup_bytes(
                 .export_synced_contacts()?
                 .into_iter()
                 .map(|c| c.id)
+                .collect();
+            let local_planner_item_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_planner_items()?
+                .into_iter()
+                .map(|item| item.id)
                 .collect();
             let local_sig_bindings: std::collections::HashSet<String> = service
                 .storage()
@@ -488,6 +502,9 @@ pub fn import_backup_bytes(
                             local_rule_addrs.contains(&r.address.to_ascii_lowercase())
                         }),
                     super::model::record_kinds::CONTACT => local_contact_ids.contains(&env.id),
+                    super::model::record_kinds::PLANNER_ITEM => {
+                        local_planner_item_ids.contains(&env.id)
+                    }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)
                     }
@@ -541,18 +558,86 @@ pub fn import_backup_bytes(
             .upsert_e2ee_pending(k, &env.kind, &env.hlc, env)?;
     }
 
+    // Legacy backups restore tags but carry no automatic rules. Seed one inert
+    // draft rule per tag per account so the user only has to fill in a condition
+    // and can then classify old mail with "apply rules to history". Rules with
+    // an empty condition set never match on their own, so these drafts are safe.
+    let seeded_rules = if backup_has_rules {
+        0
+    } else {
+        seed_draft_rules_from_tags(service)?
+    };
+    let applied_records = report
+        .applied_records
+        .saturating_add(u32::try_from(seeded_rules).unwrap_or(u32::MAX));
+
     let (accounts_needing_oauth, accounts_needing_security_confirmation) =
         service.storage().account_attention_lists(secrets)?;
 
     Ok((
         E2eeBackupImportOutcome {
-            applied_records: report.applied_records,
+            applied_records,
             accounts_needing_oauth,
             accounts_needing_security_confirmation,
         },
         report.settings_revision,
         report.affected_account_ids,
     ))
+}
+
+/// Creates one inert draft rule per (account, tag) from the tags that just came
+/// in with a legacy backup that had no rules. Each draft has a single `tag`
+/// action targeting that tag and an empty condition set, so `rule_matches`
+/// never fires it until the user edits in a condition. Returns the number of
+/// rules created. Existing rules that already tag the same tag are left alone,
+/// so re-importing never duplicates drafts.
+fn seed_draft_rules_from_tags(service: &mut AccountService) -> Result<usize, AppError> {
+    use crate::mail::rules::{
+        CreateMailRuleRequest, RuleActionInput, RuleActionKind, RuleDirection, RuleMatchMode,
+    };
+
+    let tags = service.storage().export_synced_mail_tags()?;
+    if tags.is_empty() {
+        return Ok(0);
+    }
+    let accounts = service.list()?;
+    if accounts.is_empty() {
+        return Ok(0);
+    }
+
+    let mut created = 0usize;
+    for account in accounts {
+        let existing = service.storage().list_mail_rules(&account.id)?;
+        let covered: std::collections::HashSet<&str> = existing
+            .iter()
+            .flat_map(|rule| rule.actions.iter())
+            .filter(|action| action.kind == RuleActionKind::Tag)
+            .map(|action| action.target.as_str())
+            .collect();
+
+        for tag in &tags {
+            if covered.contains(tag.id.as_str()) {
+                continue;
+            }
+            let request = CreateMailRuleRequest {
+                account_id: account.id.clone(),
+                // Keep the name short and recognisable; the tag is the payload.
+                name: tag.name.chars().take(64).collect(),
+                direction: RuleDirection::Incoming,
+                match_mode: RuleMatchMode::Any,
+                conditions: Vec::new(),
+                actions: vec![RuleActionInput {
+                    kind: RuleActionKind::Tag,
+                    target: tag.id.clone(),
+                }],
+            };
+            // A malformed tag name or a full rule catalog must not abort the import.
+            if service.create_mail_rule(&request).is_ok() {
+                created += 1;
+            }
+        }
+    }
+    Ok(created)
 }
 
 /// Writes an automatic pre-merge/pre-restore safety snapshot to

@@ -567,6 +567,36 @@ export type UpdateMailTagRequest = { id: string, name?: string, color?: string, 
 
 export type ReorderMailTagsRequest = { tagIds: Array<string>, };
 
+export type PlannerKind = "event" | "task";
+
+export type PlannerItem = { id: string, kind: PlannerKind, title: string,
+/**
+ * RFC 3339 timestamp with offset, or `YYYY-MM-DD` when `all_day` is true.
+ */
+startAt: string | null, endAt: string | null, allDay: boolean,
+/**
+ * RFC 3339 timestamp with offset for an optional alarm; NULL means none.
+ */
+remindAt: string | null, location: string | null, url: string | null, notes: string | null,
+/**
+ * Short excerpt from the source email for user verification.
+ */
+matchedText: string | null,
+/**
+ * Source message id; used to jump back to the email.
+ */
+emailId: string | null, accountId: string | null,
+/**
+ * Completed/archived flag for tasks; ignored by events.
+ */
+done: boolean, sortOrder: number, createdAt: string, updatedAt: string, };
+
+export type CreatePlannerItemRequest = { kind: PlannerKind, title: string, startAt: string | null, endAt: string | null, allDay: boolean, remindAt: string | null, location: string | null, url: string | null, notes: string | null, matchedText: string | null, emailId: string | null, accountId: string | null, };
+
+export type UpdatePlannerItemRequest = { id: string, title: string | null, startAt: string | null | null, endAt: string | null | null, allDay: boolean | null, remindAt: string | null | null, location: string | null | null, url: string | null | null, notes: string | null | null, done: boolean | null, };
+
+export type PlannerChanged = { itemId: string, source: MailChangeSource, };
+
 export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
@@ -2720,15 +2750,19 @@ export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: 
 
 export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
-export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
+export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "planner" | "rules";
 
 export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachments";
 
 export type ConfirmAttachment = { fileName: string, size: number, };
 
-export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" };
+export type OrganizeChange = { "type": "archive" } | { "type": "unarchive" } | { "type": "flags", isRead: boolean | null, isStarred: boolean | null, } | { "type": "tags", add: Array<string>, remove: Array<string>, } | { "type": "refresh" } | { "type": "localWrite", label: string, };
 
 export type ConfirmDraftChange = { "type": "create" } | { "type": "update", fields: Array<string>, } | { "type": "delete" } | { "type": "attachmentAdded", fileName: string, } | { "type": "attachmentRemoved", fileName: string, };
+
+export type PlannerChange = { "type": "create", kind: PlannerKind, title: string, when: string | null, } | { "type": "update", title: string, done: boolean | null, } | { "type": "delete", title: string, };
+
+export type RulesChange = { "type": "create", name: string, } | { "type": "update", name: string, } | { "type": "delete", name: string, } | { "type": "applyHistory", accountId: string, };
 
 export type ConfirmationDetails = { "type": "send", accountName: string, accountAddress: string, to: Array<MailAddress>, cc: Array<MailAddress>, bcc: Array<MailAddress>, subject: string,
 /**
@@ -2746,7 +2780,7 @@ count: number,
 /**
  * Subjects of up to five of them.
  */
-subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, };
+subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, } | { "type": "planner", change: PlannerChange, } | { "type": "rules", change: RulesChange, };
 
 export type ConfirmationRequest = { action: ConfirmAction,
 /**

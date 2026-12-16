@@ -1,7 +1,11 @@
 //! Bounded preparation of new-mail notifications and explicit copy actions.
 //! Codes remain in this process; native action payloads contain only random IDs.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use mailx_core::mail::verification_code::{Candidate, is_candidate_subject};
 use mailx_core::{NewMail, NotificationSettings, SettingsSnapshot, SupportedLocale};
@@ -12,6 +16,103 @@ use crate::state::DesktopState;
 
 const MAX_CODE_NOTICES: usize = 5;
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Arrivals from providers that push one message at a time (e.g. NetEase IMAP)
+/// otherwise produce one native notification per message. Coalesce a short
+/// burst into a single digest. Short enough to still feel immediate.
+const NEW_MAIL_BATCH_WINDOW: Duration = Duration::from_millis(600);
+/// Cap a continuous burst so a steady stream cannot postpone notices forever.
+const NEW_MAIL_BATCH_MAX_WAIT: Duration = Duration::from_secs(3);
+
+/// A pending coalesced batch for one account. `first_at` bounds how long a
+/// continuous burst can keep pushing the notice back.
+#[derive(Debug)]
+struct PendingBatch {
+    mail: NewMail,
+    first_at: Instant,
+    last_push: Instant,
+}
+
+#[derive(Default)]
+struct MailBatcher {
+    /// account id -> arrivals waiting to be shown together
+    pending: std::sync::Mutex<HashMap<String, PendingBatch>>,
+}
+
+impl MailBatcher {
+    /// Merges one arrival into the account's pending batch. Newest-first order
+    /// is preserved by inserting the fresh (single-message) arrival in front.
+    fn push(&self, mail: NewMail) -> String {
+        let account_id = mail.account_id.clone();
+        let now = Instant::now();
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        match pending.get_mut(&account_id) {
+            Some(batch) => {
+                merge_arrival(&mut batch.mail, mail);
+                batch.last_push = now;
+            }
+            None => {
+                pending.insert(
+                    account_id.clone(),
+                    PendingBatch {
+                        mail,
+                        first_at: now,
+                        last_push: now,
+                    },
+                );
+            }
+        }
+        account_id
+    }
+
+    /// `(quiet, overdue)`: quiet means no new arrival for a full window;
+    /// overdue bounds a continuous burst. Missing batch counts as both so a
+    /// redundant wake-up after another task flushed simply exits.
+    fn status(&self, account_id: &str) -> (bool, bool) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(account_id)
+            .map(|batch| {
+                (
+                    batch.last_push.elapsed() >= NEW_MAIL_BATCH_WINDOW,
+                    batch.first_at.elapsed() >= NEW_MAIL_BATCH_MAX_WAIT,
+                )
+            })
+            .unwrap_or((true, true))
+    }
+
+    fn take(&self, account_id: &str) -> Option<NewMail> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(account_id)
+            .map(|batch| batch.mail)
+    }
+}
+
+/// Merges a freshly arrived (single-message) `NewMail` into an accumulated
+/// batch. Messages are de-duplicated by email id; newest-first order kept.
+fn merge_arrival(target: &mut NewMail, incoming: NewMail) {
+    let mut seen: HashSet<String> = target
+        .messages
+        .iter()
+        .map(|message| message.email_id.clone())
+        .collect();
+    let mut fresh = Vec::with_capacity(incoming.messages.len());
+    for message in incoming.messages {
+        if seen.insert(message.email_id.clone()) {
+            fresh.push(message);
+        }
+    }
+    fresh.extend(std::mem::take(&mut target.messages));
+    target.messages = fresh;
+    // Core announces complete events (count == messages.len()); after
+    // de-duplication the unique list length is the accurate count.
+    target.count = target.messages.len() as u32;
+}
 
 struct CodeState {
     batches: Arc<tokio::sync::Semaphore>,
@@ -123,6 +224,7 @@ pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
     };
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = accounts;
+    app.manage(MailBatcher::default());
     app.manage(CodeState {
         batches: Arc::new(tokio::sync::Semaphore::new(2)),
         policy: Default::default(),
@@ -133,9 +235,40 @@ pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
     });
 }
 
+/// Entry point from the core's new-mail event. Providers that push a single
+/// message per event would otherwise spam one native toast each; hold each
+/// account's arrivals for a short window and present them as one digest.
+/// Verification-code detection still runs on the merged batch in
+/// `deliver_new_mail`, so code notices keep their own copy action.
+pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNotifications>) {
+    let Some(batcher) = app.try_state::<MailBatcher>() else {
+        deliver_new_mail(app, mail, accounts);
+        return;
+    };
+    let account_id = batcher.push(mail);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Each fresh arrival resets the quiet timer via `last_push`; a steady
+        // burst is capped by `overdue` so the notice still shows in bounded time.
+        loop {
+            tokio::time::sleep(NEW_MAIL_BATCH_WINDOW).await;
+            let Some(batcher) = app.try_state::<MailBatcher>() else {
+                return;
+            };
+            let (quiet, overdue) = batcher.status(&account_id);
+            if quiet || overdue {
+                if let Some(batch) = batcher.take(&account_id) {
+                    deliver_new_mail(&app, batch, accounts.clone());
+                }
+                return;
+            }
+        }
+    });
+}
+
 /// Initial filtering avoids fetching content for suppressed/private notices.
 /// Settings and focus are read again after preparation, immediately before show.
-pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNotifications>) {
+fn deliver_new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNotifications>) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let initial = {
@@ -252,6 +385,14 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                     let deliveries =
                         plan_batch(&mail, &policy.settings, focused, policy.locale, &found);
                     for delivery in deliveries {
+                        // Ordinary new mail is shown only by the in-app light
+                        // bubble; native toasts are reserved for verification
+                        // codes so a plain arrival never flashes a dark system
+                        // notification. Code detection above still runs for all
+                        // messages, so code notices keep their copy action.
+                        if delivery.code.is_none() {
+                            continue;
+                        }
                         let recognition = delivery
                             .shown
                             .email_id
@@ -326,7 +467,15 @@ fn plan_batch(
         .messages
         .retain(|message| !emitted.contains(&message.email_id));
     remaining.count = remaining.count.saturating_sub(emitted.len() as u32);
-    if let Some(shown) = plan_localized(&remaining, settings, focused, locale) {
+    if let Some(mut shown) = plan_localized(&remaining, settings, focused, locale) {
+        // Fold ordinary arrivals into a compact digest: the account as title
+        // and at most two "sender: subject" lines. `for_delivery` applies the
+        // same muted/sender scoping the gate used above.
+        if let Some(delivered) = remaining.for_delivery(settings) {
+            let (title, body) = super::new_mail_digest(&delivered, locale);
+            shown.title = title;
+            shown.body = body;
+        }
         deliveries.push(Delivery {
             shown,
             code: None,

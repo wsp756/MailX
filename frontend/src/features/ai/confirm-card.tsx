@@ -11,6 +11,8 @@ import type { ConfirmStatus, SavedOutcome } from './chat-model'
 
 /** Which words the card uses: the action, narrowed by what exactly it changes. */
 type ConfirmKind = 'send' | 'retrySend' | 'cancelSend' | 'archive' | 'unarchive' | 'flags' | 'tags' | 'refresh' | 'draftCreate' | 'draftUpdate' | 'draftDelete'
+  | 'plannerCreate' | 'plannerUpdate' | 'plannerDelete'
+  | 'rulesCreate' | 'rulesUpdate' | 'rulesDelete' | 'rulesApplyHistory' | 'localWrite'
 
 function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
   switch (details.type) {
@@ -18,6 +20,8 @@ function confirmKind({ details }: ConfirmationRequest): ConfirmKind {
     case 'outbox': return details.retry ? 'retrySend' : 'cancelSend'
     case 'organize': return details.change.type
     case 'draft': return details.change.type === 'create' ? 'draftCreate' : details.change.type === 'delete' ? 'draftDelete' : 'draftUpdate'
+    case 'planner': return details.change.type === 'create' ? 'plannerCreate' : details.change.type === 'delete' ? 'plannerDelete' : 'plannerUpdate'
+    case 'rules': return details.change.type === 'create' ? 'rulesCreate' : details.change.type === 'delete' ? 'rulesDelete' : details.change.type === 'applyHistory' ? 'rulesApplyHistory' : 'rulesUpdate'
   }
 }
 
@@ -25,7 +29,7 @@ const address = (value: MailAddress) => value.name?.trim() ? `${value.name.trim(
 
 /** The facts of one request as label/value pairs, from the host's own data. */
 function rows(details: ConfirmationDetails): { label: string; value: string; block?: boolean }[] {
-  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change') => t(`ai:chat.confirm.field.${name}`)
+  const field = (name: 'from' | 'to' | 'cc' | 'bcc' | 'subject' | 'body' | 'attachments' | 'scheduledAt' | 'emails' | 'draft' | 'change' | 'title' | 'when' | 'itemKind' | 'rule' | 'account') => t(`ai:chat.confirm.field.${name}`)
   switch (details.type) {
     case 'send': return [
       { label: field('from'), value: details.accountName ? `${details.accountName} <${details.accountAddress}>` : details.accountAddress },
@@ -50,12 +54,29 @@ function rows(details: ConfirmationDetails): { label: string; value: string; blo
         ...(subjects.length > 0 ? [{ label: '', value: subjects.join('\n') + (more ? '\n…' : ''), block: true }] : []),
         ...(details.change.type === 'flags' ? [{ label: field('change'), value: flagChange(details.change.isRead, details.change.isStarred) }] : []),
         ...(details.change.type === 'tags' ? [{ label: field('change'), value: tagChange(details.change.add, details.change.remove) }] : []),
+        ...(details.change.type === 'localWrite' ? [{ label: field('change'), value: details.change.label }] : []),
       ]
     }
     case 'draft': return [
       { label: field('draft'), value: details.subject.trim() || t('ai:chat.confirm.noSubject') },
       { label: field('change'), value: draftChange(details.change) },
     ]
+    case 'planner': {
+      const change = details.change
+      return [
+        ...(change.type === 'create'
+          ? [{ label: field('itemKind'), value: t(change.kind === 'task' ? 'ai:chat.confirm.change.task' : 'ai:chat.confirm.change.event') }]
+          : []),
+        { label: field('title'), value: change.title },
+        ...(change.type === 'create' && change.when ? [{ label: field('when'), value: change.when }] : []),
+        ...(change.type === 'update' && change.done != null
+          ? [{ label: field('change'), value: t(change.done ? 'ai:chat.confirm.change.done' : 'ai:chat.confirm.change.undone') }]
+          : []),
+      ]
+    }
+    case 'rules': return details.change.type === 'applyHistory'
+      ? [{ label: field('account'), value: details.change.accountId }]
+      : [{ label: field('rule'), value: details.change.name }]
   }
 }
 
@@ -103,7 +124,9 @@ function draftChange(change: Extract<ConfirmationDetails, { type: 'draft' }>['ch
 function approvedText(request: ConfirmationRequest) {
   const key = request.details.type === 'send' ? 'send'
     : request.details.type === 'outbox' ? (request.details.retry ? 'retrySend' : 'cancelSend')
-      : request.details.type === 'organize' ? 'organize' : 'draft'
+      : request.details.type === 'organize' ? 'organize'
+        : request.details.type === 'planner' ? 'planner'
+          : request.details.type === 'rules' ? 'rules' : 'draft'
   return t(`ai:chat.confirm.result.approved.${key}`)
 }
 
@@ -201,7 +224,9 @@ export function ConfirmCard({ request, status, onRespond, onAnswered, cardRef }:
 /** What a saved confirmation says now: the answer in one line, in the card's own words (the details are not kept). */
 export function ConfirmOutcomeLine({ outcome }: { outcome: SavedOutcome }) {
   useTranslation()
-  const key = outcome.action === 'send' ? 'send' : outcome.action === 'cancelSend' ? 'cancelSend' : outcome.action === 'organize' ? 'organize' : 'draft'
+  const key = outcome.action === 'send' ? 'send' : outcome.action === 'cancelSend' ? 'cancelSend'
+    : outcome.action === 'organize' ? 'organize' : outcome.action === 'planner' ? 'planner'
+      : outcome.action === 'rules' ? 'rules' : 'draft'
   const result = outcome.outcome === 'approved' ? t(`ai:chat.confirm.result.approved.${key}`) : outcome.outcome === 'denied' ? t('ai:chat.confirm.result.denied') : t('ai:chat.confirm.result.expired')
   return (
     <p data-slot="confirm-card" data-status={outcome.outcome} className="flex items-center gap-1.5 px-1 py-1.5 text-sm text-muted-foreground">

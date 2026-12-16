@@ -1,4 +1,5 @@
 //! Local-only user mail tags shared across accounts and protocols.
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -13,7 +14,7 @@ pub const MAX_TAG_BATCH: usize = 500;
 /// Maximum UTF-8 character count of a tag name after trimming.
 pub const MAX_TAG_NAME_CHARS: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailTag {
     pub id: String,

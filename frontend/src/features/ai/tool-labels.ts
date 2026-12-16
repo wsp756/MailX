@@ -8,11 +8,17 @@ export const CHIP_LIMIT = 5
 type CountedTool = 'mail_search' | 'mail_read' | 'mail_read_attachment' | 'mail_conversation' | 'mail_contacts' | 'mail_archive' | 'mail_flags' | 'mail_tags'
 type PlainTool = 'accounts_list' | 'mail_folders' | 'tags_list' | 'draft_list' | 'draft_read' | 'outbox_read' | 'accounts_refresh_sync'
   | 'draft_create' | 'draft_reply' | 'draft_update' | 'draft_delete' | 'draft_attachments'
+  | 'planner_list' | 'planner_create' | 'planner_update' | 'planner_delete'
+  | 'rules_list' | 'rules_create' | 'rules_update' | 'rules_delete' | 'rules_apply_history'
+  | 'appearance_set' | 'contacts_create' | 'contacts_update' | 'contacts_delete' | 'tags_create' | 'tags_update' | 'tags_delete'
   | 'outbox_send' | 'outbox_cancel' | 'show_in_app' | 'mail_save_attachment' | 'mail_help' | 'other'
 const COUNTED: ReadonlySet<string> = new Set<CountedTool>(['mail_search', 'mail_read', 'mail_read_attachment', 'mail_conversation', 'mail_contacts', 'mail_archive', 'mail_flags', 'mail_tags'])
 const PLAIN: ReadonlySet<string> = new Set<PlainTool>([
   'accounts_list', 'mail_folders', 'tags_list', 'draft_list', 'draft_read', 'outbox_read', 'accounts_refresh_sync', 'draft_create', 'draft_reply',
   'draft_update', 'draft_delete', 'draft_attachments', 'outbox_send', 'outbox_cancel', 'show_in_app', 'mail_save_attachment', 'mail_help',
+  'planner_list', 'planner_create', 'planner_update', 'planner_delete',
+  'rules_list', 'rules_create', 'rules_update', 'rules_delete', 'rules_apply_history',
+  'appearance_set', 'contacts_create', 'contacts_update', 'contacts_delete', 'tags_create', 'tags_update', 'tags_delete',
 ])
 
 /** The step in words: "正在搜索邮件…" while it runs, "搜索了 12 封邮件" after. */

@@ -1576,7 +1576,7 @@ pub struct SettingsSnapshot {
     pub revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsChanged {
     #[ts(type = "number")]

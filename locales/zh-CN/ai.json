@@ -121,6 +121,22 @@
       "accounts_list": { "running": "正在查看账号…", "done": "查看了账号" },
       "mail_folders": { "running": "正在查看文件夹…", "done": "查看了文件夹" },
       "tags_list": { "running": "正在查看标签…", "done": "查看了标签" },
+      "planner_list": { "running": "正在查看日程待办…", "done": "查看了日程待办" },
+      "planner_create": { "running": "正在添加日程待办…", "done": "添加了日程待办" },
+      "planner_update": { "running": "正在修改日程待办…", "done": "修改了日程待办" },
+      "planner_delete": { "running": "正在删除日程待办…", "done": "删除了日程待办" },
+      "rules_list": { "running": "正在查看邮件规则…", "done": "查看了邮件规则" },
+      "rules_create": { "running": "正在新建邮件规则…", "done": "新建了邮件规则" },
+      "rules_update": { "running": "正在修改邮件规则…", "done": "修改了邮件规则" },
+      "rules_delete": { "running": "正在删除邮件规则…", "done": "删除了邮件规则" },
+      "rules_apply_history": { "running": "正在对历史邮件应用规则…", "done": "已对历史邮件应用规则" },
+      "appearance_set": { "running": "正在修改外观主题…", "done": "已修改外观主题" },
+      "contacts_create": { "running": "正在添加联系人…", "done": "添加了联系人" },
+      "contacts_update": { "running": "正在修改联系人…", "done": "修改了联系人" },
+      "contacts_delete": { "running": "正在删除联系人…", "done": "删除了联系人" },
+      "tags_create": { "running": "正在新建标签…", "done": "新建了标签" },
+      "tags_update": { "running": "正在修改标签…", "done": "修改了标签" },
+      "tags_delete": { "running": "正在删除标签…", "done": "删除了标签" },
       "draft_list": { "running": "正在查看草稿…", "done": "查看了草稿" },
       "draft_read": { "running": "正在查看草稿…", "done": "查看了草稿" },
       "outbox_read": { "running": "正在查看发件箱…", "done": "查看了发件箱" },
@@ -155,7 +171,15 @@
         "refresh": "刷新同步？",
         "draftCreate": "新建这份草稿？",
         "draftUpdate": "修改这份草稿？",
-        "draftDelete": "删除这份草稿？"
+        "draftDelete": "删除这份草稿？",
+        "plannerCreate": "添加这个日程或待办？",
+        "plannerUpdate": "修改这个日程或待办？",
+        "plannerDelete": "删除这个日程或待办？",
+        "rulesCreate": "新建这条邮件规则？",
+        "rulesUpdate": "修改这条邮件规则？",
+        "rulesDelete": "删除这条邮件规则？",
+        "rulesApplyHistory": "对历史邮件应用规则？",
+        "localWrite": "修改这项本地设置？"
       },
       "action": {
         "send": "发送",
@@ -168,7 +192,15 @@
         "refresh": "刷新",
         "draftCreate": "新建",
         "draftUpdate": "修改",
-        "draftDelete": "删除"
+        "draftDelete": "删除",
+        "plannerCreate": "添加",
+        "plannerUpdate": "修改",
+        "plannerDelete": "删除",
+        "rulesCreate": "新建",
+        "rulesUpdate": "修改",
+        "rulesDelete": "删除",
+        "rulesApplyHistory": "应用",
+        "localWrite": "修改"
       },
       "field": {
         "from": "发件账号",
@@ -181,7 +213,12 @@
         "scheduledAt": "定时发送",
         "emails": "邮件",
         "draft": "草稿",
-        "change": "变更"
+        "change": "变更",
+        "title": "事项",
+        "when": "时间",
+        "itemKind": "类型",
+        "rule": "规则",
+        "account": "账号"
       },
       "emailCount_other": "{{count}} 封邮件",
       "andMore": "等共 {{count}} 封",
@@ -198,6 +235,10 @@
         "unstar": "取消星标",
         "addTags": "添加标签 {{tags}}",
         "removeTags": "移除标签 {{tags}}",
+        "done": "标记为已完成",
+        "undone": "恢复为未完成",
+        "event": "日程",
+        "task": "待办",
         "separator": "、"
       },
       "draftField": {
@@ -220,7 +261,9 @@
           "retrySend": "已同意 · 已重新排队",
           "cancelSend": "已同意 · 已取消发送",
           "organize": "已同意 · 已整理",
-          "draft": "已同意 · 草稿已更新"
+          "draft": "已同意 · 草稿已更新",
+          "planner": "已同意 · 日程待办已更新",
+          "rules": "已同意 · 邮件规则已更新"
         },
         "denied": "已取消",
         "expired": "没有回应"

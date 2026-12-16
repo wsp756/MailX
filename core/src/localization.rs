@@ -150,6 +150,11 @@ impl SupportedLocale {
         )
     }
 
+    /// "and N more" line appended when a new-mail digest hides arrivals.
+    pub fn more_messages(self, count: u32) -> String {
+        self.text(false, "moreMessages", &[("count", &count.to_string())])
+    }
+
     pub fn send_result(self, state: crate::OutboxState) -> Option<String> {
         let key = match state {
             crate::OutboxState::Accepted => "sent",
@@ -162,6 +167,19 @@ impl SupportedLocale {
 
     pub fn snooze_due_title(self) -> String {
         self.text(false, "snoozeDueTitle", &[])
+    }
+
+    pub fn planner_reminder_title(self) -> String {
+        self.text(false, "plannerReminderTitle", &[])
+    }
+
+    pub fn planner_reminder_body(self, is_event: bool, title: &str) -> String {
+        let key = if is_event {
+            "plannerReminderEvent"
+        } else {
+            "plannerReminderTask"
+        };
+        self.text(false, key, &[("title", title)])
     }
 
     pub fn snooze_due_count(self, count: u32) -> String {

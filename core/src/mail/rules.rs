@@ -3,6 +3,7 @@
 //! modify the mail server directly; actions reuse the existing local tag, move
 //! and flag machinery so they stay undoable and respect the reading-first
 //! contract.
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -12,7 +13,7 @@ pub const MAX_RULES_PER_ACCOUNT: usize = 30;
 pub const MAX_RULE_PARTS: usize = 20;
 
 /// Which mail flow a rule applies to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleDirection {
     Incoming,
@@ -37,7 +38,7 @@ impl RuleDirection {
 }
 
 /// How the conditions of a rule are combined.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleMatchMode {
     Any,
@@ -62,7 +63,7 @@ impl RuleMatchMode {
 }
 
 /// The message field a condition inspects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleConditionField {
     Subject,
@@ -91,7 +92,7 @@ impl RuleConditionField {
 
 /// Comparison used by a condition. Values are compared case-insensitively
 /// except for `regex`, whose pattern is compiled with case-insensitivity on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleConditionOperator {
     Contains,
@@ -123,7 +124,7 @@ impl RuleConditionOperator {
 
 /// Local action a matching rule performs. `target` holds a tag id for `tag`,
 /// a folder id for `move`, and is empty for `star` (which always stars).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum RuleActionKind {
     Tag,
@@ -150,7 +151,7 @@ impl RuleActionKind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleCondition {
     pub id: String,
@@ -161,7 +162,7 @@ pub struct RuleCondition {
     pub sort_order: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleAction {
     pub id: String,
@@ -173,7 +174,7 @@ pub struct RuleAction {
 }
 
 /// A rule together with its full condition and action list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailRule {
     pub id: String,
@@ -191,7 +192,7 @@ pub struct MailRule {
 }
 
 /// Condition input for create/update; ids are assigned by the core.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuleConditionInput {
     pub field: RuleConditionField,
@@ -199,7 +200,7 @@ pub struct RuleConditionInput {
     pub value: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuleActionInput {
     pub kind: RuleActionKind,
@@ -207,7 +208,7 @@ pub struct RuleActionInput {
     pub target: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateMailRuleRequest {
     pub account_id: String,
@@ -218,7 +219,7 @@ pub struct CreateMailRuleRequest {
     pub actions: Vec<RuleActionInput>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateMailRuleRequest {
     pub id: String,
@@ -239,7 +240,7 @@ pub struct UpdateMailRuleRequest {
     pub actions: Option<Vec<RuleActionInput>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReorderMailRulesRequest {
     pub account_id: String,
@@ -247,7 +248,7 @@ pub struct ReorderMailRulesRequest {
     pub rule_ids: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetMailRuleEnabledRequest {
     pub id: String,
@@ -255,7 +256,7 @@ pub struct SetMailRuleEnabledRequest {
 }
 
 /// Which cached messages a history application processes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApplyRulesToHistoryRequest {
     pub account_id: String,
@@ -263,7 +264,7 @@ pub struct ApplyRulesToHistoryRequest {
 }
 
 /// Result of applying rules to cached history or to a single delivery.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyRulesOutcome {
     /// Messages the rules were evaluated against.

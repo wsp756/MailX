@@ -485,6 +485,10 @@ pub enum ConfirmAction {
     AiDraft,
     /// Changing a draft the user (or MCP) created.
     UserDraft,
+    /// Creating, editing or deleting a local event or to-do.
+    Planner,
+    /// Creating, editing or running a local mail rule.
+    Rules,
 }
 
 /// Why a send deserves a second look.
@@ -527,6 +531,11 @@ pub enum OrganizeChange {
         remove: Vec<String>,
     },
     Refresh,
+    /// A local contacts/tags/appearance write; `label` is read from the
+    /// caller's arguments by the core, never from mail content.
+    LocalWrite {
+        label: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -549,6 +558,42 @@ pub enum ConfirmDraftChange {
     AttachmentRemoved {
         file_name: String,
     },
+}
+
+/// What the assistant is about to do to the local planner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlannerChange {
+    Create {
+        kind: crate::mail::PlannerKind,
+        title: String,
+        when: Option<String>,
+    },
+    Update {
+        title: String,
+        done: Option<bool>,
+    },
+    Delete {
+        title: String,
+    },
+}
+
+/// What the assistant is about to do to local mail rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RulesChange {
+    Create { name: String },
+    Update { name: String },
+    Delete { name: String },
+    ApplyHistory { account_id: String },
 }
 
 /// The facts a confirmation card shows. Built by the core from current data;
@@ -596,6 +641,12 @@ pub enum ConfirmationDetails {
         subject: String,
         origin: DraftOrigin,
         change: ConfirmDraftChange,
+    },
+    Planner {
+        change: PlannerChange,
+    },
+    Rules {
+        change: RulesChange,
     },
 }
 

@@ -105,6 +105,11 @@ desktop_rpc_commands!(
     local_rules_set_enabled,
     local_rules_reorder,
     local_rules_apply_history,
+    // local planner (calendar events & to-dos)
+    planner_list,
+    planner_create,
+    planner_update,
+    planner_delete,
     // address book
     local_ab_list,
     local_ab_create,

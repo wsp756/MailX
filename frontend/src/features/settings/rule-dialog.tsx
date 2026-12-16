@@ -94,8 +94,9 @@ export function RuleDialog({
   const [direction, setDirection] = useState<RuleDirection>(rule?.direction ?? defaultDirection)
   const [matchMode, setMatchMode] = useState<RuleMatchMode>(rule?.matchMode ?? 'any')
   const [conditions, setConditions] = useState<DraftCondition[]>(
-    rule?.conditions.map((c) => ({ field: c.field, operator: c.operator, value: c.value }))
-      ?? [{ field: 'subject', operator: 'contains', value: '' }],
+    rule?.conditions.length
+      ? rule.conditions.map((c) => ({ field: c.field, operator: c.operator, value: c.value }))
+      : [{ field: 'subject', operator: 'contains', value: '' }],
   )
   const [actions, setActions] = useState<DraftAction[]>(
     rule?.actions.map((a) => ({ kind: a.kind, target: a.target }))

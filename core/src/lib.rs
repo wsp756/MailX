@@ -71,8 +71,9 @@ pub use assistant::{
     CachedEmailSummary, ChatContext, ComposeAssistState, ComposeTask, ConfirmAction,
     ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
     ConfirmationRequest, FinishedReason, FlagRestore, Occasion, OrganizeChange,
-    PendingConfirmation, RewriteStyle, RunKind, RunKindTag, RunReasoning, RunSnapshot, RunState,
-    StartRun, TagRestore, ToolActivity, ToolActivitySummary, ToolStatus, ToolUndo,
+    PendingConfirmation, PlannerChange, RewriteStyle, RulesChange, RunKind, RunKindTag,
+    RunReasoning, RunSnapshot, RunState, StartRun, TagRestore, ToolActivity, ToolActivitySummary,
+    ToolStatus, ToolUndo,
 };
 pub use assistant::{
     ChatTurn, ChatTurnConfirmation, ChatTurnReasoning, ChatTurnTool, ConfirmOutcome,
@@ -117,8 +118,8 @@ pub use e2ee_sync::model::{
 pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events, MailChangeSource,
-    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, SentCopiesChanged, SnoozeDue,
-    SnoozeDueItem,
+    MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage, PlannerChanged,
+    PlannerReminderDue, SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{

@@ -55,6 +55,7 @@ import type {
   E2eeSyncChanged,
   E2eeSyncConfigInput,
   E2eeSyncStatus,
+  PlannerChanged,
   EmailDeletion,
   EmailDetail,
   EmailListQuery,
@@ -77,6 +78,9 @@ import type {
   MailStateChanged,
   MailTag,
   MailRule,
+  PlannerItem,
+  CreatePlannerItemRequest,
+  UpdatePlannerItemRequest,
   MailContact,
   CreateMailContactRequest,
   UpdateMailContactRequest,
@@ -218,6 +222,7 @@ export const HOST_EVENTS = {
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
+  plannerChanged: 'mailx://planner-changed',
 } as const
 
 /** Transport abstraction shared by Desktop (Tauri IPC), Web (HTTP/SSE), and future Mobile (FFI). */
@@ -396,6 +401,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
+    listPlannerItems: () => call<PlannerItem[]>('planner_list'),
+    createPlannerItem: (request: CreatePlannerItemRequest) => call<PlannerItem>('planner_create', { request }),
+    updatePlannerItem: (request: UpdatePlannerItemRequest) => call<PlannerItem>('planner_update', { request }),
+    deletePlannerItem: (id: string) => call<void>('planner_delete', { id }),
     listMailRules: (accountId: string) => call<MailRule[]>('local_rules_list', { accountId }),
     createMailRule: (request: CreateMailRuleRequest) => call<MailRule>('local_rules_create', { request }),
     updateMailRule: (request: UpdateMailRuleRequest) => call<MailRule>('local_rules_update', { request }),
@@ -685,6 +694,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     e2eeSyncClearRemoteSecrets: () => call<E2eeSyncStatus>('e2ee_sync_clear_remote_secrets'),
     onE2eeSync: (listener: (changed: E2eeSyncChanged) => void) =>
       subscribe<E2eeSyncChanged>(HOST_EVENTS.e2eeSync, listener),
+    onPlannerChanged: (listener: (changed: PlannerChanged) => void) =>
+      subscribe<PlannerChanged>(HOST_EVENTS.plannerChanged, listener),
   }
 }
 

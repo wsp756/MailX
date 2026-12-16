@@ -51,9 +51,11 @@ function describeRule(rule: MailRule): { conditions: string; actions: string } {
     move: t('settings:autoRulesActionMove'),
     star: t('settings:autoRulesActionStar'),
   }
-  const conditions = rule.conditions
-    .map((c) => `${fieldLabels[c.field] ?? c.field} ${opLabels[c.operator] ?? c.operator}「${c.value}」`)
-    .join(rule.matchMode === 'all' ? ` ${t('settings:autoRulesMatchAll')} ` : ` ${t('settings:autoRulesMatchAny')} `)
+  const conditions = rule.conditions.length
+    ? rule.conditions
+        .map((c) => `${fieldLabels[c.field] ?? c.field} ${opLabels[c.operator] ?? c.operator}「${c.value}」`)
+        .join(rule.matchMode === 'all' ? ` ${t('settings:autoRulesMatchAll')} ` : ` ${t('settings:autoRulesMatchAny')} `)
+    : t('settings:autoRulesDraftConditions')
   const actions = rule.actions
     .map((a) => (a.kind === 'star' ? actionLabels.star : `${actionLabels[a.kind] ?? a.kind}「${a.target}」`))
     .join('、')

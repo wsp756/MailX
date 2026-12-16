@@ -5643,4 +5643,137 @@ mod integration_tests {
         let seen = requested_hosts.lock().unwrap().clone();
         assert_eq!(seen, vec!["github.com".to_owned()]);
     }
+
+    #[test]
+    fn planner_items_roundtrip_through_cloud_sync_including_tombstones() {
+        use crate::mail::{CreatePlannerItemRequest, PlannerKind};
+
+        let src_dir = TempDir::new().unwrap();
+        let src_secrets = Arc::new(MemorySecrets::default());
+        let mut src = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
+        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
+        let account = src
+            .create(make_imap_account_request(
+                "planner-sync@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let item = src
+            .storage_mut()
+            .create_planner_item(&CreatePlannerItemRequest {
+                kind: PlannerKind::Task,
+                title: "同步待办".into(),
+                start_at: Some("2026-12-22T09:00:00Z".into()),
+                end_at: None,
+                all_day: false,
+                remind_at: None,
+                location: None,
+                url: None,
+                notes: Some("来自云端同步".into()),
+                matched_text: Some("please schedule a demo".into()),
+                email_id: Some("mail-1".into()),
+                account_id: Some(account.id.clone()),
+            })
+            .unwrap();
+
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "planner-sync-vault";
+        let categories = crate::e2ee_sync::model::E2eeSyncCategories {
+            accounts: true,
+            secrets: false,
+            compose_assets: false,
+            organize: true,
+            preferences: false,
+        };
+        // Both sides hand over local -> vault aliases; apply builds the reverse map.
+        let collect_aliases = BTreeMap::from([(account.id.clone(), "vault-account-1".to_owned())]);
+        let collected = collect_local_records(
+            &src,
+            &src_settings,
+            &*src_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &collect_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let key = format!("{}:{}", record_kinds::PLANNER_ITEM, item.id);
+        let record = collected
+            .records
+            .get(&key)
+            .expect("planner item must be collected")
+            .clone();
+        assert_eq!(record.kind, record_kinds::PLANNER_ITEM);
+
+        let dst_dir = TempDir::new().unwrap();
+        let dst_secrets = Arc::new(MemorySecrets::default());
+        let mut dst = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
+        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
+        let dst_account = dst
+            .create(make_imap_account_request(
+                "other-device@example.test",
+                TlsMode::Implicit,
+            ))
+            .unwrap();
+        let apply_aliases =
+            BTreeMap::from([(dst_account.id.clone(), "vault-account-1".to_owned())]);
+        apply_remote_winners(
+            &mut dst,
+            &dst_settings,
+            &*dst_secrets,
+            &dek,
+            vault_id,
+            &[(key.clone(), record)],
+            &BTreeMap::new(),
+            &categories,
+            &apply_aliases,
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let applied = dst.storage().list_planner_items().unwrap();
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].title, "同步待办");
+        assert_eq!(applied[0].email_id.as_deref(), Some("mail-1"));
+        assert_eq!(
+            applied[0].account_id.as_deref(),
+            Some(dst_account.id.as_str())
+        );
+
+        // A local deletion marks the record dirty and publishes a tombstone
+        // that removes the item on the other device.
+        src.storage_mut().delete_planner_item(&item.id).unwrap();
+        src.storage()
+            .mark_e2ee_record_dirty(record_kinds::PLANNER_ITEM, &item.id, true, now_utc_ms())
+            .unwrap();
+        let after_delete = collect_local_records(
+            &src,
+            &src_settings,
+            &*src_secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &collect_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let tombstone = after_delete.records.get(&key).expect("tombstone").clone();
+        assert!(tombstone.deleted);
+        apply_remote_winners(
+            &mut dst,
+            &dst_settings,
+            &*dst_secrets,
+            &dek,
+            vault_id,
+            &[(key, tombstone)],
+            &BTreeMap::new(),
+            &categories,
+            &apply_aliases,
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        assert!(dst.storage().list_planner_items().unwrap().is_empty());
+    }
 }

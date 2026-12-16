@@ -92,6 +92,10 @@
   "allow-e2ee-backup-export",
   "allow-e2ee-backup-pick",
   "allow-e2ee-backup-preview",
-  "allow-e2ee-backup-import"
+  "allow-e2ee-backup-import",
+  "allow-planner-list",
+  "allow-planner-create",
+  "allow-planner-update",
+  "allow-planner-delete"
   ]
 }

@@ -925,6 +925,7 @@ pub mod record_kinds {
     pub const MAIL_RULE: &str = "mail_rule";
     pub const SENDER_RULE: &str = "sender_rule";
     pub const CONTACT: &str = "contact";
+    pub const PLANNER_ITEM: &str = "planner_item";
     pub const PREF_GENERAL: &str = "pref_general";
     pub const PREF_APPEARANCE: &str = "pref_appearance";
     pub const PREF_MAIL: &str = "pref_mail";
@@ -955,6 +956,7 @@ pub mod record_kinds {
                 | MAIL_RULE
                 | SENDER_RULE
                 | CONTACT
+                | PLANNER_ITEM
                 | PREF_GENERAL
                 | PREF_APPEARANCE
                 | PREF_MAIL
@@ -988,7 +990,7 @@ pub mod record_kinds {
             SIGNATURE | SIGNATURE_BINDING | TEMPLATE | TEMPLATE_BINDING => {
                 categories.compose_assets
             }
-            MAIL_TAG | MAIL_RULE | SENDER_RULE | CONTACT => categories.organize,
+            MAIL_TAG | MAIL_RULE | SENDER_RULE | CONTACT | PLANNER_ITEM => categories.organize,
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
             | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
                 categories.preferences

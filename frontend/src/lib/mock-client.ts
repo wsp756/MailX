@@ -49,6 +49,11 @@ import type {
   MailTag,
   CreateMailTagRequest,
   UpdateMailTagRequest,
+  PlannerChanged,
+  PlannerItem,
+  PlannerKind,
+  CreatePlannerItemRequest,
+  UpdatePlannerItemRequest,
   SetEmailTagsRequest,
   SetEmailTagsOutcome,
   MailRule,
@@ -208,6 +213,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     ? [[emails[index].summary.id, seed.verificationCode] as const] : []))
   const sentCopiesListeners = new Set<(change: import('@/generated/accounts').SentCopiesChanged) => void>()
   const e2eeSyncListeners = new Set<(changed: E2eeSyncChanged) => void>()
+  const plannerChangedListeners = new Set<(changed: PlannerChanged) => void>()
   let e2eeSyncPassphrase: string | null = null
   let e2eeSyncStatusState: E2eeSyncStatus = {
     phase: 'unconfigured',
@@ -1053,6 +1059,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const emailTagSets = new Map<string, Set<string>>()
   /** Local automatic mail rules per account. */
   const mailRules: MailRule[] = []
+  /** Local planner items (calendar events & to-dos). */
+  const plannerItems: PlannerItem[] = []
   /** Local address-book entries per account. */
   const mailContacts: MailContact[] = []
 
@@ -2032,6 +2040,70 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       })
       emitTagChange()
       return structuredClone(listMockTags())
+    },
+    async listPlannerItems() {
+      return structuredClone([...plannerItems].sort((a, b) =>
+        a.sortOrder - b.sortOrder ||
+        (a.startAt ?? '~').localeCompare(b.startAt ?? '~') ||
+        a.createdAt.localeCompare(b.createdAt),
+      ))
+    },
+    async createPlannerItem(request: CreatePlannerItemRequest) {
+      const title = request.title.trim()
+      if (!title || title.length > 300) {
+        throw new MailxClientError({ code: 'validation', message: '标题无效。', field: 'title' })
+      }
+      const timestamp = new Date().toISOString()
+      const created: PlannerItem = {
+        id: crypto.randomUUID(),
+        kind: request.kind as PlannerKind,
+        title,
+        startAt: request.startAt ?? null,
+        endAt: request.endAt ?? null,
+        allDay: request.allDay ?? false,
+        remindAt: request.remindAt ?? null,
+        location: request.location ?? null,
+        url: request.url ?? null,
+        notes: request.notes ?? null,
+        matchedText: request.matchedText ?? null,
+        emailId: request.emailId ?? null,
+        accountId: request.accountId ?? null,
+        done: false,
+        sortOrder: plannerItems.length,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }
+      plannerItems.push(created)
+      plannerChangedListeners.forEach((listener) => listener({ itemId: created.id, source: 'user' }))
+      return structuredClone(created)
+    },
+    async updatePlannerItem(request: UpdatePlannerItemRequest) {
+      const existing = plannerItems.find((item) => item.id === request.id)
+      if (!existing) throw notFound()
+      if (request.title != null) {
+        const title = request.title.trim()
+        if (!title || title.length > 300) {
+          throw new MailxClientError({ code: 'validation', message: '标题无效。', field: 'title' })
+        }
+        existing.title = title
+      }
+      if (request.startAt !== null) existing.startAt = request.startAt
+      if (request.endAt !== null) existing.endAt = request.endAt
+      if (request.allDay !== null) existing.allDay = request.allDay
+      if ('remindAt' in request && request.remindAt !== null) existing.remindAt = request.remindAt
+      if (request.location !== null) existing.location = request.location
+      if (request.url !== null) existing.url = request.url
+      if (request.notes !== null) existing.notes = request.notes
+      if (request.done !== null) existing.done = request.done
+      existing.updatedAt = new Date().toISOString()
+      plannerChangedListeners.forEach((listener) => listener({ itemId: existing.id, source: 'user' }))
+      return structuredClone(existing)
+    },
+    async deletePlannerItem(id) {
+      const index = plannerItems.findIndex((item) => item.id === id)
+      if (index < 0) throw notFound()
+      plannerItems.splice(index, 1)
+      plannerChangedListeners.forEach((listener) => listener({ itemId: id, source: 'user' }))
     },
     async listMailRules(accountId: string) {
       return structuredClone(mailRules.filter((rule) => rule.accountId === accountId))
@@ -3746,6 +3818,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     onE2eeSync(listener) {
       e2eeSyncListeners.add(listener)
       return () => { e2eeSyncListeners.delete(listener) }
+    },
+    onPlannerChanged(listener) {
+      plannerChangedListeners.add(listener)
+      return () => { plannerChangedListeners.delete(listener) }
     },
     e2eeBackupExport: async () => 'saved',
     e2eeBackupPick: async () => ({

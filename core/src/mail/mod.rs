@@ -13,6 +13,7 @@ pub mod category;
 pub(crate) mod compatibility;
 pub mod filename;
 pub(crate) mod mbox;
+pub mod planner;
 pub mod preview;
 pub mod render;
 pub mod rules;
@@ -31,6 +32,9 @@ pub use body_source::{
 };
 pub use category::{
     ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+};
+pub use planner::{
+    CreatePlannerItemRequest, MAX_PLANNER_ITEMS, PlannerItem, PlannerKind, UpdatePlannerItemRequest,
 };
 pub use rules::{
     ApplyRulesOutcome, ApplyRulesToHistoryRequest, CreateMailRuleRequest, MAX_RULE_PARTS,

@@ -147,6 +147,86 @@ fn backup_restores_automatic_mail_rules_with_the_tags() {
 }
 
 #[test]
+fn legacy_backup_with_tags_seeds_inert_draft_rules() {
+    use crate::mail::CreateMailTagRequest;
+    use crate::mail::rules::RuleActionKind;
+
+    let dir = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut source = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let settings = SettingsStore::open(dir.path()).unwrap();
+    let account = source
+        .create(mailbox_request("legacy@example.test"))
+        .unwrap();
+    let tag_a = source
+        .create_mail_tag(&CreateMailTagRequest {
+            name: "项目需求".into(),
+            color: "#3b82f6".into(),
+        })
+        .unwrap();
+    let tag_b = source
+        .create_mail_tag(&CreateMailTagRequest {
+            name: "版本发布".into(),
+            color: "#22c55e".into(),
+        })
+        .unwrap();
+    // Deliberately create no rules: this is what a pre-fix backup looks like.
+    assert!(
+        source
+            .storage()
+            .list_mail_rules(&account.id)
+            .unwrap()
+            .is_empty()
+    );
+
+    let bytes = export_backup_bytes(
+        &source,
+        &settings,
+        &*secrets,
+        PASSPHRASE,
+        false,
+        E2eeDocumentSource::ManualBackup,
+        Some(KdfParams::generate_fast_for_test().unwrap()),
+    )
+    .unwrap();
+
+    let (target_dir, mut target, target_settings, target_secrets) = fresh_reader();
+    let (outcome, _, _) = import_backup_bytes(
+        &mut target,
+        &target_settings,
+        &*target_secrets,
+        target_dir.path(),
+        &bytes,
+        VaultUnlock::Passphrase(PASSPHRASE),
+        PASSPHRASE,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+    assert!(
+        outcome.applied_records >= 2,
+        "draft rules should be counted"
+    );
+
+    let restored = target.list().unwrap();
+    assert_eq!(restored.len(), 1);
+    let rules = target.storage().list_mail_rules(&restored[0].id).unwrap();
+    assert_eq!(rules.len(), 2, "one draft rule per imported tag");
+
+    let targets: Vec<&str> = rules
+        .iter()
+        .flat_map(|r| r.actions.iter())
+        .filter(|a| a.kind == RuleActionKind::Tag)
+        .map(|a| a.target.as_str())
+        .collect();
+    assert!(targets.contains(&tag_a.id.as_str()));
+    assert!(targets.contains(&tag_b.id.as_str()));
+    for rule in &rules {
+        assert!(rule.conditions.is_empty(), "draft rules stay inert");
+        assert_eq!(rule.direction, crate::mail::rules::RuleDirection::Incoming);
+    }
+}
+
+#[test]
 fn recovery_phrase_previews_and_imports_a_backup_without_its_passphrase() {
     let (bytes, phrase) = archive_with_recovery_phrase();
     assert_eq!(phrase.split_whitespace().count(), 24);
@@ -253,4 +333,74 @@ fn a_malformed_phrase_names_the_recovery_key_not_the_passphrase() {
             "{bad:?}"
         );
     }
+}
+
+#[test]
+fn backup_restores_planner_items_with_their_source_email_link() {
+    use crate::mail::{CreatePlannerItemRequest, PlannerKind};
+
+    let dir = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let settings = SettingsStore::open(dir.path()).unwrap();
+    let account = service
+        .create(mailbox_request("planner@example.test"))
+        .unwrap();
+
+    let item = service
+        .storage_mut()
+        .create_planner_item(&CreatePlannerItemRequest {
+            kind: PlannerKind::Event,
+            title: "牙医预约".into(),
+            start_at: Some("2026-12-20T09:00:00Z".into()),
+            end_at: Some("2026-12-20T10:00:00Z".into()),
+            all_day: false,
+            remind_at: None,
+            location: Some("Clinic".into()),
+            url: Some("https://example.test/booking".into()),
+            notes: Some("带上保险卡".into()),
+            matched_text: Some("dentist appointment tomorrow".into()),
+            email_id: Some("source-mail-1".into()),
+            account_id: Some(account.id.clone()),
+        })
+        .unwrap();
+
+    let bytes = export_backup_bytes(
+        &service,
+        &settings,
+        &*secrets,
+        PASSPHRASE,
+        false,
+        E2eeDocumentSource::ManualBackup,
+        Some(KdfParams::generate_fast_for_test().unwrap()),
+    )
+    .unwrap();
+
+    let (target_dir, mut target, target_settings, target_secrets) = fresh_reader();
+    import_backup_bytes(
+        &mut target,
+        &target_settings,
+        &*target_secrets,
+        target_dir.path(),
+        &bytes,
+        VaultUnlock::Passphrase(PASSPHRASE),
+        PASSPHRASE,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+
+    let restored = target.storage().list_planner_items().unwrap();
+    assert_eq!(restored.len(), 1);
+    let restored = &restored[0];
+    assert_eq!(restored.id, item.id);
+    assert_eq!(restored.title, "牙医预约");
+    assert_eq!(restored.kind, PlannerKind::Event);
+    assert_eq!(restored.start_at.as_deref(), Some("2026-12-20T09:00:00Z"));
+    assert_eq!(restored.notes.as_deref(), Some("带上保险卡"));
+    assert_eq!(
+        restored.matched_text.as_deref(),
+        Some("dentist appointment tomorrow")
+    );
+    // The link back to the original message must survive a backup restore.
+    assert_eq!(restored.email_id.as_deref(), Some("source-mail-1"));
 }

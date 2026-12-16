@@ -5,6 +5,8 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Calendar03Icon,
+  CheckmarkCircle02Icon,
   Clock01Icon,
   Delete02Icon,
   File01Icon,
@@ -118,7 +120,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, onMarkScopeRead, tags = [] }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
@@ -196,6 +198,12 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         <RailItem icon={SentIcon} label={t('mail:sent')} active={isUnified('sent')} onClick={choose({ kind: 'unified', role: 'sent' })} />
         {onOpenContacts && (
           <RailItem icon={UserMultiple02Icon} label={t('mail:contactsView')} active={contactsActive} onClick={onOpenContacts} />
+        )}
+        {onOpenPlanner && (
+          <>
+            <RailItem icon={Calendar03Icon} label={t('mail:plannerSchedule')} active={plannerTab === 'event'} onClick={() => onOpenPlanner('event')} />
+            <RailItem icon={CheckmarkCircle02Icon} label={t('mail:plannerTodos')} active={plannerTab === 'task'} onClick={() => onOpenPlanner('task')} />
+          </>
         )}
         {outboxCount > 0 && (
           <RailItem

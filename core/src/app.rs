@@ -59,6 +59,8 @@ mod oauth;
 mod openpgp;
 mod organize;
 mod overview;
+mod planner;
+mod planner_reminders;
 mod rules;
 mod snooze;
 mod translation;
@@ -138,6 +140,7 @@ pub struct MailxCore {
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
     snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
     snooze: Arc<snooze::SnoozeManager>,
+    planner_reminders: Arc<planner_reminders::PlannerReminderManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
     settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
@@ -164,6 +167,7 @@ struct Closing {
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
     snooze: Arc<snooze::SnoozeManager>,
+    planner_reminders: Arc<planner_reminders::PlannerReminderManager>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     /// Where the background tasks run.
     runtime: Handle,
@@ -194,6 +198,7 @@ impl Drop for Closing {
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
         stopped.extend(self.snooze.shutdown());
+        stopped.extend(self.planner_reminders.shutdown());
         stopped.extend(self.e2ee_sync.shutdown());
         if !self.can_wait() {
             return;
@@ -264,6 +269,11 @@ impl MailxCore {
             events.clone(),
         ));
         let snooze = Arc::new(snooze::SnoozeManager::new(
+            &service,
+            runtime.clone(),
+            events.clone(),
+        ));
+        let planner_reminders = Arc::new(planner_reminders::PlannerReminderManager::new(
             &service,
             runtime.clone(),
             events.clone(),
@@ -369,6 +379,7 @@ impl MailxCore {
                 bodies: bodies.clone(),
                 previews: previews.clone(),
                 snooze: snooze.clone(),
+                planner_reminders: planner_reminders.clone(),
                 e2ee_sync: e2ee_sync.clone(),
                 runtime: runtime.clone(),
             }),
@@ -388,6 +399,7 @@ impl MailxCore {
             archive_undo: Arc::default(),
             snooze_undo: Arc::default(),
             snooze,
+            planner_reminders,
             oauth_sessions: Arc::default(),
             translation,
             settings: shared_settings,
@@ -450,6 +462,45 @@ impl MailxCore {
         if patch.now.is_some() {
             self.notify_e2ee_dirty(record_kinds::PREF_NOW, "singleton", false);
         }
+    }
+
+    /// Read-only handle to the shared settings store, for tools that must
+    /// merge into existing settings before writing a narrow change.
+    pub fn settings_store(&self) -> Result<Arc<SettingsStore>, AppError> {
+        self.settings
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::new(crate::ErrorCode::Internal))
+    }
+
+    /// Applies a narrow appearance change made by the built-in assistant.
+    ///
+    /// Only the supplied appearance fields are replaced; all other settings
+    /// are preserved. Persists through the shared settings store, marks the
+    /// appearance preference dirty for E2EE sync, and emits a settings-changed
+    /// event so the UI refetches and re-applies the theme.
+    pub fn apply_ai_appearance(
+        &self,
+        appearance: crate::AppearanceSettings,
+    ) -> Result<crate::SettingsSnapshot, AppError> {
+        let store = self
+            .settings
+            .read()
+            .map_err(|_| AppError::new(crate::ErrorCode::Internal))?
+            .clone();
+        let snapshot = store.patch(crate::SettingsPatch {
+            appearance: Some(appearance),
+            ..Default::default()
+        })?;
+        self.notify_settings_patch_dirty(&crate::SettingsPatch {
+            appearance: Some(crate::AppearanceSettings::default()),
+            ..Default::default()
+        });
+        self.events
+            .emit(&CoreEvent::SettingsChanged(crate::SettingsChanged {
+                revision: snapshot.revision,
+            }));
+        Ok(snapshot)
     }
 
     /// Called after saving profile definitions or slots, including account removal.

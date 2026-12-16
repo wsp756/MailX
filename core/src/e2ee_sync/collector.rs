@@ -18,6 +18,7 @@ use crate::accounts::AccountService;
 use crate::accounts::types::MailConnection;
 use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
+use crate::mail::PlannerItem;
 use crate::mail::rules::MailRule;
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
@@ -575,7 +576,7 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 3. Organize (Mail tags, sender rules & address-book contacts)
+    // 3. Organize (Mail tags, sender rules, address-book contacts & planner)
     if categories.organize {
         for tag in storage.export_synced_mail_tags()? {
             let bytes = serde_json::to_vec(&tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
@@ -607,6 +608,17 @@ pub(super) fn collect_local_records(
             let bytes =
                 serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id, bytes));
+        }
+        for mut item in storage.export_synced_planner_items()? {
+            // Planner entries may point at an account; publish the vault-side
+            // id so another device can remap it just like contacts. The email
+            // id stays as-is (messages themselves are not part of the vault).
+            if let Some(account_id) = item.account_id.as_deref() {
+                item.account_id = Some(map_account_id(account_id));
+            }
+            let bytes =
+                serde_json::to_vec(&item).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::PLANNER_ITEM.to_owned(), item.id, bytes));
         }
     }
 
@@ -1169,7 +1181,10 @@ fn apply_remote_winners_inner(
             record_kinds::SIGNATURE_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT => 4,
+            record_kinds::MAIL_TAG
+            | record_kinds::SENDER_RULE
+            | record_kinds::CONTACT
+            | record_kinds::PLANNER_ITEM => 4,
             record_kinds::MAIL_RULE => 5,
             k if k.starts_with("pref_") => 6,
             k if record_kinds::is_secret(k) => 7,
@@ -1528,6 +1543,24 @@ fn apply_remote_winners_inner(
                         }
                         Err(e) => return Err(e),
                     }
+                }
+            }
+            record_kinds::PLANNER_ITEM => {
+                if env.deleted {
+                    service.storage().delete_synced_planner_item(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut item: PlannerItem = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(account_id) = item.account_id.as_deref()
+                        && let Some(mapped) = account_id_remap.get(account_id)
+                    {
+                        item.account_id = Some(mapped.clone());
+                    }
+                    service
+                        .storage_mut()
+                        .apply_synced_planner_item(&item, &now)?;
+                    report.applied_records += 1;
                 }
             }
             record_kinds::PREF_GENERAL if !env.deleted => {

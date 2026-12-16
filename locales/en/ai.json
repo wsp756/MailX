@@ -124,6 +124,22 @@
       "accounts_list": { "running": "Looking at accounts…", "done": "Looked at accounts" },
       "mail_folders": { "running": "Looking at folders…", "done": "Looked at folders" },
       "tags_list": { "running": "Looking at tags…", "done": "Looked at tags" },
+      "planner_list": { "running": "Looking at events and to-dos…", "done": "Looked at events and to-dos" },
+      "planner_create": { "running": "Adding an event or to-do…", "done": "Added an event or to-do" },
+      "planner_update": { "running": "Editing an event or to-do…", "done": "Edited an event or to-do" },
+      "planner_delete": { "running": "Deleting an event or to-do…", "done": "Deleted an event or to-do" },
+      "rules_list": { "running": "Looking at mail rules…", "done": "Looked at mail rules" },
+      "rules_create": { "running": "Creating a mail rule…", "done": "Created a mail rule" },
+      "rules_update": { "running": "Editing a mail rule…", "done": "Edited a mail rule" },
+      "rules_delete": { "running": "Deleting a mail rule…", "done": "Deleted a mail rule" },
+      "rules_apply_history": { "running": "Applying rules to older mail…", "done": "Applied rules to older mail" },
+      "appearance_set": { "running": "Changing the appearance…", "done": "Changed the appearance" },
+      "contacts_create": { "running": "Adding a contact…", "done": "Added a contact" },
+      "contacts_update": { "running": "Editing a contact…", "done": "Edited a contact" },
+      "contacts_delete": { "running": "Deleting a contact…", "done": "Deleted a contact" },
+      "tags_create": { "running": "Creating a tag…", "done": "Created a tag" },
+      "tags_update": { "running": "Editing a tag…", "done": "Edited a tag" },
+      "tags_delete": { "running": "Deleting a tag…", "done": "Deleted a tag" },
       "draft_list": { "running": "Looking at drafts…", "done": "Looked at drafts" },
       "draft_read": { "running": "Looking at a draft…", "done": "Looked at a draft" },
       "outbox_read": { "running": "Looking at the outbox…", "done": "Looked at the outbox" },
@@ -158,7 +174,15 @@
         "refresh": "Refresh sync?",
         "draftCreate": "Create this draft?",
         "draftUpdate": "Change this draft?",
-        "draftDelete": "Delete this draft?"
+        "draftDelete": "Delete this draft?",
+        "plannerCreate": "Add this event or to-do?",
+        "plannerUpdate": "Change this event or to-do?",
+        "plannerDelete": "Delete this event or to-do?",
+        "rulesCreate": "Create this mail rule?",
+        "rulesUpdate": "Change this mail rule?",
+        "rulesDelete": "Delete this mail rule?",
+        "rulesApplyHistory": "Apply rules to older mail?",
+        "localWrite": "Change this local item?"
       },
       "action": {
         "send": "Send",
@@ -171,7 +195,15 @@
         "refresh": "Refresh",
         "draftCreate": "Create",
         "draftUpdate": "Change",
-        "draftDelete": "Delete"
+        "draftDelete": "Delete",
+        "plannerCreate": "Add",
+        "plannerUpdate": "Change",
+        "plannerDelete": "Delete",
+        "rulesCreate": "Create",
+        "rulesUpdate": "Change",
+        "rulesDelete": "Delete",
+        "rulesApplyHistory": "Apply",
+        "localWrite": "Change"
       },
       "field": {
         "from": "From",
@@ -184,7 +216,12 @@
         "scheduledAt": "Scheduled for",
         "emails": "Emails",
         "draft": "Draft",
-        "change": "Change"
+        "change": "Change",
+        "title": "Item",
+        "when": "When",
+        "itemKind": "Type",
+        "rule": "Rule",
+        "account": "Account"
       },
       "emailCount_one": "{{count}} email",
       "emailCount_other": "{{count}} emails",
@@ -202,6 +239,10 @@
         "unstar": "Remove the star",
         "addTags": "Add tags {{tags}}",
         "removeTags": "Remove tags {{tags}}",
+        "done": "Mark as done",
+        "undone": "Mark as not done",
+        "event": "Event",
+        "task": "To-do",
         "separator": ", "
       },
       "draftField": {
@@ -224,7 +265,9 @@
           "retrySend": "Approved · queued again",
           "cancelSend": "Approved · send cancelled",
           "organize": "Approved · done",
-          "draft": "Approved · draft updated"
+          "draft": "Approved · draft updated",
+          "planner": "Approved · events and to-dos updated",
+          "rules": "Approved · mail rules updated"
         },
         "denied": "Cancelled",
         "expired": "No answer"

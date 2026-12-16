@@ -34,6 +34,62 @@ fn found() -> HashMap<String, Candidate> {
     HashMap::from([("mail-5".into(), candidate)])
 }
 
+fn arrival(email_id: &str, sender: &str, subject: &str) -> NewMailMessage {
+    NewMailMessage {
+        email_id: email_id.into(),
+        from: MailAddress {
+            name: Some(sender.into()),
+            address: format!("{email_id}@example.test"),
+        },
+        subject: subject.into(),
+        received_at: "2026-11-13T10:00:00Z".into(),
+        is_priority: false,
+        in_main_list: true,
+    }
+}
+
+#[test]
+fn arrivals_from_separate_events_merge_without_duplicates_newest_first() {
+    let mut target = NewMail {
+        account_id: "account".into(),
+        account_name: "Personal".into(),
+        count: 2,
+        messages: vec![
+            arrival("mail-2", "Sender 2", "Message 2"),
+            arrival("mail-1", "Sender 1", "Message 1"),
+        ],
+    };
+    // A later event re-announces mail-2 and adds mail-3 (newest message first).
+    let incoming = NewMail {
+        count: 2,
+        messages: vec![
+            arrival("mail-3", "Sender 3", "Message 3"),
+            arrival("mail-2", "Sender 2", "Message 2"),
+        ],
+        ..target.clone()
+    };
+    merge_arrival(&mut target, incoming);
+    let ids: Vec<_> = target
+        .messages
+        .iter()
+        .map(|m| m.email_id.as_str())
+        .collect();
+    // Fresh arrivals lead; the duplicate mail-2 is not added again.
+    assert_eq!(ids, ["mail-3", "mail-2", "mail-1"]);
+    // Three unique arrivals, each counted once (not the raw 2 + 2 = 4).
+    assert_eq!(target.count, 3);
+}
+
+#[test]
+fn new_mail_digest_titles_with_account_and_folds_remaining() {
+    let (title, body) = super::super::new_mail_digest(&mail(), SupportedLocale::En);
+    assert_eq!(title, "Personal");
+    assert_eq!(body, "Sender 1: Message 1\nSender 2: Message 2\nand 3 more");
+    let (title, body) = super::super::new_mail_digest(&mail(), SupportedLocale::ZhCn);
+    assert_eq!(title, "Personal");
+    assert!(body.contains("还有 3 封"));
+}
+
 #[test]
 fn code_beyond_the_old_three_message_limit_has_its_own_notice() {
     let deliveries = plan_batch(
@@ -53,7 +109,15 @@ fn code_beyond_the_old_three_message_limit_has_its_own_notice() {
     );
     assert!(deliveries[0].shown.title.contains("Personal"));
     assert_eq!(deliveries[0].code.as_ref().unwrap().code, "001234");
-    assert!(deliveries[1].shown.body.starts_with("4 new messages"));
+    // Ordinary arrivals fold into a two-line digest under the account title.
+    assert_eq!(deliveries[1].shown.title, "Personal");
+    assert!(
+        deliveries[1]
+            .shown
+            .body
+            .starts_with("Sender 1: Message 1\nSender 2: Message 2")
+    );
+    assert!(deliveries[1].shown.body.contains("and 2 more"));
     assert!(!deliveries[1].shown.body.contains("Sender 5"));
     assert!(deliveries[1].code.is_none());
 }
@@ -84,7 +148,7 @@ fn final_settings_and_focus_can_suppress_completed_detection() {
             let deliveries = plan_batch(&mail(), &settings, false, SupportedLocale::En, &found());
             assert_eq!(deliveries.len(), 1);
             assert!(deliveries[0].code.is_none());
-            assert!(deliveries[0].shown.body.starts_with("4 new messages"));
+            assert!(deliveries[0].shown.body.contains("and 2 more"));
         }
     }
     let all_muted = NotificationSettings {
@@ -114,7 +178,14 @@ fn failures_and_ambiguous_results_use_one_ordinary_notification() {
         &HashMap::new(),
     );
     assert_eq!(deliveries.len(), 1);
-    assert!(deliveries[0].shown.body.starts_with("5 new messages"));
+    assert_eq!(deliveries[0].shown.title, "Personal");
+    assert!(
+        deliveries[0]
+            .shown
+            .body
+            .starts_with("Sender 1: Message 1\nSender 2: Message 2")
+    );
+    assert!(deliveries[0].shown.body.contains("and 3 more"));
     assert!(deliveries[0].code.is_none());
 }
 

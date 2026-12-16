@@ -74,6 +74,10 @@ import type {
   MailTag,
   CreateMailTagRequest,
   UpdateMailTagRequest,
+  PlannerChanged,
+  PlannerItem,
+  CreatePlannerItemRequest,
+  UpdatePlannerItemRequest,
   SetEmailTagsRequest,
   SetEmailTagsOutcome,
   MailRule,
@@ -397,6 +401,14 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
+  /** Lists local calendar events and to-dos across all accounts. */
+  listPlannerItems(): Promise<PlannerItem[]>
+  /** Adds a calendar event or to-do to the local planner. */
+  createPlannerItem(request: CreatePlannerItemRequest): Promise<PlannerItem>
+  /** Edits a local planner item (title, schedule, done state). */
+  updatePlannerItem(request: UpdatePlannerItemRequest): Promise<PlannerItem>
+  /** Deletes a local planner item. */
+  deletePlannerItem(id: string): Promise<void>
   /** Lists automatic mail rules for an account. */
   listMailRules(accountId: string): Promise<MailRule[]>
   /** Creates an automatic mail rule. */
@@ -913,6 +925,8 @@ export interface MailxClient {
   e2eeSyncResetPassphrase(request: E2eeResetPassphraseRequest): Promise<E2eeSyncStatus>
   e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
   onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
+  /** Local planner items changed by the agent, MCP or another view; refetch lists. */
+  onPlannerChanged(listener: (changed: PlannerChanged) => void): () => void
   /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
   e2eeBackupExport(request: E2eeBackupExportRequest): Promise<LocalSaveOutcome>
   /** Desktop native open dialog: stages a `.mailxbak` file behind an opaque token. */

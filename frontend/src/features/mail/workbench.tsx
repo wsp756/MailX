@@ -48,7 +48,8 @@ import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
-import { OPEN_UNREAD_EVENT } from './mail-navigation'
+import { OPEN_UNREAD_EVENT, OPEN_EMAIL_BY_ID_EVENT, type OpenEmailByIdRequest } from './mail-navigation'
+import { PlannerPage } from './planner-page'
 import { AddressBookDialog } from './address-book-dialog'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
@@ -1166,6 +1167,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     return true
   }, [exitSelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
+  // Planner items ask the workbench to reveal their source email through the
+  // same path a desktop notification uses.
+  useEffect(() => {
+    const openFromPlanner = (event: Event) => {
+      const { accountId, emailId } = (event as CustomEvent<OpenEmailByIdRequest>).detail
+      openNotification({ accountId, emailId })
+    }
+    window.addEventListener(OPEN_EMAIL_BY_ID_EVENT, openFromPlanner)
+    return () => window.removeEventListener(OPEN_EMAIL_BY_ID_EVENT, openFromPlanner)
+  }, [openNotification])
   useEffect(() => {
     let active = true
     const ready = () => { if (active) setNotificationListenerReady(true) }
@@ -2174,6 +2185,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     onSelect: selectMailbox,
     onOpenContacts: () => setContactsOpen(true),
     contactsActive: contactsOpen,
+    onOpenPlanner: (tab: 'event' | 'task') => selectMailbox({ kind: 'planner', tab }),
+    plannerTab: activeMailbox.kind === 'planner' ? activeMailbox.tab : null,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
@@ -2336,6 +2349,8 @@ export function Workbench({ client }: { client: MailxClient }) {
             verification={verification ?? NO_VERIFICATION_CODES}
           />
           )}</ReaderAddons>
+        ) : activeMailbox.kind === 'planner' && layoutReady ? (
+          <PlannerPage client={client} tab={activeMailbox.tab} />
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
           <div className="min-h-0 flex-1 bg-mail-list" />

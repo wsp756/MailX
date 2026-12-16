@@ -2230,7 +2230,8 @@ impl Storage {
         let name = payload.name.trim();
         if !valid_id(&payload.id)
             || !(1..=64).contains(&name.chars().count())
-            || payload.conditions.is_empty()
+            // Empty conditions are valid for the inert draft rules seeded from
+            // legacy backups; `rule_matches` never fires them until edited.
             || payload.conditions.len() > 16
             || payload.actions.is_empty()
             || payload.actions.len() > 16

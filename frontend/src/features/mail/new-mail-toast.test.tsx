@@ -53,17 +53,18 @@ describe('new mail toast', () => {
     expect(screen.getByText('周会纪要')).toBeTruthy()
   })
 
-  it('lists two arrivals in full and only collapses from the third onward', async () => {
+  it('lists three arrivals in full and only collapses from the fourth onward', async () => {
     const { client, emit } = setup()
     await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
-    emit(arrival(Array.from({ length: 2 }, (_, index) => message(`s${index}`, `列表${index}`, `列表主题${index}`))))
+    emit(arrival(Array.from({ length: 3 }, (_, index) => message(`s${index}`, `列表${index}`, `列表主题${index}`))))
 
     expect(await screen.findByText('列表0')).toBeTruthy()
     expect(screen.getByText('列表1')).toBeTruthy()
+    expect(screen.getByText('列表2')).toBeTruthy()
     expect(screen.queryByText(/全部未读/)).toBeNull()
   })
 
-  it('keeps two rows and offers a tap to the whole unread list', async () => {
+  it('keeps three rows and offers a tap to the whole unread list', async () => {
     const dispatched = vi.spyOn(window, 'dispatchEvent')
     const { client, emit } = setup()
     await waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
@@ -72,7 +73,8 @@ describe('new mail toast', () => {
 
     expect(await screen.findByText('发件人0')).toBeTruthy()
     expect(screen.getByText('发件人1')).toBeTruthy()
-    expect(screen.queryByText('发件人2')).toBeNull()
+    expect(screen.getByText('发件人2')).toBeTruthy()
+    expect(screen.queryByText('发件人3')).toBeNull()
     expect(screen.getByRole('button', { name: '全部未读：6条' })).toBeTruthy()
 
     await userEvent.click(screen.getByRole('button', { name: '全部未读：6条' }))
@@ -89,8 +91,7 @@ describe('new mail toast', () => {
 
     expect(await screen.findByText('发件人0')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: '全部标为已读' }))
-    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e2', 'read', true))
-    expect(client.setFlag).toHaveBeenCalledWith('e3', 'read', true)
+    await waitFor(() => expect(client.setFlag).toHaveBeenCalledWith('e3', 'read', true))
     expect(client.setFlag).toHaveBeenCalledWith('e4', 'read', true)
     expect(client.setFlag).toHaveBeenCalledWith('e5', 'read', true)
   })

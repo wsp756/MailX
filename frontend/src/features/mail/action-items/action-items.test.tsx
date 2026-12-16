@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { testClient } from '@/features/accounts/test-fixtures'
 import type { DetectedActionItem, EmailSummary } from '@/generated/accounts'
@@ -134,6 +134,32 @@ describe('ActionItems UI', () => {
     await userEvent.click(screen.getByRole('button', { name: '复制待办文本' }))
     expect(client.copyActionItemText).toHaveBeenCalledOnce()
     expect(onAdded).toHaveBeenCalledWith('ai:event:2026-12-03:abc')
+  })
+
+  it('adds an AI action item to the local MailX planner with source email', async () => {
+    const client = testClient()
+    const onAdded = vi.fn()
+    const onClose = vi.fn()
+    render(
+      <ActionItemDialog
+        client={client}
+        emailSummary={SAMPLE_SUMMARY}
+        item={makeItem()}
+        onClose={onClose}
+        onAdded={onAdded}
+      />,
+    )
+    const button = screen.getByRole('button', { name: '添加到 MailX 日程/待办' })
+    expect(button).toBeInTheDocument()
+    await userEvent.click(button)
+    expect(client.createPlannerItem).toHaveBeenCalledOnce()
+    const request = (client.createPlannerItem as ReturnType<typeof vi.fn>).mock.calls[0][0]
+    expect(request.kind).toBe('event')
+    expect(request.title).toBeTruthy()
+    expect(request.emailId).toBe('email-1')
+    expect(request.accountId).toBe('acc-1')
+    expect(onAdded).toHaveBeenCalled()
+    expect(onClose).toHaveBeenCalled()
   })
 
   it('shows a gentle empty-result notice with re-extract and close actions', async () => {

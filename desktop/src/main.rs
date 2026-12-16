@@ -323,6 +323,15 @@ fn main() {
                             );
                         }
                     }
+                    mailx_core::CoreEvent::SettingsChanged(change) => {
+                        let _ = handle.emit("mailx://settings-changed", change);
+                    }
+                    mailx_core::CoreEvent::PlannerReminder(due) => {
+                        notifications::planner_reminder(&handle, due.clone());
+                    }
+                    mailx_core::CoreEvent::PlannerChanged(change) => {
+                        let _ = handle.emit(event.wire_name(), change);
+                    }
                 });
             let events: mailx_core::Events = if let Ok(path) = &data_dir {
                 let diagnostics = diagnostics::Diagnostics::start(path);
@@ -460,6 +469,10 @@ fn main() {
             commands::local_rules_set_enabled,
             commands::local_rules_reorder,
             commands::local_rules_apply_history,
+            commands::planner_list,
+            commands::planner_create,
+            commands::planner_update,
+            commands::planner_delete,
             commands::local_ab_list,
             commands::local_ab_create,
             commands::local_ab_update,
