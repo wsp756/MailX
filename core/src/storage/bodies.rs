@@ -10,8 +10,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
+use chrono::{SecondsFormat, TimeDelta, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -37,6 +39,7 @@ pub(crate) struct BodyIdentity {
     pub uid_validity: u32,
     pub uid: u32,
     pub size: Option<u64>,
+    pub has_attachment: bool,
 }
 
 impl BodyIdentity {
@@ -67,6 +70,7 @@ pub(crate) struct CachedBody {
     pub rendered: Rendered,
     pub sanitizer_version: u32,
     pub authoritative: bool,
+    pub is_partial: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,7 +88,7 @@ pub(crate) const ORPHAN_QUARANTINE_RETENTION_DAYS: i64 = 30;
 pub(crate) struct BlobStore {
     root: Arc<PathBuf>,
     // A clone shares this lock. It serializes short atomic file operations, not
-    // network requests or MIME parsing, and is never acquired under service.
+    // network requests or MIME parsing. Never acquire the service lock while holding it.
     files: Arc<Mutex<()>>,
     /// In-memory LRU cache for recently read blobs. Keyed by sha256 hex string.
     /// Bounded by total bytes; least-recently-used entries are evicted when full.
@@ -242,7 +246,7 @@ impl BlobStore {
         match fs::symlink_metadata(&destination) {
             Ok(_) => {
                 // Never reuse a corrupt or redirected file as a ready cache.
-                self.read_checked(&reference, MAX_MESSAGE_BYTES)?;
+                self.read_checked(&reference, MAX_MESSAGE_BYTES, true)?;
                 return Ok(reference);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -280,7 +284,7 @@ impl BlobStore {
         limit: usize,
     ) -> Result<Vec<u8>, AppError> {
         let _files = self.files.lock().map_err(|_| storage_error())?;
-        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES))
+        self.read_checked(reference, limit.min(MAX_MESSAGE_BYTES), false)
     }
 
     /// Best-effort bounded read of a blob's leading bytes (for lazy header inspection
@@ -319,7 +323,12 @@ impl BlobStore {
     /// least-recently-used entries are evicted until the budget is met again.
     const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024; // 64 MB
 
-    fn read_checked(&self, reference: &StoredBlob, limit: usize) -> Result<Vec<u8>, AppError> {
+    fn read_checked(
+        &self,
+        reference: &StoredBlob,
+        limit: usize,
+        reuse: bool,
+    ) -> Result<Vec<u8>, AppError> {
         if !valid_hash(&reference.sha256) || reference.size > limit as u64 {
             return Err(storage_error());
         }
@@ -340,9 +349,13 @@ impl BlobStore {
         {
             return Err(storage_error());
         }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(reuse)
+            .open(&path)
+            .map_err(|_| storage_error())?;
         let mut raw = Vec::with_capacity(reference.size as usize);
-        File::open(&path)
-            .map_err(|_| storage_error())?
+        (&file)
             .take(limit as u64 + 1)
             .read_to_end(&mut raw)
             .map_err(|_| storage_error())?;
@@ -358,6 +371,11 @@ impl BlobStore {
             raw.clone(),
             Self::MAX_CACHE_BYTES,
         );
+        if reuse {
+            // A writer can reuse a retired hash before it publishes a DB reference.
+            file.set_modified(SystemTime::now())
+                .map_err(|_| storage_error())?;
+        }
         Ok(raw)
     }
 
@@ -366,6 +384,34 @@ impl BlobStore {
     #[cfg(test)]
     pub(crate) fn clear_cache(&self) {
         self.cache.lock().unwrap().clear();
+    }
+
+    /// Called with the service lock held, after checking the hash and its DB references.
+    fn remove_retired(&self, hash: &str, cutoff: SystemTime) -> Result<bool, AppError> {
+        let _files = self.files.lock().map_err(|_| storage_error())?;
+        check_directory(&self.root)?;
+        let shard = self.root.join(&hash[..2]);
+        let path = shard.join(hash);
+        match fs::symlink_metadata(&shard) {
+            Ok(meta) if meta.is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            _ => return Err(storage_error()),
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if meta.modified().map_err(|_| storage_error())? > cutoff {
+                    return Ok(false);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            _ => return Err(storage_error()),
+        }
+        match fs::remove_file(path) {
+            Ok(()) => sync_directory(&shard)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(storage_error()),
+        }
+        Ok(true)
     }
 
     /// Startup only, while Storage owns the data-directory instance lock and
@@ -604,7 +650,7 @@ pub(super) fn retire_blob_hashes<'a>(
 }
 
 const BODY_IDENTITY: &str = "SELECT m.id, m.account_id, m.mailbox_source_id, a.revision,
-    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size
+    m.folder_id, f.remote_name, m.uid_validity, m.uid, m.size, m.has_attachment
     FROM messages m
     JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
     JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
@@ -631,6 +677,7 @@ fn read_local_identity(db: &Connection, outbox_id: &str) -> Result<Option<BodyId
                     remote_name: row.get(4)?,
                     uid_validity: 0,
                     uid: 0,
+                    has_attachment: false,
                     size: row
                         .get::<_, Option<i64>>(5)?
                         .and_then(|value| u64::try_from(value).ok()),
@@ -658,6 +705,7 @@ pub(super) fn read_identity(
                 remote_name: row.get(5)?,
                 uid_validity: row.get(6)?,
                 uid: row.get(7)?,
+                has_attachment: row.get(9)?,
                 size: row
                     .get::<_, Option<i64>>(8)?
                     .map(|value| {
@@ -721,8 +769,47 @@ fn can_fetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<boo
                 Ok(code.is_retryable())
             }
         },
+        "ready" => body_is_partial_in(conn, identity),
         _ => Ok(false),
     }
+}
+
+fn can_refetch_remote_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+        return Ok(false);
+    }
+    let profile = match Storage::account_backend_in(conn, &identity.account_id) {
+        Ok(profile) => profile,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !profile.capabilities.supports_on_demand_body {
+        return Ok(false);
+    }
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT sync_link_state, body_retention FROM messages WHERE id = ?1",
+            [&identity.message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((link_raw, retention_raw)) = row else {
+        return Ok(false);
+    };
+    let link = SyncLinkState::from_db_str(&link_raw)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    let retention = BodyRetention::from_db_str(&retention_raw)
+        .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+    Ok(link == SyncLinkState::Linked && retention != BodyRetention::Authoritative)
+}
+
+fn body_is_partial_in(conn: &Connection, identity: &BodyIdentity) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM message_bodies b JOIN messages m ON m.id = b.message_id
+         WHERE b.message_id = ?1 AND m.body_state = 'ready' AND b.is_partial = 1)",
+        [&identity.message_id],
+        |row| row.get(0),
+    )?)
 }
 
 impl Storage {
@@ -841,6 +928,22 @@ impl Storage {
         can_fetch_remote_in(&self.db, identity)
     }
 
+    pub(crate) fn body_can_refetch_remote(
+        &self,
+        identity: &BodyIdentity,
+    ) -> Result<bool, AppError> {
+        if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
+            return Ok(false);
+        }
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
+        can_refetch_remote_in(&self.db, identity)
+    }
+
     pub(crate) fn body_begin(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
         if !self
             .account_capabilities(&identity.account_id)?
@@ -862,6 +965,33 @@ impl Storage {
                     OR (body_state = 'failed'
                         AND (body_failure IS NULL
                              OR body_failure NOT IN ('tooLarge', 'corrupt', 'stale'))))",
+            [&identity.message_id],
+        )? > 0;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Transitions a non-ready remote-linked message to `fetching` for a manual
+    /// reload, allowing retries even after prior `stale` / `tooLarge` failures.
+    pub(crate) fn body_begin_force(&mut self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !self
+            .account_capabilities(&identity.account_id)?
+            .supports_on_demand_body
+        {
+            return Ok(false);
+        }
+        let tx = self.db.transaction()?;
+        if !current(&tx, identity)? {
+            return Ok(false);
+        }
+        if !can_refetch_remote_in(&tx, identity)? {
+            return Ok(false);
+        }
+        let changed = tx.execute(
+            "UPDATE messages SET body_state = 'fetching', body_failure = NULL
+             WHERE id = ?1 AND sync_link_state = 'linked'
+               AND body_retention <> 'authoritative'
+               AND body_state IN ('missing', 'fetching', 'failed')",
             [&identity.message_id],
         )? > 0;
         tx.commit()?;
@@ -921,6 +1051,13 @@ impl Storage {
         Ok(changed)
     }
 
+    pub(crate) fn body_is_partial(&self, identity: &BodyIdentity) -> Result<bool, AppError> {
+        if !current(&self.db, identity)? {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        body_is_partial_in(&self.db, identity)
+    }
+
     pub(crate) fn body_cache(
         &self,
         identity: &BodyIdentity,
@@ -935,6 +1072,7 @@ impl Storage {
                 rendered,
                 sanitizer_version: SANITIZER_VERSION,
                 authoritative: true,
+                is_partial: false,
             }));
         }
         let result = self
@@ -942,7 +1080,7 @@ impl Storage {
             .query_row(
                 "SELECT b.raw_sha256, b.raw_size, b.plain_text, b.sanitized_html,
                 b.sanitizer_version, b.links, b.remote_images_blocked, b.truncated,
-                m.body_retention
+                m.body_retention, b.is_partial
              FROM message_bodies b JOIN messages m ON m.id = b.message_id
              WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
@@ -959,6 +1097,7 @@ impl Storage {
                         row.get::<_, u32>(6)?,
                         row.get::<_, bool>(7)?,
                         row.get::<_, String>(8)?,
+                        row.get::<_, bool>(9)?,
                     ))
                 },
             )
@@ -972,6 +1111,7 @@ impl Storage {
             remote_images_blocked,
             truncated,
             retention_raw,
+            is_partial,
         )) = result
         else {
             return Ok(None);
@@ -1010,6 +1150,7 @@ impl Storage {
             },
             sanitizer_version,
             authoritative: retention == BodyRetention::Authoritative,
+            is_partial,
         }))
     }
 
@@ -1022,32 +1163,67 @@ impl Storage {
         &self,
         identity: &BodyIdentity,
     ) -> Result<Option<(StoredBlob, u32)>, AppError> {
+        Ok(self
+            .body_stamp_with_upgrade(identity)?
+            .map(|(raw, version, _)| (raw, version)))
+    }
+
+    /// Returns `(current_raw, sanitizer_version, upgraded_from_partial_raw)`
+    /// for a ready body. `upgraded_from_partial_raw` is populated only when a
+    /// partial cache (`is_partial = 1`) was transparently upgraded to a full
+    /// MIME cache (`is_partial = 0`) with identical sanitized HTML and links, so
+    /// already-open reader bindings survive attachment downloads.
+    pub(crate) fn body_stamp_with_upgrade(
+        &self,
+        identity: &BodyIdentity,
+    ) -> Result<Option<(StoredBlob, u32, Option<StoredBlob>)>, AppError> {
         if !current(&self.db, identity)? {
             return Err(AppError::new(ErrorCode::NotFound));
         }
         if identity.message_id.starts_with(LOCAL_SENT_PREFIX) {
-            return Ok(Some((self.local_snapshot(identity)?, SANITIZER_VERSION)));
+            return Ok(Some((
+                self.local_snapshot(identity)?,
+                SANITIZER_VERSION,
+                None,
+            )));
         }
         let raw = self
             .db
             .query_row(
-                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version FROM message_bodies b
-             JOIN messages m ON m.id = b.message_id
-             WHERE b.message_id = ?1 AND m.body_state = 'ready'",
+                "SELECT b.raw_sha256, b.raw_size, b.sanitizer_version,
+                        b.upgraded_from_sha256, b.upgraded_from_size
+                 FROM message_bodies b
+                 JOIN messages m ON m.id = b.message_id
+                 WHERE b.message_id = ?1 AND m.body_state = 'ready'",
                 [&identity.message_id],
                 |row| {
+                    let upgraded_sha: Option<String> = row.get(3)?;
+                    let upgraded_size: Option<i64> = row.get(4)?;
+                    let upgraded = match (upgraded_sha, upgraded_size) {
+                        (Some(sha256), Some(size)) => Some(StoredBlob {
+                            sha256,
+                            size: u64::try_from(size)
+                                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(4, size))?,
+                        }),
+                        _ => None,
+                    };
                     Ok((
                         StoredBlob {
                             sha256: row.get(0)?,
                             size: unsigned(row, 1)?,
                         },
                         row.get(2)?,
+                        upgraded,
                     ))
                 },
             )
             .optional()?;
-        if raw.as_ref().is_some_and(|(raw, _version)| {
-            !valid_hash(&raw.sha256) || raw.size > MAX_MESSAGE_BYTES as u64
+        if raw.as_ref().is_some_and(|(raw, _version, upgraded)| {
+            !valid_hash(&raw.sha256)
+                || raw.size > MAX_MESSAGE_BYTES as u64
+                || upgraded
+                    .as_ref()
+                    .is_some_and(|u| !valid_hash(&u.sha256) || u.size > MAX_MESSAGE_BYTES as u64)
         }) {
             return Err(AppError::new(ErrorCode::StorageIncompatible));
         }
@@ -1174,11 +1350,22 @@ impl Storage {
 
     /// `blob` has already been durably written outside the service lock. A failed
     /// identity check or transaction leaves only an unreferenced startup-GC blob.
+    #[allow(dead_code)]
     pub(crate) fn body_commit(
         &mut self,
         identity: &BodyIdentity,
         blob: &StoredBlob,
         rendered: &Rendered,
+    ) -> Result<bool, AppError> {
+        self.body_commit_download(identity, blob, rendered, false)
+    }
+
+    pub(crate) fn body_commit_download(
+        &mut self,
+        identity: &BodyIdentity,
+        blob: &StoredBlob,
+        rendered: &Rendered,
+        is_partial: bool,
     ) -> Result<bool, AppError> {
         if !valid_hash(&blob.sha256) || blob.size > MAX_MESSAGE_BYTES as u64 {
             return Err(storage_error());
@@ -1198,29 +1385,62 @@ impl Storage {
             return Ok(false);
         }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let previous_sha: Option<String> = tx
+        let previous: Option<(String, i64, bool, Option<String>, String, u32)> = tx
             .query_row(
-                "SELECT raw_sha256 FROM message_bodies WHERE message_id = ?1",
+                "SELECT raw_sha256, raw_size, is_partial, sanitized_html, links, sanitizer_version
+                 FROM message_bodies WHERE message_id = ?1",
                 [&identity.message_id],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                    ))
+                },
             )
             .optional()?;
-        if let Some(prev) = previous_sha.as_deref()
-            && prev != blob.sha256
+        let mut preserved_partial: Option<(String, i64)> = None;
+        if let Some((
+            prev_sha,
+            prev_size,
+            prev_is_partial,
+            prev_sanitized_html,
+            prev_links,
+            prev_sanitizer_version,
+        )) = previous
+            && prev_sha != blob.sha256
         {
-            retire_blob_hashes(&tx, [prev], "body_replace", &now)?;
+            retire_blob_hashes(&tx, [prev_sha.as_str()], "body_replace", &now)?;
+            if prev_is_partial
+                && !is_partial
+                && prev_sanitizer_version == SANITIZER_VERSION
+                && prev_sanitized_html == rendered.sanitized_html
+                && prev_links == links
+            {
+                preserved_partial = Some((prev_sha, prev_size));
+            }
         }
+        let (upgraded_from_sha256, upgraded_from_size) = match &preserved_partial {
+            Some((sha, size)) => (Some(sha.as_str()), Some(*size)),
+            None => (None, None),
+        };
         tx.execute(
             "INSERT INTO message_bodies
                 (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
-                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 sanitizer_version, links, remote_images_blocked, truncated, fetched_at,
+                 is_partial, upgraded_from_sha256, upgraded_from_size)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(message_id) DO UPDATE SET
                 raw_sha256=excluded.raw_sha256, raw_size=excluded.raw_size,
                 plain_text=excluded.plain_text, sanitized_html=excluded.sanitized_html,
                 sanitizer_version=excluded.sanitizer_version, links=excluded.links,
                 remote_images_blocked=excluded.remote_images_blocked,
-                truncated=excluded.truncated",
+                truncated=excluded.truncated, is_partial=excluded.is_partial,
+                upgraded_from_sha256=excluded.upgraded_from_sha256,
+                upgraded_from_size=excluded.upgraded_from_size",
             params![
                 identity.message_id,
                 blob.sha256,
@@ -1231,9 +1451,25 @@ impl Storage {
                 links,
                 rendered.remote_images_blocked,
                 rendered.truncated,
-                now
+                now,
+                is_partial,
+                upgraded_from_sha256,
+                upgraded_from_size,
             ],
         )?;
+        if let Some((prev_sha, _)) = &preserved_partial {
+            tx.execute(
+                "UPDATE message_translations
+                 SET raw_sha256 = ?2
+                 WHERE message_id = ?1 AND raw_sha256 = ?3 AND sanitizer_version = ?4",
+                params![
+                    identity.message_id,
+                    blob.sha256,
+                    prev_sha,
+                    SANITIZER_VERSION
+                ],
+            )?;
+        }
         tx.execute(
             "DELETE FROM message_parts WHERE message_id = ?1",
             [&identity.message_id],
@@ -1269,6 +1505,47 @@ impl Storage {
         super::search_index::refresh_message(&tx, &identity.message_id)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Prunes a bounded batch while the service lock serializes DB publication.
+    /// A recent file write or reuse gets the same grace period as a retirement.
+    pub fn prune_retired_blobs(&self, min_age_secs: i64, limit: usize) -> Result<usize, AppError> {
+        let Some(cutoff) = TimeDelta::try_seconds(min_age_secs.max(0))
+            .and_then(|age| Utc::now().checked_sub_signed(age))
+        else {
+            return Ok(0);
+        };
+        let cutoff_rfc3339 = cutoff.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut candidates = self.db.prepare_cached(
+            "SELECT DISTINCT r.raw_sha256 FROM blob_retirements r
+             WHERE r.retired_at <= ?1
+               AND length(r.raw_sha256) = 64 AND r.raw_sha256 NOT GLOB '*[^0-9a-f]*'
+               AND NOT EXISTS (SELECT 1 FROM blob_retirements newer
+                   WHERE newer.raw_sha256 = r.raw_sha256 AND newer.retired_at > ?1)
+               AND NOT EXISTS (SELECT 1 FROM message_bodies b WHERE b.raw_sha256 = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM draft_attachments a WHERE a.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM signature_images i WHERE i.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM template_files t WHERE t.blob_hash = r.raw_sha256)
+               AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.snapshot_hash = r.raw_sha256)
+             LIMIT ?2",
+        )?;
+        let hashes = candidates
+            .query_map(
+                params![cutoff_rfc3339, i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| row.get::<_, String>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut delete = self.db.prepare_cached(
+            "DELETE FROM blob_retirements WHERE raw_sha256 = ?1 AND retired_at <= ?2",
+        )?;
+        let mut pruned = 0;
+        for hash in hashes {
+            if valid_hash(&hash) && self.blobs.remove_retired(&hash, cutoff.into())? {
+                delete.execute(params![hash, cutoff_rfc3339])?;
+                pruned += 1;
+            }
+        }
+        Ok(pruned)
     }
 
     /// Called exactly once by open(), before any service/worker exists.
@@ -1382,3 +1659,73 @@ impl Storage {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_prune_respects_retirement_age_file_reuse_and_live_references() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Storage::open(directory.path()).unwrap();
+        let account = store.ensure_local_account().unwrap();
+        let now = Utc::now();
+        let old = now - TimeDelta::minutes(10);
+        let retired = store.blobs.put(b"old orphan").unwrap();
+        let fresh = store.blobs.put(b"newly retired").unwrap();
+        let reused = store.blobs.put(b"recently reused").unwrap();
+        let live = store.blobs.put(b"outbox snapshot").unwrap();
+        let missing = "f".repeat(64);
+        for (hash, retired_at) in [
+            (&retired.sha256, old),
+            (&fresh.sha256, now),
+            (&reused.sha256, old),
+            (&live.sha256, old),
+            (&missing, old),
+        ] {
+            store.db.execute(
+                "INSERT INTO blob_retirements (raw_sha256, reason, retired_at) VALUES (?1, 'test', ?2)",
+                params![hash, retired_at.to_rfc3339_opts(SecondsFormat::Millis, true)],
+            ).unwrap();
+        }
+        let path = |blob: &StoredBlob| store.blobs.root.join(&blob.sha256[..2]).join(&blob.sha256);
+        for blob in [&retired, &fresh, &reused, &live] {
+            OpenOptions::new()
+                .write(true)
+                .open(path(blob))
+                .unwrap()
+                .set_modified(old.into())
+                .unwrap();
+        }
+        assert_eq!(store.blobs.put(b"recently reused").unwrap(), reused);
+        store.db.execute(
+            "INSERT INTO outbox(id, account_id, client_mutation_id, queue_canonical, message_id,
+                 snapshot_hash, snapshot_size, envelope, subject, recipients_preview, recipient_count,
+                 state, not_before, first_queued_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '{}', '<a@example.invalid>', ?4, ?5, '{}', 'hi',
+                     '[]', 1, 'queued', 't', 't', 't', 't')",
+            params![Uuid::new_v4().to_string(), account, Uuid::new_v4().to_string(),
+                    live.sha256, i64::try_from(live.size).unwrap()],
+        ).unwrap();
+
+        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 2);
+        assert_eq!(store.prune_retired_blobs(300, 100).unwrap(), 0);
+        assert!(!path(&retired).exists());
+        let has_ticket = |hash: &str| {
+            store
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM blob_retirements WHERE raw_sha256 = ?1)",
+                    [hash],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap()
+        };
+        assert!(!has_ticket(&retired.sha256));
+        assert!(!has_ticket(&missing));
+        for blob in [&fresh, &reused, &live] {
+            assert!(path(blob).is_file());
+            assert!(has_ticket(&blob.sha256));
+        }
+    }
+}

@@ -13,6 +13,52 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-16
+
+### 🚀 Feature
+
+- Add a native Microsoft Graph backend for new Outlook and Microsoft 365 browser and device-code sign-ins over HTTPS, removing the need to manually enable IMAP in Outlook Web or connect over ports 993/587 while keeping existing IMAP OAuth accounts working. / 为新添加的 Outlook 与 Microsoft 365 浏览器及设备码登录新增原生 Microsoft Graph 后端（全程走 HTTPS 443），无需在网页版手动开启 IMAP 或依赖 993/587 端口，同时完整兼容已有 IMAP OAuth 账号。 ([#583](https://github.com/GuqierMcl/MailX/pull/583))
+- Support creating folders and subfolders, renaming, and deleting folders (moving mail to Trash or deleting permanently) across local folders and supported IMAP and Exchange accounts, add "New folder…" inside "Move to…", support "Empty Trash…" and "Empty Junk…", and add the `mailx_mail_folder_create` MCP tool. / 支持在本地文件夹及受支持的 IMAP 与 Exchange 账号中新建文件夹与子文件夹、重命名和删除文件夹（可选择先移至废纸篓或直接永久删除），在「移动到…」选择器内支持直接「新建文件夹…」，新增「清空废纸篓…」与「清空垃圾邮件…」操作，并提供 `mailx_mail_folder_create` MCP 工具。 ([#589](https://github.com/GuqierMcl/MailX/pull/589))
+- Add a unified right-click context menu inside message bodies (HTML, plain text, and OpenPGP-decrypted messages) with quick message actions, selected-text actions ("Reply quoting selection", "Search mail", and "Ask AI Assistant"), and image actions ("View image", "Copy image", "Save image as…", and zero-network "Copy image link"). / 全面升级阅读区邮件正文（含 HTML、纯文本与 OpenPGP 解密正文）的右键上下文菜单，支持空白处快捷邮件操作、划选文字后「引用所选内容回复」「在邮件中搜索」与带入摘录「询问 AI 助手」，以及图片右键查看、复制、另存为和零联网「复制图片链接」。 ([#587](https://github.com/GuqierMcl/MailX/pull/587))
+- Highlight matching search keywords across sender, subject, and preview or matched body snippets on message list cards and in live `Cmd/Ctrl + K` command palette search results. / 在邮件列表搜索结果卡片与 `Cmd/Ctrl + K` 命令面板实时搜索结果的发件人、主题及正文预览或命中片段中高亮显示搜索关键词。 ([#588](https://github.com/GuqierMcl/MailX/pull/588))
+
+### ✨ Optimization
+
+- Exclude server virtual summary folders (such as Gmail's All Mail, Starred, and Important) from account unread totals, sync pure mirror folders (Starred and Important) on demand instead of background polling, and deduplicate multi-label copies of the same Gmail message in cross-folder views while linking local read, star, and delete changes across sibling labels. / 将服务器虚拟汇总文件夹（如 Gmail 的「所有邮件」「已加星标」与「重要」）排除出账号未读计数，对纯镜像目录（已加星标、重要）改为打开时按需同步，并在跨文件夹视图中对同一封 Gmail 多标签副本去重、在本地联动已读、星标与删除状态以避免旧副本弹回。 ([#591](https://github.com/GuqierMcl/MailX/pull/591))
+- Reuse short-lived read-only IMAP body connections across consecutive message opens and fetch message text parts on demand for emails with large attachments so bodies open without waiting for full attachment downloads. / 连续阅读邮件时复用只读 IMAP 正文短连接会话，并对带大附件的邮件按需先行拉取正文部件，无需等待大附件完整下载即可快速打开阅读。 ([#407](https://github.com/GuqierMcl/MailX/pull/407))
+
+### 🩹 Fixed
+
+- Lower the Linux `.deb`, `.rpm`, and `.AppImage` installer build baseline to Ubuntu 22.04 (`glibc 2.35`) and bundle dynamic tray indicator libraries for broader compatibility across Ubuntu 22.04+, Debian 12+, UOS, Kylin, and Deepin. / 将 Linux `.deb`、`.rpm` 与 `.AppImage` 安装包构建基线降至 Ubuntu 22.04（`glibc 2.35`）并随包内置托盘动态依赖库，兼容 Ubuntu 22.04+、Debian 12+ 以及统信 UOS、麒麟、Deepin 等桌面系统。 ([#584](https://github.com/GuqierMcl/MailX/pull/584))
+- Fix a race condition when rebuilding locally cached HTML message bodies after sanitizer updates that could transiently show "Unable to display this message" until clicking Retry. / 修复正文化解器更新后并发重建本地已缓存 HTML 邮件正文时的竞态问题，消除首次打开偶发提示「暂时无法显示邮件正文」需点重试才恢复的现象。 ([#582](https://github.com/GuqierMcl/MailX/pull/582))
+- Prevent accidental text selection across UI chrome (such as sidebars, toolbars, and setup dialogs) while keeping message bodies, headers, diagnostics, and single-click verification codes and fingerprints selectable. / 统一界面骨架默认不可选中文本（如侧边栏、工具栏与配置向导），避免拖拽误选界面文字，同时保留邮件正文、信头、诊断报错及单击全选验证码与密钥指纹的复制体验。 ([#566](https://github.com/GuqierMcl/MailX/pull/566))
+
+## [0.9.3] - 2026-12-15
+
+### 🚀 Feature
+
+- Add a dedicated Settings → Network page with an application default route (automatically following OS static proxy and bypass rules, forcing a direct connection, or routing through a custom SOCKS5/HTTP proxy), per-feature and per-account route overrides (including browser-signed-in accounts), step-by-step connectivity and proxy testing, and optional cross-device sync for network routes. / 新增独立的「设置 → 网络」页面，支持配置应用默认网络路由（自动遵循操作系统静态代理与绕过规则、保持直连或自定义 SOCKS5/HTTP 代理）、按功能及单账号独立覆盖路由（含浏览器登录账号）、分步连通性与代理测试，以及默认关闭的跨设备网络与代理设置同步。 ([#549](https://github.com/GuqierMcl/MailX/pull/549), [#568](https://github.com/GuqierMcl/MailX/pull/568))
+- Support registering MailX as the system default email app under Settings → General → Default email app across macOS, Windows and Linux, opening external `mailto:` links directly in a pre-filled draft using your configured composer open mode and default sender. / 支持在 macOS、Windows 与 Linux 的「设置 → 通用 → 默认邮件应用」中将 MailX 设为系统默认邮件应用，点击外部 `mailto:` 邮件链接时按已配置的写信打开位置与默认发件账号直接拉起预填草稿。 ([#539](https://github.com/GuqierMcl/MailX/pull/539))
+- Add a "Compare with original" toggle after translating an email, supporting Bilingual inline (paragraph-by-paragraph) and Stacked comparison layouts alongside four translation styles (Left accent line, Soft dashed underline, Subtle tint and Plain) without re-translating. / 邮件翻译后新增「对照原文」开关，支持「双语逐段对照」与「上下分栏对照」两种排布方式，并提供左侧细竖线、柔和虚线下划线、浅色底纹与无装饰四款对照译文样式，切换时无需重新翻译。 ([#553](https://github.com/GuqierMcl/MailX/pull/553), [#567](https://github.com/GuqierMcl/MailX/pull/567))
+- Add a Local / Server switcher in More → Archived and per-account Archived views to browse synced messages from standard IMAP Archive folders and Exchange primary mailbox server archive folders alongside local archives. / 在「更多 → 归档」及单账号归档视图中新增「本机 / 服务器」切换，可在保留本机归档的同时直接查看标准 IMAP 服务器归档文件夹与 Exchange 主邮箱服务器归档中已同步的邮件。 ([#547](https://github.com/GuqierMcl/MailX/pull/547), [#561](https://github.com/GuqierMcl/MailX/pull/561))
+- Add Alibaba Cloud Mail (`@aliyun.com`) and Alibaba Mail (Enterprise) account presets with pre-filled endpoints and 16-character client security password setup guidance. / 在添加账号中新增「阿里云邮箱」（`@aliyun.com`）与「阿里企业邮箱」服务商预设，预填默认收发服务器并提供 16 位三方客户端安全密码配置引导。 ([#534](https://github.com/GuqierMcl/MailX/pull/534))
+- Add a lossless "Reload message content" action in the reading `···` menu for IMAP and Exchange messages (keeping cached content intact if reloading fails), and display clear failure placeholders instead of blank space when remote images fail to load in image-only HTML emails. / 在阅读区与对话卡片的 `···` 更多菜单中为 IMAP 与 Exchange 邮件新增无损「重新拉取正文」操作（重拉失败时保留本地已有内容），并为纯图片 HTML 邮件补齐图片加载失败占位提示以避免正文留白。 ([#546](https://github.com/GuqierMcl/MailX/pull/546))
+
+### ✨ Optimization
+
+- Support expanding every aggregated sidebar view (including Unread, Starred, Drafts, Outbox and Blocked) by individual account, simplify aggregated view titles (such as renaming "All Unread" to "Unread"), and show the active scope (All accounts, current Profile or single mailbox) beneath the list title. / 统一支持左侧栏所有聚合视图（含未读、星标、草稿、发件箱与已屏蔽）按单个账号展开查看，精简聚合视图标题（如「全部未读」统一为「未读」），并在列表标题下方显示当前范围副标题（全部账号、当前邮箱分组或单个账号）。 ([#561](https://github.com/GuqierMcl/MailX/pull/561))
+- Preserve native browser image formats (including animated GIF, APNG, WebP and AVIF) without re-encoding to static PNG, add SVG and extended raster image rendering in message bodies and attachment previews, and prevent images with trailing metadata bytes (such as pictures forwarded from messaging apps) from appearing broken. / 邮件与附件图片保留浏览器原生格式直出（支持 GIF、APNG、WebP 与 AVIF 动图及原体积，不再统一重编码为静态 PNG），新增正文与附件预览的 SVG 及更多光栅图片格式支持，并修复带有尾部附加字节的图片（如从即时通讯软件转发的图片）被误判导致裂图的问题。 ([#563](https://github.com/GuqierMcl/MailX/pull/563))
+
+### 🩹 Fixed
+
+- Fix newly added and existing non-proxy accounts (along with existing Cloud Sync setups) defaulting to a direct connection instead of following the application default network route, and expand Outlook / Microsoft 365 sign-in diagnostics and troubleshooting hints for non-Microsoft aliases, blocked sign-in activity and proxy port restrictions. / 修复新建账号以及升级前的已有非独立代理账号（含已配置的云同步传输路由）未默认跟随应用网络路由的问题，并完善 Outlook / Microsoft 365 登录失败时的别名填写、安全活动拦截与代理端口排障提示。 ([#569](https://github.com/GuqierMcl/MailX/pull/569), [#575](https://github.com/GuqierMcl/MailX/pull/575))
+- Fix Sync & Backup protocol compatibility across Nutstore (Jianguoyun) and AList WebDAV, CNB, Gitee, GitHub Gist, GitLab, Gitea and S3/R2, prevent failed initial setup from leaving the vault stuck waiting to unlock, and guide first-time vault creation with passphrase confirmation and immediate 24-word recovery key backup. / 修复「设置 → 同步与备份」在坚果云与 AList WebDAV、CNB、Gitee、GitHub Gist、GitLab、Gitea 及 S3/R2 上的协议兼容问题，避免首次配置失败后页面误停留在「待解锁」状态，并新增首次建库密码二次确认与立即展示 24 词恢复密钥引导。 ([#548](https://github.com/GuqierMcl/MailX/pull/548))
+- Fix Windows in-app updates from custom installation directories installing into `%LOCALAPPDATA%\MailX` and leaving desktop, Start Menu and startup entries pointing to the old copy. / 修复 Windows 自定义安装目录跨版本自动更新时回退到默认目录且未刷新桌面、开始菜单快捷方式与开机启动项的问题。 ([#540](https://github.com/GuqierMcl/MailX/pull/540))
+- Fix Reply All omitting recipients when an incoming email splits addresses across multiple `To:` or `Cc:` headers, and display `Cc` / `Bcc` recipient counts in the collapsed composer header. / 修复来信包含多条同名 `To:` 或 `Cc:` 信头时「全部回复」漏带抄送人的问题，并在写信窗口收起收件人栏时显示抄送与密送人数。 ([#533](https://github.com/GuqierMcl/MailX/pull/533))
+- Fix the built-in Now AI assistant failing with request validation errors on strict OpenAI-compatible servers such as LM Studio when tools take no arguments. / 修复内置「此刻」AI 助手在连接 LM Studio 等严格校验参数结构的本地 OpenAI 兼容服务端时因无参工具定义报错的问题。 ([#543](https://github.com/GuqierMcl/MailX/pull/543))
+- Fix message-list preview downloads stopping mid-batch when an IMAP server pushes concurrent flag updates or returns full message text responses. / 修复拉取邮件列表摘要期间因 IMAP 服务器同时推送标记变更或返回完整正文响应而导致后续摘要队列中断的问题。 ([#550](https://github.com/GuqierMcl/MailX/pull/550))
+- Fix interrupted multi-batch IMAP folder syncs advancing the sync watermark prematurely and potentially missing new-mail notifications for older unfinished batches after reconnecting. / 修复 IMAP 分批同步中途断线重连后因同步水位提前推进而可能漏报未完成批次新邮件通知的问题。 ([#544](https://github.com/GuqierMcl/MailX/pull/544))
+
 ## [0.9.2] - 2026-12-14
 
 ### 🚀 Feature
@@ -583,7 +629,9 @@ This file records user-facing changes to MailX, in English and Chinese on the sa
 - 0.1.0-alpha.1 and 0.1.0-alpha.2 have no in-app updater, so you need to download and install a build with the updater once; in-app updates work from 0.1.0-alpha.3 onwards. / 0.1.0-alpha.1、0.1.0-alpha.2 不含应用内更新，需要手动下载安装带更新器的版本一次；自 0.1.0-alpha.3 起支持应用内更新。
 - From 0.1.0-alpha.2 the app identifier is `com.mailxapp.desktop`, the user data directory is `MailX` (macOS: `~/Library/Application Support/MailX`, Windows: `%APPDATA%\MailX`, Linux: `~/.local/share/MailX`) and the system credential entry uses the service name `MailX`. Upgrading from alpha.1 does not move the old directory or credentials automatically; move the data and enter each account password or authorization code again. Anyone on alpha.2 or later does not need to migrate again. / 自 0.1.0-alpha.2 起，应用标识为 `com.mailxapp.desktop`，用户数据目录为 `MailX`（macOS：`~/Library/Application Support/MailX`，Windows：`%APPDATA%\MailX`，Linux：`~/.local/share/MailX`），系统凭据条目使用服务名 `MailX`。从 alpha.1 升级时，旧目录中的数据和旧凭据不会自动迁移，需要迁移数据并重新输入各账号的密码或授权码；已使用 alpha.2 或更新版本的用户无需重复迁移。
 
-[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/GuqierMcl/MailX/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/GuqierMcl/MailX/compare/v0.9.3...v0.9.4
+[0.9.3]: https://github.com/GuqierMcl/MailX/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/GuqierMcl/MailX/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/GuqierMcl/MailX/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/GuqierMcl/MailX/compare/v0.8.0...v0.9.0

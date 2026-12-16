@@ -26,7 +26,8 @@ import { AssistantGroup } from './assistant-group'
 import { formatTokens } from './ai-models'
 import { useAiCatalog, useAiState } from './ai-queries'
 import { ModelList } from './ai-model-picker'
-import { ProxyPasswordFields, ProxyRows } from './proxy-rows'
+import { formatServiceRouteSummary } from './route-summary'
+import type { SettingsSection } from './settings-dialog'
 import { SettingsDisclosure, SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError } from './settings-layout'
 import { useSettings, useUpdateAssistant } from './settings-queries'
 
@@ -40,9 +41,14 @@ const hostOf = (baseUrl: string) => {
 }
 
 /** `assistantChat` shows the assistant settings only the chat uses (what it may do, custom instructions). The app turns it on. */
-export function AiPane({ client, assistantChat = false }: { client: MailxClient; assistantChat?: boolean }) {
+export function AiPane({ client, assistantChat = false, onNavigate }: {
+  client: MailxClient
+  assistantChat?: boolean
+  onNavigate?: (section: SettingsSection) => void
+}) {
   useTranslation()
   const queryClient = useQueryClient()
+  const settings = useSettings(client)
   const state = useAiState(client)
   const catalog = useAiCatalog(client)
   const [dialog, setDialog] = useState<Dialog | null>(null)
@@ -144,7 +150,7 @@ export function AiPane({ client, assistantChat = false }: { client: MailxClient;
                             <span className="shrink-0 text-xs text-muted-foreground">{t('settings:aiNoKey')}</span>
                           )}
                         </div>
-                        <span className="truncate text-xs text-muted-foreground">{details.join(' · ')}</span>
+                        <span className="truncate text-xs text-muted-foreground select-text">{details.join(' · ')}</span>
                       </div>
                       <div className="flex shrink-0 items-center gap-0.5">
                         <Button
@@ -211,25 +217,18 @@ export function AiPane({ client, assistantChat = false }: { client: MailxClient;
 
       <SettingsDisclosure
         title={t('settings:aiAdvanced')}
-        summary={ai.route.kind === 'proxy'
-          ? t('settings:translationAdvancedProxy', { host: ai.route.host, port: ai.route.port })
-          : t('settings:translationNetworkDirect')}
+        summary={formatServiceRouteSummary(ai.route, settings.data?.settings.network.route)}
       >
-        <ProxyRows
-          idPrefix="ai"
-          route={ai.route}
-          networkDescription={t('settings:aiNetworkDescription')}
-          onRouteChange={(route) => void attempt('route', client.aiSetRoute(route))}
-          password={(hasUsername) => (
-            <ProxyPasswordFields
-              id="ai.proxyPassword"
-              hasUsername={hasUsername}
-              configured={ai.proxyPasswordSet}
-              onSave={(value) => client.aiSetProxyPassword(value).then(publish)}
-              onRemove={() => client.aiRemoveProxyPassword().then(publish)}
-            />
+        <SettingsRow
+          label={t('settings:translationNetwork')}
+          description={formatServiceRouteSummary(ai.route, settings.data?.settings.network.route)}
+        >
+          {onNavigate && (
+            <Button variant="outline" size="sm" onClick={() => onNavigate('network')}>
+              {t('settings:networkOpenInNetwork')}
+            </Button>
           )}
-        />
+        </SettingsRow>
         <SettingsRow
           label={t('settings:aiCatalogLabel')}
           description={catalog.data?.updatedAt

@@ -190,6 +190,7 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
         if audience == Audience::Mcp {
             expected.insert(14, "mail_move");
             expected.insert(15, "mail_trash");
+            expected.insert(16, "mail_folder_create");
             expected.push("show_in_app");
         }
         expected.extend(["mail_conversation", "mail_contacts"]);
@@ -1128,6 +1129,10 @@ async fn app_errors_map_to_stable_safe_codes() {
     assert_eq!(map(ErrorCode::NotFound), ToolErrorCode::NotFound);
     assert_eq!(map(ErrorCode::Validation), ToolErrorCode::InvalidInput);
     assert_eq!(map(ErrorCode::BodyNotCached), ToolErrorCode::BodyNotCached);
+    assert_eq!(
+        map(ErrorCode::BodyFetchFailed),
+        ToolErrorCode::DownloadFailed
+    );
     assert_eq!(map(ErrorCode::Forbidden), ToolErrorCode::NotPermitted);
     assert_eq!(
         map(ErrorCode::StorageUnavailable),
@@ -1505,6 +1510,17 @@ async fn tool_schemas_are_portable_and_still_resolve() {
     fn walk(value: &Value, path: &str, refs: &mut Vec<String>) {
         match value {
             Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("object")
+                    && !map
+                        .get("additionalProperties")
+                        .is_some_and(Value::is_object)
+                    && !map.contains_key("patternProperties")
+                {
+                    assert!(
+                        map.get("properties").is_some_and(Value::is_object),
+                        "{path} missing properties object"
+                    );
+                }
                 for (key, child) in map {
                     let here = format!("{path}/{key}");
                     match key.as_str() {
@@ -1529,7 +1545,8 @@ async fn tool_schemas_are_portable_and_still_resolve() {
 
     let f = fx();
     for audience in [Audience::Mcp, Audience::BuiltinAgent] {
-        for tool in f.tools.list(audience) {
+        let list = f.tools.list(audience);
+        for tool in &list {
             for (kind, schema) in [
                 ("input", &tool.input_schema),
                 ("output", &tool.output_schema),
@@ -1546,6 +1563,27 @@ async fn tool_schemas_are_portable_and_still_resolve() {
                     );
                 }
             }
+        }
+        for id in [
+            "accounts_list",
+            "signatures_list",
+            "templates_list",
+            "tags_list",
+        ] {
+            let tool = list
+                .iter()
+                .find(|t| t.id == id)
+                .unwrap_or_else(|| panic!("{audience:?} missing {id}"));
+            assert_eq!(
+                tool.input_schema["properties"],
+                json!({}),
+                "{audience:?} {id}"
+            );
+            assert_eq!(
+                tool.input_schema["additionalProperties"],
+                json!(false),
+                "{audience:?} {id}"
+            );
         }
     }
 }
@@ -1914,6 +1952,7 @@ async fn reply_draft_origin_follows_the_principal_and_the_text_goes_above_the_qu
                 client_mutation_id: Uuid::new_v4().to_string(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::default(),
         )
@@ -3497,4 +3536,109 @@ async fn appearance_tool_changes_theme_palette_and_accent() {
             .is_err()
     );
     assert!(f.call(&ctx, "appearance_set", json!({})).is_err());
+}
+
+#[tokio::test]
+async fn mail_folder_create_enforces_grants_and_creates_nested_local_folders() {
+    let f = fx();
+    let local_seed = f.core.create_local_folder("Seed", None).unwrap();
+    let local_account_id = local_seed.account_id.clone();
+
+    // Built-in agent does not see mail_folder_create.
+    let agent_ctx = agent();
+    assert_eq!(
+        code(f.call(
+            &agent_ctx,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::UnknownTool
+    );
+
+    // MCP without MailMove is denied.
+    let read_only = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::All,
+            actions: [Action::MailRead].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &read_only,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Nope" })
+        )),
+        ToolErrorCode::NotPermitted
+    );
+
+    // Out-of-scope account looks like notFound.
+    let other_scope = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![f.account.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    assert_eq!(
+        code(f.call(
+            &other_scope,
+            "mail_folder_create",
+            json!({ "accountId": local_account_id, "name": "Hidden" })
+        )),
+        ToolErrorCode::NotFound
+    );
+
+    // Permitted MCP call creates nested local subfolder and mail_folders returns parentId + selectable.
+    let permitted = with_grant(
+        mcp(),
+        Grant {
+            accounts: AccountScope::Only(vec![local_account_id.clone()]),
+            actions: [Action::MailRead, Action::MailMove].into_iter().collect(),
+        },
+    );
+    let created = f
+        .call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "Invoices",
+                "parentId": local_seed.id,
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["name"], "Invoices");
+    assert_eq!(created["parentId"], local_seed.id);
+    assert_eq!(created["selectable"], true);
+
+    let listed = f
+        .call(
+            &permitted,
+            "mail_folders",
+            json!({ "accountId": local_account_id }),
+        )
+        .unwrap();
+    let found = listed["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == created["id"])
+        .unwrap();
+    assert_eq!(found["parentId"], local_seed.id);
+    assert_eq!(found["selectable"], true);
+
+    // Duplicate sibling name is rejected cleanly.
+    assert_eq!(
+        code(f.call(
+            &permitted,
+            "mail_folder_create",
+            json!({
+                "accountId": local_account_id,
+                "name": "invoices",
+                "parentId": local_seed.id,
+            })
+        )),
+        ToolErrorCode::InvalidInput
+    );
 }

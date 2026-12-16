@@ -200,6 +200,83 @@ async fn old_sanitizer_rebuilds_from_local_mime_without_credentials_or_workers()
 }
 
 #[tokio::test]
+async fn concurrent_unbound_body_links_join_in_flight_sanitizer_rebuild_without_not_found() {
+    let (raw, _image) = synthetic_mail([8, 16, 24], "concurrent-rebuild", "logo");
+    let (_directory, core, ids, db) = fixture(&[&raw]);
+    db.execute(
+        "UPDATE message_bodies SET sanitizer_version = 0, sanitized_html = '<p>OLD</p>', links = '[]'",
+        [],
+    )
+    .unwrap();
+
+    // Deterministically pause the first rebuild right after `body_rebuild` flips
+    // `messages.body_state` to `'fetching'` so subsequent callers must hit the
+    // exact race window where `body_stamp` returns `None`.
+    let gate = core.body_manager().rebuild_gate();
+    let permits = gate.available_permits() as u32;
+    let held_permits = gate.acquire_many_owned(permits).await.unwrap();
+
+    let first_core = core.clone();
+    let first_id = ids[0].clone();
+    let first = tokio::spawn(async move { first_core.body_links(first_id, None).await });
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let state: String = db
+            .query_row(
+                "SELECT body_state FROM messages WHERE id = ?1",
+                [&ids[0]],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if state == "fetching" {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for body_rebuild to enter fetching state"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let mut followers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let core = core.clone();
+        let id = ids[0].clone();
+        followers.spawn(async move { core.body_links(id, None).await });
+    }
+    // Give follower tasks a chance to run their initial `read_links` while
+    // `body_state` is still `'fetching'` and subscribe to the in-flight rebuild.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(held_permits);
+
+    let first_links = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        first_links.links,
+        ["https://example.invalid/concurrent-rebuild"]
+    );
+    while let Some(joined) = tokio::time::timeout(Duration::from_secs(5), followers.join_next())
+        .await
+        .unwrap()
+    {
+        let links = joined.unwrap().unwrap();
+        assert_eq!(links.links, ["https://example.invalid/concurrent-rebuild"]);
+    }
+    assert_eq!(
+        db.query_row("SELECT sanitizer_version FROM message_bodies", [], |row| {
+            row.get::<_, u32>(0)
+        })
+        .unwrap(),
+        SANITIZER_VERSION
+    );
+    assert!(core.sync_states().is_empty());
+}
+
+#[tokio::test]
 async fn non_ready_document_reads_cannot_start_a_network_fetch() {
     let (raw, _image) = synthetic_mail([1, 1, 1], "cache", "logo");
     let (_directory, core, ids, db) = fixture(&[&raw]);
@@ -929,4 +1006,188 @@ async fn attachments_are_not_handed_out_once_the_message_is_gone() {
     .unwrap();
     assert_missing(core.attachment_content(ids[0].clone(), id.clone()).await);
     assert_missing(core.attachment_info(ids[0].clone(), id).await);
+}
+
+#[tokio::test]
+async fn partial_to_full_upgrade_preserves_live_bindings_and_cached_translations_while_full_replacement_invalidates()
+ {
+    let mut image = Cursor::new(Vec::new());
+    DynamicImage::ImageRgb8(RgbImage::from_pixel(1, 1, Rgb([12, 34, 56])))
+        .write_to(&mut image, ImageFormat::Png)
+        .unwrap();
+    let image = image.into_inner();
+    let image_b64 = STANDARD.encode(&image);
+    let partial_raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+         --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Hello world</p><img src=\"cid:logo\"><a href=\"https://example.invalid/doc\">doc</a>\r\n\
+         --rel\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\n\
+         Content-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{image_b64}\r\n\
+         --rel--\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         X-MailX-Deferred-Attachment: 20480\r\n\r\n\
+         --outer--\r\n"
+    )
+    .into_bytes();
+    let full_raw = format!(
+        "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n\
+         --outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n\
+         --rel\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Hello world</p><img src=\"cid:logo\"><a href=\"https://example.invalid/doc\">doc</a>\r\n\
+         --rel\r\nContent-Type: image/png\r\nContent-Disposition: inline\r\n\
+         Content-ID: <logo>\r\nContent-Transfer-Encoding: base64\r\n\r\n{image_b64}\r\n\
+         --rel--\r\n\
+         --outer\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+         Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\n{}\r\n\
+         --outer--\r\n",
+        STANDARD.encode(b"%PDF-1.7 full attachment payload")
+    )
+    .into_bytes();
+    let replacement_raw = b"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n\
+         <p>Completely different replacement body</p><a href=\"https://example.invalid/other\">other</a>\r\n"
+        .to_vec();
+
+    let (_directory, core, ids, db) = fixture(&[&partial_raw]);
+    // Mark the initially seeded body as partial so the subsequent commit runs the
+    // transparent `is_partial: 1 -> 0` upgrade path.
+    db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+
+    let document = core.body_document(ids[0].clone()).await.unwrap();
+    core.body_test_translation(&ids[0], "de", false).unwrap();
+
+    // Commit the full raw body (same sanitized HTML + links, real attachment bytes).
+    {
+        let mut service = core.accounts().unwrap();
+        let identity = service.body_identity(&ids[0]).unwrap();
+        let blobs = service.body_blobs();
+        let blob = blobs.put(&full_raw).unwrap();
+        let rendered = crate::mail::render::render_stored(&full_raw, &ids[0], false).unwrap();
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false)
+                .unwrap()
+        );
+    }
+
+    // Live binding captured before the transparent upgrade stays valid across
+    // document, link, links, inline part, and cached translation reads.
+    let bound_doc = core
+        .body_document_bound(document.binding.clone())
+        .await
+        .unwrap();
+    assert!(bound_doc.html.contains("Hello world"));
+    assert_eq!(
+        core.body_link(ids[0].clone(), 0, Some(document.binding.clone()))
+            .await
+            .unwrap(),
+        "https://example.invalid/doc"
+    );
+    assert_eq!(
+        core.body_links(ids[0].clone(), Some(document.binding.clone()))
+            .await
+            .unwrap()
+            .links,
+        vec!["https://example.invalid/doc".to_owned()]
+    );
+    assert_eq!(
+        core.body_part(document.binding.clone(), "logo".into())
+            .await
+            .unwrap()
+            .bytes,
+        image
+    );
+    let translated = core
+        .body_translation(&document.binding, "de".into(), false)
+        .await
+        .unwrap()
+        .expect("cached translation must survive transparent partial->full upgrade");
+    assert!(
+        translated
+            .iter()
+            .flatten()
+            .any(|segment| segment.contains("[de]"))
+    );
+
+    // A subsequent full->full replacement must clear upgraded_from_* and invalidate old bindings.
+    {
+        let mut service = core.accounts().unwrap();
+        let identity = service.body_identity(&ids[0]).unwrap();
+        let blobs = service.body_blobs();
+        let blob = blobs.put(&replacement_raw).unwrap();
+        let rendered =
+            crate::mail::render::render_stored(&replacement_raw, &ids[0], false).unwrap();
+        assert!(
+            service
+                .body_commit_download(&identity, &blob, &rendered, false)
+                .unwrap()
+        );
+    }
+
+    assert_missing(core.body_document_bound(document.binding.clone()).await);
+    assert_missing(
+        core.body_link(ids[0].clone(), 0, Some(document.binding.clone()))
+            .await,
+    );
+    assert_missing(
+        core.body_links(ids[0].clone(), Some(document.binding.clone()))
+            .await,
+    );
+    assert_missing(
+        core.body_part(document.binding.clone(), "logo".into())
+            .await,
+    );
+    assert_missing(
+        core.body_translation(&document.binding, "de".into(), false)
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn body_remote_image_url_reads_cached_slot_without_network_and_checks_bounds() {
+    let raw_a = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Promo A</p><img src=\"https://cdn.example.test/promo/hero.png\" width=\"300\" height=\"200\">",
+    )
+    .as_bytes()
+    .to_vec();
+    let raw_b = concat!(
+        "MIME-Version: 1.0\r\n",
+        "Content-Type: text/html; charset=utf-8\r\n\r\n",
+        "<p>Promo B</p><img src=\"https://cdn.example.test/promo/other.png\" width=\"300\" height=\"200\">",
+    )
+    .as_bytes()
+    .to_vec();
+    let (_directory, core, ids, db) = fixture(&[&raw_a, &raw_b]);
+    let document = core.body_document(ids[0].clone()).await.unwrap();
+    let second = core.body_document(ids[1].clone()).await.unwrap();
+
+    assert_eq!(
+        core.body_remote_image_url(document.binding.clone(), 0)
+            .await
+            .unwrap(),
+        "https://cdn.example.test/promo/hero.png"
+    );
+    assert_missing(
+        core.body_remote_image_url(document.binding.clone(), 1)
+            .await,
+    );
+
+    let mut forged = document.binding.clone();
+    forged.identity = second.binding.identity;
+    assert_missing(core.body_remote_image_url(forged, 0).await);
+
+    db.execute(
+        "UPDATE messages SET remote_state = 'deleted' WHERE id = ?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    assert_missing(core.body_remote_image_url(document.binding, 0).await);
 }

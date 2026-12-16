@@ -22,13 +22,17 @@
 
 独立 EWS 账号使用 `MailConnection::Ews` 和真实 HTTPS URL、登录身份，使用一个密码类认证配置。旧 IMAP/SMTP 字段保持原有 JSON 形状，EWS 字段以 `backend: "ews"` 明确区分。创建、编辑、资料、SecretStore 与 credential journal 共用既有生命周期；EWS 的恢复日志、幂等序列化、端点信任与来源变化规则见[自建 Exchange](exchange-ews.md)。修改代理或密码不改变协议，第一期禁止在已有账号上切换协议。
 
+### Microsoft Graph 分支
+
+Microsoft Graph 账号使用 `MailConnection::Graph`（`backend: "graph"`，无虚构邮件端口）与 OAuth2 认证配置，连接地址保存在 `graph_connections` 中并受 `MailEndpointPolicy::Graph` 约束。新添加的 Outlook / Microsoft 365 浏览器登录账号默认创建 `MailBackend::Graph`（支持目录树、增量同步、按需 MIME 正文、已读/星标/服务端移动/删除写回及发信，服务端自动保存已发送副本）；升级前已保存的 `microsoft-personal-v1` / `microsoft-work-v1` OAuth IMAP/SMTP 账号保留原有协议继续工作。
+
 ### POP3 分支
 
 POP3 账号使用 `MailConnection::Pop3 { pop3, smtp? }`，以 `backend: "pop3"` 明确区分。收信端点存于独立的 `pop3_connections` 行，密码认证使用自己的形状 `{ kind: "password", mode: "pop3", password, smtpPassword }`：收信与发信是两个秘密，没有 SMTP 服务器时 `smtpPassword` 必须为空。`pop3_connections` 还保存服务器副本策略、CAPA 探测结果与一次性首次同步状态（详见[应用接口](../contracts/app-api.md#pop3-账号服务器副本策略与首次同步选项)与[存储设计](storage-search.md#pop3-账号的存储)）。收信端点的主机、端口或用户名变化即新的 `mailboxSourceId`，旧来源账本随切换事务清理；只改副本策略、TLS 或代理不改变来源。POP3 连接保存会重建连接行，服务器事实（`supports_uidl` / `supports_top`）与首次同步完成时刻作为“随账号携带”的值保留，切换收件服务器时完成时刻清空。自建 Exchange 与 POP3 都不允许在已有账号上原地切换协议；`Local` 容器不在这里创建，见[本地优先邮件数据模型](local-first-mail-model.md)。
 
 ## 2. 认证与写入型秘密
 
-当前 `AuthenticationInput` 支持密码类配置：普通密码、邮箱授权码和应用专用密码在这里都属于 `password`。QQ / Foxmail、网易 163 / 126 / yeah.net、139 和新浪免费邮提供授权码引导；iCloud、Gmail、飞书中国版和国际版 Lark 提供各自的应用或设备专用密码引导。`mode=shared` 让收发引用同一认证配置；`mode=separate` 使用独立配置。
+当前 `AuthenticationInput` 支持密码类配置：普通密码、邮箱授权码和应用专用密码在这里都属于 `password`。QQ / Foxmail、网易 163 / 126 / yeah.net、139 和新浪免费邮提供授权码引导；iCloud、Gmail、飞书中国版、国际版 Lark、阿里云邮箱和阿里企业邮箱提供各自的应用或设备专用密码（三方客户端安全密码）引导。`mode=shared` 让收发引用同一认证配置；`mode=separate` 使用独立配置。
 
 秘密修改必须明确选择：
 
@@ -60,9 +64,9 @@ Gmail 入口以 `gmail` 保存服务商标识，新建时接受 `@gmail.com`、`
 
 支持保存 `direct`、`inherit` 与 `custom` 路由；自定义代理为 SOCKS5 或 HTTP CONNECT，目标 DNS 策略固定为 `proxy`。主机字段接受主机名或 IP，不接受带协议、路径或 userinfo 的 URL。邮件连接安全为隐式 TLS、强制 STARTTLS 或用户确认后的不加密（`none`）；IMAP / SMTP 端点可保存一个用户信任的证书指纹 `trustedCertificate`（64 位小写十六进制 SHA-256），`none` 时不得携带，主机、端口或连接安全变化时由界面清除。规则见[网络与安全](network-security.md)。
 
-自定义路由新增 `imageProxyDns`（默认 false），对应“通过此代理加载 HTTPS 图片”。显式开启时，写入请求同时带临时 `confirmImageProxyDns=true`；该标记不出现在读取 DTO 或持久化配置中。已有许可只在代理类型、主机、端口与认证用户名均相同时保留；变化后即使输入沿用旧 true，也需新的明确确认，否则保存为关闭。前端编辑这些字段会自动关闭选择；同一身份下替换代理密码可保留许可。策略变更推进连接及路由版本，旧正文/头像绑定失效；邮件显示许可和头像开关独立管理。HTTPS 的原始域名证书仍验证，代理最终解析地址由受信出口负责，见[网络与安全](network-security.md)。
+自定义路由支持 `imageProxyDns`（默认 false），对应“通过此代理加载远程图片”。显式开启时，写入请求同时带临时 `confirmImageProxyDns=true`；该标记不出现在读取 DTO 或持久化配置中。已有许可只在代理类型、主机、端口与认证用户名均相同时保留；变化后即使输入沿用旧 true，也需新的明确确认，否则保存为关闭。前端编辑这些字段会自动关闭选择；同一身份下替换代理密码可保留许可。策略变更推进连接及路由版本，旧正文/头像绑定失效；邮件显示许可和头像开关独立管理。开启后允许加载的远程 HTTPS 与 HTTP 域名图片均可经此代理解析（优先尝试 HTTPS 升级，失败后经代理回退 HTTP），私网 IP 字面量与本地主机名仍拒绝，详见[网络与安全](network-security.md)。
 
-路由配置或代理凭证变化推进 `routeRevision`。`inherit` 当前解析为应用默认直连，返回 `defaultRouteRevision=1`；尚无可修改的全局代理设置。后续默认路由变化必须使继承它的连接失效，即使账号配置版本未变。实际网络连接、不回退直连和代理 DNS 行为仍须通过协议探针验证。
+路由配置或代理凭证变化推进 `routeRevision`。所有非本地账号（包括 OAuth2、IMAP/SMTP、POP3 与自建 Exchange）均支持通过 `accounts_update_route` 单独修改路由而不触碰邮箱凭证或服务器端点。`inherit` 实时解析为 `AppSettings.network.route`（默认为 `system`），`defaultRouteRevision` 随全局默认路由或全局代理密码变更单调递增并立即重启继承默认路由的账号后台任务。实际网络连接、不回退直连和代理 DNS 行为仍须通过协议探针验证。
 
 ## 4. SQLite 与凭据库的一致性
 
@@ -97,7 +101,7 @@ SQLite 与系统凭据库不能共用事务，因此使用不含秘密的 `crede
 - **身份验证拿到完整 token 响应。** 部分服务商签发的 access token 客户端不应解析，身份来自 OIDC `id_token`。`IdentityVerifier` 分成两步：`check` 收到 `IdentityEvidence`（access token、可选 `id_token`、请求所用 `nonce` 与客户端 ID），返回 issuer、主体和一个**邮箱提示**（`CheckedIdentity.mailbox_hint`，来自声明、必须长得像邮箱地址，只是猜测）；`prove_mailbox` 用 bearer 向受信邮件服务器求证某个邮箱。`id_token` 只在验证期间持有，不保存、不记录。通用辅助函数解码 JWT 载荷并核对 `aud`（多受众时要求 `azp`）、`exp`（允许 2 分钟时钟偏差）、`nonce`、`iss` 与 `sub`。不验证签名：该 token 由本客户端直接经 TLS 从 token 端点取得，OIDC Core 3.1.3.7 允许以此代替签名校验；任何其他来源的 `id_token` 都不得交给该函数。
 - **issuer 不是常量。** 多租户端点下 `iss` 因租户而异，所以 issuer 由验证器返回并保存在 grant 绑定中，`OAuth2Configuration.issuer` 展示的是这个已验证值。注册项匹配只比较提供商、注册标识、客户端 ID、resource 与 scopes；重新授权要求已验证的 `(issuer, subject)` 与原绑定一致。同一客户端 ID 可对应多个注册项（例如个人账号与工作账号端点不同），注册项由自己的标识区分。
 
-新账号的 OAuth 授权**不先问邮箱地址**：`begin` 只收提供商标识和网络路由，地址由登录得出并经邮件服务器确认。创建账号时核心用已确认的地址和受信注册项的 IMAP / SMTP 服务器与登录名（`ProviderRegistration::mail_connections`）生成账号配置，页面只提供资料（名称、颜色、发件人名称、是否使用服务商图标）。授权使用的路由与同步、发信相同：`inherit` 当前解析为直连（应用默认路由固定为 direct），自定义代理原样带入，失败不回退直连；将来应用默认路由可变时，授权、同步与发信三处必须一起改（`accounts::oauth::authorization_route`、`AccountService::image_route`、`draft_connection`），测试 `sign_in_uses_the_same_route_as_saved_accounts` 守住当前一致性。
+新账号的 OAuth 授权**不先问邮箱地址**：`begin` 只收提供商标识和网络路由，地址由登录得出并经邮件服务器确认。创建账号时核心用已确认的地址和受信注册项的 IMAP / SMTP 服务器与登录名（`ProviderRegistration::mail_connections`）生成账号配置，页面只提供资料（名称、颜色、发件人名称、是否使用服务商图标）。新建账号默认使用 `inherit` 路由（与上文一致，实时解析 `AppSettings.network.route`，默认为 `system` 系统静态代理），自定义代理原样带入，失败不回退直连；授权、同步与发信复用同一套路由解析（`accounts::oauth::authorization_route`、`AccountService::image_route`、`draft_connection`），测试 `sign_in_uses_the_same_route_as_saved_accounts` 守住一致性。
 
 授权会话由核心持有目标（新账号的网络路由，或重新授权的账号）、PKCE 秘密和 IPv4 `127.0.0.1` 临时监听器，网页仅收到不透明 `sessionId`，宿主只打开受信注册生成的授权地址。会话有两个阶段，最多同时八个（已登录的会话也占名额）：
 

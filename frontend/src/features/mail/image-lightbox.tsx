@@ -44,6 +44,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   initialIndex = 0,
   loadBytes,
   onSaveItem,
+  loadingPercent = null,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -51,6 +52,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
   initialIndex?: number
   loadBytes: (item: T) => Promise<ArrayBuffer>
   onSaveItem?: (item: T) => void | Promise<void>
+  loadingPercent?: number | null
 }) {
   useTranslation()
   const safeInitial = items.length > 0 ? Math.min(Math.max(initialIndex, 0), items.length - 1) : 0
@@ -172,7 +174,7 @@ export function ImageLightbox<T extends LightboxImageItem>({
         {/* Quiet top control bar */}
         <div className="flex h-12 shrink-0 items-center justify-between gap-3 px-4">
           <div className="flex min-w-0 items-center gap-2 text-sm">
-            <span className="truncate font-medium" title={current?.label}>
+            <span className={cn('truncate font-medium', current?.label && 'select-text')} title={current?.label}>
               {current?.label || t('mail:imagePreviewTitle')}
             </span>
             {hasMultiple && (
@@ -282,8 +284,11 @@ export function ImageLightbox<T extends LightboxImageItem>({
           )}
 
           {state.kind === 'loading' ? (
-            <div role="status" aria-label={t('mail:loadingImage')} className="flex items-center justify-center">
+            <div role="status" aria-label={t('mail:loadingImage')} className="flex flex-col items-center justify-center gap-2">
               <Spinner className="size-6 text-muted-foreground" />
+              {loadingPercent != null && (
+                <span className="text-xs text-muted-foreground tabular-nums select-none">{loadingPercent}%</span>
+              )}
             </div>
           ) : state.kind === 'error' ? (
             <ErrorNotice layout="centered" message={t('mail:imageLoadFailed')} detail={state.message} />
@@ -292,6 +297,11 @@ export function ImageLightbox<T extends LightboxImageItem>({
               src={state.url}
               alt={current?.label || t('mail:imagePreviewTitle')}
               onDoubleClick={() => setZoom((z) => (z === 1 ? 2 : 1))}
+              onError={() => {
+                if (requestKey) {
+                  setLoaded({ key: requestKey, kind: 'error', message: t('mail:unsupportedImageFormat') })
+                }
+              }}
               style={zoom === 1 ? undefined : { transform: `scale(${zoom})`, transformOrigin: 'center center' }}
               className={cn(
                 'max-h-full max-w-full rounded-md object-contain shadow-sm transition-transform duration-150 select-none',

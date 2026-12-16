@@ -13,6 +13,7 @@ mod commands;
 mod compose;
 mod compose_assist;
 mod compose_files;
+mod default_mail;
 mod diagnostics;
 mod eventkit;
 mod fonts;
@@ -21,6 +22,7 @@ mod identities;
 mod inbox_prefetch;
 mod lifecycle;
 mod locale;
+mod mailto;
 mod mcp;
 mod mcp_clients;
 mod mcp_sidecar;
@@ -78,6 +80,7 @@ fn main() {
         .manage(compose::InlineComposerDraft::default())
         .manage(signatures::StagedSignaturePreviews::default())
         .manage(autostart::StartupIntent::default())
+        .manage(mailto::MailtoQueue::from_startup_args(std::env::args()))
         .manage(autostart::foreground_environment(tauri::Env::default()));
     // AppKit otherwise activates the app even when its initial window is
     // hidden and unfocused. A visible/manual launch still focuses explicitly.
@@ -89,6 +92,9 @@ fn main() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         #[cfg(windows)]
         if notifications::handle_launch(app, &args) {
+            return;
+        }
+        if mailto::handle_single_instance(app, &args) {
             return;
         }
         if !autostart::is_login_launch(args) {
@@ -199,6 +205,13 @@ fn main() {
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
                             previews,
+                        );
+                    }
+                    mailx_core::CoreEvent::BodyDownloadProgress(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
                         );
                     }
                     mailx_core::CoreEvent::SentCopies(changed) => {
@@ -354,6 +367,8 @@ fn main() {
             app.manage(tray::TrayState::default());
             app.manage(updater::UpdaterState::default());
             app.manage(autostart::AutostartState::new(app.handle()));
+            #[cfg(windows)]
+            default_mail::repair_stale_registration_in_background();
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
@@ -362,13 +377,18 @@ fn main() {
             mcp::setup(app.handle(), &state);
             auto_copy::setup(app.handle(), &state);
             badge::setup(app.handle());
+            mailto::setup(app.handle(), &state);
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
             state.start_initialization();
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
+            let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
             if !login_launch || autostart::user_activated(app.handle()) {
-                window_chrome::create_main_window(app.handle(), true)?;
+                if cold_mailto_hide {
+                    app.state::<mailto::MailtoQueue>().mark_started_hidden();
+                }
+                window_chrome::create_main_window(app.handle(), !cold_mailto_hide)?;
             } else {
                 lifecycle::set_login_startup_deferred(app.handle());
             }
@@ -391,12 +411,15 @@ fn main() {
             lifecycle::app_desktop_ready,
             autostart::autostart_get,
             autostart::autostart_set,
+            default_mail::default_mail_get,
+            default_mail::default_mail_set,
             commands::accounts_list,
             commands::accounts_get,
             commands::accounts_create,
             commands::accounts_remove,
             commands::accounts_update_connection,
             commands::accounts_update_profile,
+            commands::accounts_update_route,
             commands::accounts_oauth_reauthorize,
             commands::accounts_oauth_begin,
             commands::accounts_oauth_finish,
@@ -411,6 +434,12 @@ fn main() {
             commands::accounts_cancel_draft_verification,
             commands::accounts_open_provider_help,
             commands::folders_list,
+            commands::folders_create,
+            commands::folders_rename,
+            commands::folders_delete,
+            commands::folders_empty,
+            commands::folders_role_overrides_get,
+            commands::folders_role_overrides_set,
             commands::folders_create_local,
             commands::folders_rename_local,
             commands::folders_delete_local,
@@ -497,6 +526,10 @@ fn main() {
             commands::attachments_read,
             commands::attachments_preview_window_open,
             commands::emails_preview_body_image,
+            commands::emails_copy_body_image,
+            commands::emails_save_body_image,
+            commands::emails_copy_body_image_url,
+            commands::clipboard_write_text,
             commands::avatars_get,
             commands::image_cache_clear,
             commands::translation_status,
@@ -556,6 +589,10 @@ fn main() {
             compose_assist::compose_assist_snapshot,
             commands::settings_get,
             commands::settings_update,
+            commands::network_proxy_password,
+            commands::network_set_proxy_password,
+            commands::network_remove_proxy_password,
+            commands::network_test_route,
             commands::settings_list_system_fonts,
             commands::settings_pick_download_directory,
             commands::settings_clear_download_directory,
@@ -696,6 +733,17 @@ fn main() {
             // Rust core alive instead of quitting the application.
             if !(code.is_none() && lifecycle::take_expected_window_empty_exit(_app)) {
                 compose::request_quit(_app);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &_event {
+            let mailtos = urls
+                .iter()
+                .filter(|url| url.scheme().eq_ignore_ascii_case("mailto"))
+                .map(|url| url.as_str().to_owned())
+                .collect::<Vec<_>>();
+            if !mailtos.is_empty() {
+                mailto::enqueue_or_dispatch(_app, mailtos);
             }
         }
         #[cfg(target_os = "macos")]

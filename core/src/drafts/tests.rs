@@ -129,6 +129,7 @@ impl Fixture {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
     }
 }
@@ -731,6 +732,97 @@ async fn reply_all_excludes_own_address_and_dedupes_case_insensitively() {
 }
 
 #[tokio::test]
+async fn reply_all_recovers_cc_from_raw_headers_and_sanitizes_dirty_names() {
+    let raw = concat!(
+        "From: Ann <ann@example.com>\r\n",
+        "To: Me <fixture@example.invalid>, Bob <bob@example.com>\r\n",
+        "Cc: First <first@example.com>,\r\n",
+        " Second <second@example.com>\r\n",
+        "Cc: Third <third@example.com>\r\n",
+        "Subject: Multi-line CC\r\n",
+        "Content-Type: text/plain; charset=utf-8\r\n",
+        "\r\n",
+        "hello\r\n",
+    )
+    .as_bytes()
+    .to_vec();
+    let f = fixture(&[raw]);
+    // Simulate cached header sync missing Cc while carrying dirty display names and brackets.
+    let long_name = "张".repeat(300);
+    let dirty_cc = serde_json::json!([
+        {"name": format!("Tab\tName\nLine"), "address": "<dirty@example.com>"},
+        {"name": long_name, "address": "longname@example.com"}
+    ])
+    .to_string();
+    f.set_headers(
+        0,
+        "Multi-line CC",
+        ("Ann", "ann@example.com"),
+        (
+            r#"[{"name":"Me","address":"fixture@example.invalid"}]"#,
+            &dirty_cc,
+            "[]",
+        ),
+        None,
+    );
+
+    let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
+    assert_eq!(
+        draft.to,
+        vec![
+            who(Some("Ann"), "ann@example.com"),
+            who(Some("Bob"), "bob@example.com"),
+        ]
+    );
+    assert_eq!(
+        draft
+            .cc
+            .iter()
+            .map(|entry| entry.address.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "dirty@example.com",
+            "longname@example.com",
+            "first@example.com",
+            "second@example.com",
+            "third@example.com",
+        ]
+    );
+    assert_eq!(draft.cc[0].name.as_deref(), Some("Tab Name Line"));
+    assert_eq!(
+        draft.cc[1].name.as_deref().map(|n| n.chars().count()),
+        Some(super::validate::MAX_NAME_CHARS)
+    );
+}
+
+#[tokio::test]
+async fn reply_all_caps_recipient_count_at_max_recipients() {
+    let f = fixture(&[plain("announcement")]);
+    let cc_entries: Vec<_> = (0..120)
+        .map(|i| serde_json::json!({"name": format!("User {i}"), "address": format!("cc{i}@example.com")}))
+        .collect();
+    f.set_headers(
+        0,
+        "All hands",
+        ("Ann", "ann@example.com"),
+        (
+            r#"[{"name":"Me","address":"fixture@example.invalid"}]"#,
+            &serde_json::to_string(&cc_entries).unwrap(),
+            "[]",
+        ),
+        None,
+    );
+
+    let draft = f.derive(0, DraftKind::ReplyAll).unwrap();
+    assert_eq!(
+        draft.to.len() + draft.cc.len(),
+        super::validate::MAX_RECIPIENTS
+    );
+    assert_eq!(draft.to.len(), 1);
+    assert_eq!(draft.cc.len(), super::validate::MAX_RECIPIENTS - 1);
+}
+
+#[tokio::test]
 async fn forward_has_a_header_block_and_the_original_text_and_no_threading() {
     let raw = b"Message-ID: <orig@example.com>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\xe4\xbd\xa0\xe5\xa5\xbd\r\nsecond\r\n".to_vec();
     let f = fixture(&[raw]);
@@ -805,7 +897,7 @@ async fn edit_again_reopens_the_message_with_its_recipients_subject_and_body() {
 
 #[tokio::test]
 async fn from_requests_are_idempotent_and_reject_new() {
-    let f = fixture(&[plain("hi")]);
+    let f = fixture(&[plain("hi"), plain("forward me")]);
     let request = CreateDraftFromRequest {
         sender_address: None,
         email_id: f.emails[0].clone(),
@@ -813,11 +905,26 @@ async fn from_requests_are_idempotent_and_reject_new() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let first = f.core.create_draft_from(request.clone()).unwrap();
     assert_eq!(
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
+    );
+    let forward_request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[1].clone(),
+        kind: DraftKind::Forward,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: None,
+    };
+    let forward = f.core.create_draft_from(forward_request.clone()).unwrap();
+    assert_eq!(
+        f.core.create_draft_from(forward_request.clone()).unwrap(),
+        forward
     );
     // A replay does not need the message to be readable any more.
     f.db.execute("UPDATE messages SET remote_state = 'deleted'", [])
@@ -826,6 +933,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         f.core.create_draft_from(request.clone()).unwrap().id,
         first.id
     );
+    assert_eq!(f.core.create_draft_from(forward_request).unwrap(), forward);
     let other_kind = CreateDraftFromRequest {
         kind: DraftKind::Forward,
         ..request.clone()
@@ -834,7 +942,7 @@ async fn from_requests_are_idempotent_and_reject_new() {
         code(f.core.create_draft_from(other_kind)).0,
         ErrorCode::IdempotencyConflict
     );
-    assert_eq!(f.core.draft_list(None).unwrap().len(), 1);
+    assert_eq!(f.core.draft_list(None).unwrap().len(), 2);
     let new_kind = CreateDraftFromRequest {
         kind: DraftKind::New,
         client_mutation_id: id(),
@@ -863,6 +971,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let english = f
         .core
@@ -893,6 +1002,7 @@ async fn localized_quotes_escape_values_and_replay_the_original_language() {
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -947,6 +1057,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert_eq!(code(unknown).0, ErrorCode::NotFound);
     let malformed = f.core.create_draft_from(CreateDraftFromRequest {
@@ -956,6 +1067,7 @@ async fn uncached_bodies_and_invisible_messages_are_distinct_errors() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert_eq!(
         code(malformed),
@@ -1259,6 +1371,7 @@ async fn localized_image_labels_follow_creation_language_and_replay_unchanged() 
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         };
         let english = f
             .core
@@ -1545,6 +1658,7 @@ async fn forward_carries_non_inline_attachments_only_and_replays_add_nothing() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     };
     let draft = f.core.create_draft_from(request.clone()).unwrap();
     let [file] = &draft.attachments[..] else {
@@ -1725,10 +1839,8 @@ async fn inline_images_outside_the_whitelist_are_refused() {
             "a.svg",
             b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
         ),
-        ("a.png", picture(image::ImageFormat::Bmp, 2, 2)),
         ("a.png", picture(image::ImageFormat::Tiff, 2, 2)),
-        ("a.png", apng),
-        ("a.png", picture(image::ImageFormat::Png, 8193, 1)),
+        ("a.png", picture(image::ImageFormat::Png, 32_769, 1)),
         ("a.png", truncated),
     ] {
         assert_eq!(
@@ -1739,14 +1851,21 @@ async fn inline_images_outside_the_whitelist_are_refused() {
     }
     // Refused adds leave the draft untouched.
     assert_eq!(f.core.get_draft(&draft.id).unwrap(), draft);
-    for format in [image::ImageFormat::Jpeg, image::ImageFormat::Gif] {
-        let ok = add_inline(
-            &f,
-            &f.core.get_draft(&draft.id).unwrap(),
-            "p",
-            &picture(format, 3, 3),
-        );
-        assert!(ok.is_ok(), "{format:?}");
+
+    // Accepted formats: JPEG (including trailing WeChat MD5 bytes), GIF, BMP, APNG, tall screenshots.
+    let mut wechat_jpeg = picture(image::ImageFormat::Jpeg, 4, 4);
+    wechat_jpeg.extend_from_slice(&[0x7e, 0xdd, 0x53, 0x09, 0, 0, 0, 0]);
+    wechat_jpeg.extend_from_slice(&[0xaa; 16]);
+    for (label, bytes) in [
+        ("jpeg", picture(image::ImageFormat::Jpeg, 3, 3)),
+        ("wechat-jpeg", wechat_jpeg),
+        ("gif", picture(image::ImageFormat::Gif, 3, 3)),
+        ("bmp", picture(image::ImageFormat::Bmp, 2, 2)),
+        ("apng", apng),
+        ("tall-png", picture(image::ImageFormat::Png, 8_193, 1)),
+    ] {
+        let ok = add_inline(&f, &f.core.get_draft(&draft.id).unwrap(), "p", &bytes);
+        assert!(ok.is_ok(), "{label}");
     }
 }
 
@@ -1848,16 +1967,17 @@ async fn a_locked_draft_refuses_inline_images_and_stale_revisions() {
 }
 
 #[tokio::test]
-async fn inline_previews_are_the_validated_transcode_never_the_raw_bytes() {
+async fn inline_previews_return_validated_native_bytes_without_trailing_junk() {
     let f = fixture(&[plain("x")]);
     let draft = f.core.draft_create(f.blank(None), NONE).unwrap();
     let gif = picture(image::ImageFormat::Gif, 5, 4);
-    let draft = add_inline(&f, &draft, "anim.gif", &gif).unwrap();
+    let mut with_trailing = gif.clone();
+    with_trailing.extend_from_slice(b"<script>bad()</script>");
+    let draft = add_inline(&f, &draft, "anim.gif", &with_trailing).unwrap();
     let id = inline_of(&draft)[0].id.clone();
     let (media_type, bytes) = f.core.inline_image_preview(&draft.id, &id).unwrap();
-    assert_eq!(media_type, "image/png");
-    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-    assert_ne!(bytes, gif);
+    assert_eq!(media_type, "image/gif");
+    assert_eq!(bytes, gif);
 
     let draft = add(&f, &draft, "a.txt", b"regular").unwrap();
     let regular = draft.attachments.iter().find(|a| !a.inline).unwrap();
@@ -2150,6 +2270,7 @@ async fn local_sent_copy_can_be_replied_to_and_forwarded() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
     };
     let reply = derive(DraftKind::Reply).unwrap();
@@ -2268,6 +2389,7 @@ async fn local_sent_copy_with_a_missing_or_corrupt_snapshot_is_a_clean_error() {
         client_mutation_id: id(),
         signature: None,
         template: None,
+        quoted_text: None,
     });
     assert!(reply.is_err());
 }
@@ -2315,6 +2437,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2362,6 +2485,7 @@ async fn a_forward_carries_the_originals_inline_images_under_its_own_content_ids
                 client_mutation_id: id(),
                 signature: None,
                 template: None,
+                quoted_text: None,
             },
             crate::SupportedLocale::En,
         )
@@ -2483,6 +2607,7 @@ async fn signatures_crud_defaults_blank_detection_and_switching() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
         .unwrap();
     let sig_pos = reply
@@ -3502,6 +3627,7 @@ async fn replies_answer_from_the_alias_the_message_reached() {
             client_mutation_id: id(),
             signature: None,
             template: None,
+            quoted_text: None,
         })
         .unwrap();
     assert_eq!(
@@ -3749,6 +3875,159 @@ async fn aliases_keep_the_order_they_were_added_in_even_within_one_millisecond()
         .map(|n| format!("a{n:02}@example.invalid"))
         .collect();
     assert_eq!(addresses, expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detached_partial_message_cannot_be_forwarded_or_exported_with_zero_byte_stubs() {
+    let raw = b"From: alice@example.test\r\nSubject: Big file\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/mixed; boundary=b\r\n\r\n\
+--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nhello\r\n\
+--b\r\nContent-Type: application/pdf; name=\"report.pdf\"\r\n\
+Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+X-MailX-Deferred-Attachment: 25000\r\n\r\n\
+--b--\r\n"
+        .to_vec();
+    let f = fixture(&[raw]);
+    f.db.execute(
+        "UPDATE messages SET sync_link_state = 'detached' WHERE id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE message_bodies SET is_partial = 1 WHERE message_id = ?1",
+        [&f.emails[0]],
+    )
+    .unwrap();
+
+    // Forwarding a detached partial message must fail with BodyNotCached instead of
+    // attaching a 0-byte deferred placeholder to the outgoing draft.
+    let forward_err = f.derive(0, DraftKind::Forward).unwrap_err();
+    assert_eq!(forward_err.code, ErrorCode::BodyNotCached);
+
+    // Exporting as .eml via MailxCore::export_local_message must likewise fail cleanly.
+    let export_err = f.core.export_local_message(&f.emails[0]).unwrap_err();
+    assert_eq!(export_err.code, ErrorCode::BodyNotCached);
+}
+
+#[tokio::test]
+async fn create_draft_from_with_quoted_text_quotes_excerpt_and_validates_bounds() {
+    let f = fixture(&[plain("第一段完整原文\n第二段不应出现")]);
+    let mutation_id = id();
+    let request = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: mutation_id.clone(),
+        signature: None,
+        template: None,
+        quoted_text: Some("第一段精选摘要\n<script>alert(1)</script>".into()),
+    };
+    let draft = f
+        .core
+        .create_draft_from_localized(request.clone(), crate::SupportedLocale::ZhCn)
+        .unwrap();
+    assert!(draft.body_text.contains("写道："), "{}", draft.body_text);
+    assert!(
+        draft.body_text.contains("> 第一段精选摘要"),
+        "{}",
+        draft.body_text
+    );
+    assert!(
+        !draft.body_text.contains("第二段不应出现"),
+        "{}",
+        draft.body_text
+    );
+    assert!(
+        draft.body_html.contains("<blockquote>")
+            && draft
+                .body_html
+                .contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{}",
+        draft.body_html
+    );
+    assert!(!draft.body_html.contains("<script>"), "{}", draft.body_html);
+
+    // Exact idempotency replay returns the identical draft.
+    let replay = f
+        .core
+        .create_draft_from_localized(request.clone(), crate::SupportedLocale::En)
+        .unwrap();
+    assert_eq!(replay, draft);
+
+    // Same client_mutation_id with different quoted_text or None conflicts.
+    let mut different_quote = request.clone();
+    different_quote.quoted_text = Some("另一段摘要".into());
+    assert_eq!(
+        code(f.core.create_draft_from(different_quote)).0,
+        ErrorCode::IdempotencyConflict
+    );
+    let mut no_quote = request;
+    no_quote.quoted_text = None;
+    assert_eq!(
+        code(f.core.create_draft_from(no_quote)).0,
+        ErrorCode::IdempotencyConflict
+    );
+
+    // Forward rejects quoted_text.
+    let forward_with_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Forward,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("excerpt".into()),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(forward_with_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
+
+    // Blank quoted_text fails validation.
+    let blank_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("   \n\t ".into()),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(blank_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
+
+    // ReplyAll also supports quoted_text, and oversized excerpts (> 1_000_000 bytes) fail validation.
+    let reply_all_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::ReplyAll,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("仅引用这段".into()),
+    };
+    let reply_all = f
+        .core
+        .create_draft_from_localized(reply_all_quote, crate::SupportedLocale::ZhCn)
+        .unwrap();
+    assert!(reply_all.body_text.contains("> 仅引用这段"));
+    assert!(!reply_all.body_text.contains("第二段不应出现"));
+
+    let oversized_quote = CreateDraftFromRequest {
+        sender_address: None,
+        email_id: f.emails[0].clone(),
+        kind: DraftKind::Reply,
+        client_mutation_id: id(),
+        signature: None,
+        template: None,
+        quoted_text: Some("a".repeat(1_000_001)),
+    };
+    assert_eq!(
+        code(f.core.create_draft_from(oversized_quote)),
+        (ErrorCode::Validation, Some("quotedText".into()))
+    );
 }
 
 #[path = "variable_tests.rs"]

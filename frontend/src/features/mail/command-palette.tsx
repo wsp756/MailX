@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import { useTranslation } from 'react-i18next'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive03Icon,
@@ -58,6 +58,8 @@ import { displayName, emailQuery, formatListTime } from './format'
 import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
 import { DateSearchCalendar } from './date-search-calendar'
 import { dateSearchLabel, parseDateSearch, resolveDateSearch, type DateSearchFilter, type MailSearchQuery } from './date-search'
+import { parseHighlightTerms } from './search-highlight'
+import { HighlightText } from './search-highlight-text'
 
 /** The core rejects longer search text. */
 const SEARCH_MAX_CHARS = 256
@@ -151,10 +153,12 @@ function PaletteBody({
   const weekStartsOn = appearance?.weekStartsOn ?? 'monday'
   const trimmed = text.trim()
   const parsed = parseDateSearch(trimmed, now)
+  const primaryText = [draft.text, parsed ? parsed.text : trimmed].filter(Boolean).join(' ')
   const primary: MailSearchQuery = {
-    text: [draft.text, parsed ? parsed.text : trimmed].filter(Boolean).join(' '),
+    text: primaryText,
     date: parsed?.date ?? draft.date,
   }
+  const mailHighlightTerms = useMemo(() => parseHighlightTerms(primaryText), [primaryText])
   const literal = { text: [draft.text, trimmed].filter(Boolean).join(' '), date: draft.date }
   const draftChanged = draft.text !== search.text || draft.date !== search.date
   const label = (value: MailSearchQuery) =>
@@ -221,7 +225,13 @@ function PaletteBody({
     ...(showBlocked ? [['blocked', t('mail:blockedView'), UnavailableIcon, { kind: 'blocked' }] as [string, string, Entry['icon'], Mailbox]] : []),
   ]
   const jumps: Entry[] = [
-    ...views.map(([id, title, icon, mailbox]): Entry => ({ id: `jump:view:${id}`, title, icon, run: () => onSelectMailbox(mailbox) })),
+    ...views.map(([id, title, icon, mailbox]): Entry => ({
+      id: `jump:view:${id}`,
+      title,
+      keywords: id === 'now' ? undefined : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
+      icon,
+      run: () => onSelectMailbox(mailbox),
+    })),
     ...tags.map((tag): Entry => ({
       id: `jump:tag:${tag.id}`,
       title: `${t('mail:tagsGroup')} · ${tag.name}`,
@@ -411,8 +421,12 @@ function PaletteBody({
                 <CommandItem key={email.id} value={`mail:${email.id}`} disabled={results.isPlaceholderData} onSelect={act(() => onOpenEmail(email, primary))}>
                   {emailAccount?.color && <AccountBar color={emailAccount.color} title={emailAccount.displayName} className="h-3.5 w-[2px]" />}
                   <HugeiconsIcon icon={Mail01Icon} strokeWidth={2} />
-                  <span className="w-24 shrink-0 truncate font-medium">{displayName(email.from)}</span>
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{email.subject || t('mail:noSubject')}</span>
+                  <span className="w-24 shrink-0 truncate font-medium">
+                    <HighlightText text={displayName(email.from)} terms={mailHighlightTerms} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    {email.subject ? <HighlightText text={email.subject} terms={mailHighlightTerms} /> : t('mail:noSubject')}
+                  </span>
                   <span className="shrink-0 text-muted-foreground">{formatListTime(email.receivedAt)}</span>
                 </CommandItem>
               )

@@ -8,6 +8,7 @@ import type {
   EmailListQuery,
   Account,
   AccountBackfillTask,
+  AccountFolderRoles,
   AccountRemoval,
   AccountConfigInput,
   OAuthSessionHandle,
@@ -116,6 +117,7 @@ import { cachedLanguage, systemLocale } from '@/i18n/locale'
 // Browser preview mirrors the desktop command's closed list of help targets.
 const IS_TEST_ENV = import.meta.env.MODE === 'test'
 const NETEASE_HELP = 'https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b'
+const ALIYUN_HELP = 'https://help.aliyun.com/zh/document_detail/36576.html'
 const PROVIDER_HELP_URLS = new Map<string, string>([
   ['qq', 'https://help.mail.qq.com/detail/0/1087'],
   ['139', 'https://help.mail.10086.cn/statichtml/22/Content/1234606.html'],
@@ -125,6 +127,7 @@ const PROVIDER_HELP_URLS = new Map<string, string>([
   ['sina', 'https://help.sina.com.cn/comquestiondetail/view/1566/'],
   ['feishu', 'https://www.feishu.cn/hc/zh-CN/articles/902478147400'],
   ['lark', 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client'],
+  ['aliyun', ALIYUN_HELP], ['aliyun-qiye', ALIYUN_HELP],
 ])
 
 /** The core's rule for Now module ids: lowercase-initial ASCII letters, at most 32 characters, at most 32 distinct ids. */
@@ -224,9 +227,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       composeAssets: true,
       organize: true,
       preferences: true,
+      networkRoutes: false,
     },
     backend: null,
-    route: { kind: 'direct' },
+    route: { kind: 'inherit' },
     routePasswordConfigured: false,
     deviceId: 'dev_mocklocal',
     vaultId: null,
@@ -276,8 +280,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const localFolderWithName = (accountId: string, parentId: string | null, name: string, except?: string) =>
     folders.find((folder) => folder.accountId === accountId && folder.origin === 'local'
       && (folder.parentId ?? null) === parentId && folder.name.toLowerCase() === name.toLowerCase() && folder.id !== except)
+  let networkProxyPasswordValue: string | null = null
+  let defaultRouteRevision = 1
   // A stored settings file that opens on the inbox (the app default is the Now page): the workbench tests start from the list.
-  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ccPinned: false, bccPinned: false }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'direct' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
+  let settings: import('@/generated/accounts').SettingsSnapshot = { effectiveLocale: cachedLanguage().effectiveLocale, revision: 1, settings: { profiles: mergeMockProfiles(undefined), general: { language: cachedLanguage().language, autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: true, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: emptySeed ? 'now' : 'inbox', downloadDirectory: null, askDownloadLocation: true }, network: { route: { kind: 'system' } }, mail: DEFAULT_MAIL_SETTINGS, appearance: cachedAppearance(), security: { remoteImages: 'ask' as const, senderAvatars: false, trustedImageSenders: [], trustedImageDomains: [] }, layout: DEFAULT_LAYOUT, notifications: DEFAULT_NOTIFICATIONS, badge: DEFAULT_BADGE, now: DEFAULT_NOW, compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'window', ccPinned: false, bccPinned: false }, mcp: { enabled: false, allowTrash: false }, assistant: { enabled: true, model: null, consented: null, excludedAccounts: [], organize: 'direct' as const, aiDrafts: 'direct' as const, send: 'confirm' as const, instructions: '', saveHistory: true, readHtml: false, summary: { auto: false, senders: [], style: 'brief' as const, language: { mode: 'interface' as const }, collapsed: false }, actionItems: { autoExtract: false, promptDismissed: false } }, translation: { provider: 'microsoftFree', microsoftRegion: '', route: { kind: 'inherit' }, targetLanguage: 'auto', suggest: true, neverSuggest: [], alwaysTranslate: [], includeQuotes: false, comparisonLayout: 'inline', comparisonStyle: 'quote', consentedProvider: null, consentedAi: null } }, stored: !emptySeed, recovered: false }
 
   function readStoredSettings() {
     try {
@@ -288,7 +294,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, profiles: mergeMockProfiles(value.settings.profiles), mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: value.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { prefetchInboxBodies: value.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: value.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: value.settings.mail?.detectActionItems !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: value.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -315,6 +321,56 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   },
     defaultSentFolder, (accountId) => sentCopiesListeners.forEach((listener) => listener({ accountId })))
   const drafts = new Map<string, Draft>()
+  const overridableFolderRoles: readonly FolderRole[] = ['archive', 'sent', 'drafts', 'junk', 'trash']
+  const detectedFolderRoles = new Map<string, FolderRole>(
+    folders.filter((folder) => folder.origin === 'remote').map((folder) => [folder.id, folder.role]),
+  )
+  const folderRoleOverrides = new Map<string, Partial<Record<FolderRole, string>>>()
+  function recomputeMockFolderRoles(accountId: string): AccountFolderRoles {
+    const overrides = folderRoleOverrides.get(accountId) ?? {}
+    const accountFolders = folders.filter((folder) => folder.accountId === accountId && folder.origin === 'remote')
+    for (const folder of accountFolders) {
+      if (!detectedFolderRoles.has(folder.id)) detectedFolderRoles.set(folder.id, folder.role)
+    }
+    const overrideByFolder = new Map<string, FolderRole>()
+    const overriddenRoles = new Set<FolderRole>()
+    for (const role of overridableFolderRoles) {
+      const fid = overrides[role]
+      if (!fid) continue
+      const target = accountFolders.find((f) => f.id === fid && f.selectable && (detectedFolderRoles.get(f.id) ?? f.role) !== 'inbox')
+      if (!target) {
+        delete overrides[role]
+        continue
+      }
+      overriddenRoles.add(role)
+      overrideByFolder.set(fid, role)
+    }
+    for (const folder of accountFolders) {
+      const detected = detectedFolderRoles.get(folder.id) ?? folder.role
+      if (detected === 'inbox') {
+        folder.role = 'inbox'
+        folder.roleOverridden = false
+      } else if (overrideByFolder.has(folder.id)) {
+        folder.role = overrideByFolder.get(folder.id)!
+        folder.roleOverridden = true
+      } else if (overriddenRoles.has(detected)) {
+        folder.role = 'other'
+        folder.roleOverridden = false
+      } else {
+        folder.role = detected
+        folder.roleOverridden = false
+      }
+    }
+    return {
+      accountId,
+      roles: overridableFolderRoles.map((role) => ({
+        role,
+        overrideFolderId: overrides[role] ?? null,
+        detectedFolderId: accountFolders.find((f) => f.selectable && (detectedFolderRoles.get(f.id) ?? f.role) === role)?.id ?? null,
+        effectiveFolderId: accountFolders.find((f) => f.selectable && f.role === role)?.id ?? null,
+      })),
+    }
+  }
   // Aliases (identities.md); the primary address is each account's own.
   const aliases: SenderIdentity[] = []
   const primarySettings = new Map<string, Pick<SenderIdentity, 'bcc' | 'replyTo' | 'sentFolder'>>()
@@ -346,7 +402,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     if (accountId === identityId) throw invalidIdentity('identityId')
     const account = accounts.find((a) => a.id === accountId)
     if (!account) throw notFound()
-    if ('ews' in account) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+    if ('ews' in account || ('backend' in account && account.backend === 'graph')) throw new MailxClientError({ code: 'unsupported', message: '', field: null })
     const alias = aliases.find((a) => a.accountId === accountId && a.id === identityId && !sameAddress(a.address, account.emailAddress))
     if (!alias) throw notFound()
     return alias
@@ -1362,6 +1418,10 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
         return { accountId, revision: account.revision, imap: unused, smtp: unused, ews: verifyCredential(account.authentication.credential.passwordConfigured, account.authentication.credential.trust) }
       }
+      if ('backend' in account && account.backend === 'graph' && account.authentication.kind === 'oauth2') {
+        const unused = { status: 'failed' as const, stage: 'configuration' as const, code: 'unsupported' as const }
+        return { accountId, revision: account.revision, imap: unused, smtp: unused, graph: verifyCredential(account.authentication.imap.credentialConfigured, account.authentication.imap.trust) }
+      }
       if (account.authentication.kind === 'pop3') {
         // POP3 is checked on its receive endpoint; without an outgoing server
         // there is no SMTP result to report.
@@ -1479,6 +1539,39 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       accounts[index] = { ...accounts[index], displayName, color: profile.color?.toLowerCase() || null, senderName: profile.senderName?.trim() || null, useProviderIcon: profile.useProviderIcon ?? true, syncWindow: profile.syncWindow ?? null, updatedAt: new Date().toISOString() }
       return structuredClone(accounts[index])
     },
+    async updateAccountRoute({ accountId, expectedRevision, route }) {
+      const index = accounts.findIndex((row) => row.id === accountId)
+      if (index < 0) throw notFound()
+      const current = accounts[index]
+      if (current.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '', field: null })
+      }
+      if (current.revision !== expectedRevision) {
+        throw new MailxClientError({ code: 'conflict', message: '配置已被修改，请重新加载后重试。', field: null })
+      }
+      const nextRoute: Account['route'] = route.kind === 'custom'
+        ? {
+          kind: 'custom',
+          proxyKind: route.proxyKind,
+          host: route.host.trim().toLowerCase(),
+          port: route.port,
+          dns: route.dns,
+          imageProxyDns: Boolean(route.imageProxyDns && route.confirmImageProxyDns),
+          authentication: route.authentication
+            ? { username: route.authentication.username, passwordConfigured: true, trust: 'trusted' }
+            : null,
+        }
+        : { kind: route.kind }
+      accounts[index] = {
+        ...current,
+        revision: current.revision + 1,
+        route: nextRoute,
+        routeRevision: current.routeRevision + 1,
+        defaultRouteRevision: nextRoute.kind === 'inherit' ? defaultRouteRevision : null,
+        updatedAt: new Date().toISOString(),
+      }
+      return structuredClone(accounts[index])
+    },
     async removeAccount({ accountId, expectedRevision }) {
       const receipt = removals.get(accountId)
       if (receipt) {
@@ -1511,6 +1604,148 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     },
     onAccountRemoved(listener) { removalListeners.add(listener); return () => { removalListeners.delete(listener) } },
     listFolders: async (accountId) => structuredClone(folders.filter((folder) => folder.accountId === accountId)),
+    async createFolder(accountId, name, parentId = null) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if (account.authentication.kind === 'local') {
+        return this.createLocalFolder(name, parentId)
+      }
+      if ('pop3' in account) {
+        throw new MailxClientError({ code: 'unsupported', message: 'POP3 账号不支持创建服务器文件夹。', field: null })
+      }
+      const clean = cleanLocalFolderName(name)
+      if (parentId != null) {
+        const parent = folders.find((row) => row.id === parentId && row.accountId === accountId && row.origin === 'remote')
+        if (!parent) throw notFound()
+        if (parent.noInferiors || parent.role === 'trash') {
+          throw new MailxClientError({ code: 'unsupported', message: '无法在此文件夹下新建子文件夹。', field: null })
+        }
+      }
+      const dup = folders.some((row) => row.accountId === accountId && row.origin === 'remote'
+        && (row.parentId ?? null) === parentId && row.name.toLowerCase() === clean.toLowerCase())
+      if (dup) {
+        throw new MailxClientError({ code: 'folderAlreadyExists', message: '同一位置已有同名文件夹。', field: null })
+      }
+      const folder: Folder = {
+        id: `remote-${crypto.randomUUID()}`, accountId, parentId, name: clean, role: 'other', origin: 'remote',
+        selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
+      }
+      folders.push(folder)
+      return structuredClone(folder)
+    },
+    async renameFolder(folderId, name) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (folder.origin === 'local') return this.renameLocalFolder(folderId, name)
+      const clean = cleanLocalFolderName(name)
+      if (folder.role !== 'other' || folder.systemProtected) {
+        throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能重命名。', field: null })
+      }
+      const dup = folders.some((row) => row.accountId === folder.accountId && row.origin === 'remote'
+        && (row.parentId ?? null) === (folder.parentId ?? null) && row.id !== folder.id
+        && row.name.toLowerCase() === clean.toLowerCase())
+      if (dup) {
+        throw new MailxClientError({ code: 'folderAlreadyExists', message: '同一位置已有同名文件夹。', field: null })
+      }
+      folder.name = clean
+      return structuredClone(folder)
+    },
+    async deleteFolder(folderId, strategy) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (folder.role !== 'other' || folder.systemProtected) {
+        throw new MailxClientError({ code: 'unsupported', message: '这个文件夹不能删除。', field: null })
+      }
+      const subtree = new Set([folder.id])
+      for (let changed = true; changed;) {
+        changed = false
+        for (const row of folders) {
+          if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+            subtree.add(row.id)
+            changed = true
+          }
+        }
+      }
+      const trash = strategy === 'moveToTrash'
+        ? folders.find((row) => row.accountId === folder.accountId && row.role === 'trash' && row.origin === folder.origin && row.selectable)
+        : undefined
+      let movedMessages = 0
+      if (strategy === 'moveToTrash' && trash) {
+        const moved = emails.filter((email) => subtree.has(email.summary.folderId))
+        for (const email of moved) email.summary.folderId = trash.id
+        movedMessages = moved.length
+        if (moved.length > 0) {
+          trash.totalCount += moved.length
+          trash.unreadCount += moved.filter((email) => !email.summary.isRead).length
+        }
+      } else if (strategy === 'permanent') {
+        for (let i = emails.length - 1; i >= 0; i -= 1) {
+          if (subtree.has(emails[i].summary.folderId)) emails.splice(i, 1)
+        }
+      }
+      const deletedFolderIds = Array.from(subtree)
+      for (const id of deletedFolderIds) {
+        const index = folders.findIndex((row) => row.id === id)
+        if (index >= 0) folders.splice(index, 1)
+      }
+      return { folderId, deletedFolderIds, movedMessages, trashFolderId: trash?.id ?? null }
+    },
+    async emptyFolder(folderId) {
+      const folder = folders.find((row) => row.id === folderId)
+      if (!folder) throw notFound()
+      if (!folder.selectable || (folder.role !== 'trash' && folder.role !== 'junk')) {
+        throw new MailxClientError({ code: 'unsupported', message: '此文件夹不支持清空。', field: null })
+      }
+      let deletedCount = 0
+      for (let i = emails.length - 1; i >= 0; i -= 1) {
+        if (emails[i].summary.folderId === folderId) {
+          emails.splice(i, 1)
+          deletedCount += 1
+        }
+      }
+      folder.totalCount = 0
+      folder.unreadCount = 0
+      return { folderId, deletedCount }
+    },
+    async getFolderRoleOverrides(accountId) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if ('pop3' in account || account.authentication.kind === 'local') {
+        throw new MailxClientError({ code: 'unsupported', message: '此账号不支持特殊文件夹映射。', field: null })
+      }
+      return structuredClone(recomputeMockFolderRoles(accountId))
+    },
+    async setFolderRoleOverride(accountId, role, folderId = null) {
+      const account = accounts.find((row) => row.id === accountId)
+      if (!account) throw notFound()
+      if ('pop3' in account || account.authentication.kind === 'local' || !overridableFolderRoles.includes(role)) {
+        throw new MailxClientError({ code: 'unsupported', message: '无法更改此特殊文件夹映射。', field: null })
+      }
+      const current = folderRoleOverrides.get(accountId) ?? {}
+      if (folderId != null) {
+        const target = folders.find((row) => row.id === folderId && row.accountId === accountId && row.origin === 'remote')
+        if (!target) throw notFound()
+        const detected = detectedFolderRoles.get(target.id) ?? target.role
+        if (
+          !target.selectable
+          || detected === 'inbox'
+          || (target.parentId === null && target.name.toUpperCase() === 'INBOX')
+          || target.onDemandSync
+          || target.virtualSummary
+          || target.systemProtected
+        ) {
+          throw new MailxClientError({ code: 'unsupported', message: '此文件夹不能作为特殊文件夹目标。', field: null })
+        }
+        for (const key of overridableFolderRoles) {
+          if (current[key] === folderId && key !== role) delete current[key]
+        }
+        current[role] = folderId
+      } else {
+        delete current[role]
+      }
+      folderRoleOverrides.set(accountId, current)
+      return structuredClone(recomputeMockFolderRoles(accountId))
+    },
     async createLocalFolder(name, parentId = null) {
       const clean = cleanLocalFolderName(name)
       const account = localAccount()
@@ -2656,6 +2891,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       mailStateListeners.add(listener)
       return () => { mailStateListeners.delete(listener) }
     },
+    onBodyDownloadProgress: () => () => undefined,
     onDeletions: () => () => undefined,
     refreshSync: async () => undefined,
     listBackfillTasks: async () => structuredClone(backfillTasks),
@@ -2710,6 +2946,19 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       0, 0, 0, 12, 73, 68, 65, 84, 8, 215, 99, 248, 207, 192, 0, 0, 3, 1, 1, 0, 24, 221, 141, 176, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ]).buffer,
     attachmentRead: async () => new TextEncoder().encode('mock attachment content').buffer,
+    copyBodyImage: async () => undefined,
+    saveBodyImage: async () => ({
+      status: 'saved',
+      revealToken: 'mock-reveal-body-image',
+      usedDefaultDirectory: false,
+      fallbackFromMissingDirectory: false,
+    }),
+    copyBodyImageUrl: async () => undefined,
+    copyText: async (text) => {
+      if (globalThis.navigator?.clipboard?.writeText) {
+        await globalThis.navigator.clipboard.writeText(text)
+      }
+    },
     revealSavedAttachment: async () => undefined,
     openAttachment: async () => ({
       status: 'saved' as const,
@@ -2729,7 +2978,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       // Preview only: a model id containing "missing" is gone at the provider.
       if (config.provider === 'ai' && (aiTranslation ?? aiDefault)?.modelId.includes('missing')) throw aiFailure('aiModelNotFound')
       // Preview only: the keyless Google channel is out of reach without a proxy, as in mainland China.
-      if (config.provider === 'googleFree' && config.route.kind === 'direct') throw translationFailure('translationNetwork')
+      const translationHasProxy = config.route.kind === 'proxy'
+        || (config.route.kind === 'inherit' && settings.settings.network.route.kind === 'custom')
+      if (config.provider === 'googleFree' && !translationHasProxy) throw translationFailure('translationNetwork')
       const target = targetLanguage ?? resolvedTarget()
       // A newer request for the same message supersedes the running one.
       translationRuns.get(emailId)?.cancel()
@@ -2783,7 +3034,9 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       await new Promise((resolve) => setTimeout(resolve, IS_TEST_ENV ? 5 : 500))
       const { provider, route } = settings.settings.translation
       if (!provider || !providerReady(provider)) throw translationFailure('translationNotConfigured')
-      if (provider === 'googleFree' && route.kind === 'direct') throw translationFailure('translationNetwork')
+      const translationHasProxy = route.kind === 'proxy'
+        || (route.kind === 'inherit' && settings.settings.network.route.kind === 'custom')
+      if (provider === 'googleFree' && !translationHasProxy) throw translationFailure('translationNetwork')
       const key = translationSecrets.get(provider) ?? ''
       if (key.includes('bad')) throw translationFailure('translationKeyRejected')
       if (route.kind === 'proxy' && (route.host.includes('bad') || (route.username !== '' && proxyPassword?.includes('bad')))) throw translationFailure('translationProxy')
@@ -3421,7 +3674,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!sender) throw senderUnavailable()
       const address = sender.isWildcard ? draft.senderAddress! : sender.address
       const account = accounts.find((a) => a.id === draft.accountId)
-      const writeCopy = account && !('ews' in account) && (sender.sentFolder || sender.smtp)
+      const writeCopy = account && !('ews' in account) && !('backend' in account && account.backend === 'graph') && (sender.sentFolder || sender.smtp)
       lockedDrafts.add(draftId)
       announceDraft({ draftId, accountId: draft.accountId, change: 'locked' })
       return clone(outbox.queue({
@@ -3526,6 +3779,8 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     getMcpStatus: async () => structuredClone(mcpStatus),
     getAutostart: async () => ({ enabled: false, available: false }),
     setAutostart: async () => { throw new MailxClientError({ code: 'hostUnavailable', message: '', field: null }) },
+    getDefaultMailClient: async () => ({ isDefault: false, available: false, opensSystemSettings: false }),
+    setDefaultMailClient: async () => { throw new MailxClientError({ code: 'hostUnavailable', message: '', field: null }) },
     async setMcpEnabled(enabled) {
       settings = {
         ...settings,
@@ -3677,6 +3932,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'syncPassphraseInvalid', message: '同步密码错误。', field: 'passphrase' })
       }
       e2eeSyncPassphrase = request.passphrase
+      const createdNewVault = !e2eeSyncStatusState.vaultId
       const nowMs = Date.now()
       e2eeSyncStatusState = {
         ...e2eeSyncStatusState,
@@ -3689,7 +3945,23 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         lastError: null,
       }
       emitE2eeSync(0)
-      return { state: 'ready', status: structuredClone(e2eeSyncStatusState) }
+      return {
+        state: 'ready',
+        status: structuredClone(e2eeSyncStatusState),
+        createdNewVault,
+        ...(createdNewVault
+          ? {
+              recoveryKey: {
+                words: [
+                  'abandon', 'ability', 'able', 'about', 'above', 'absent',
+                  'absorb', 'abstract', 'absurd', 'abuse', 'access', 'accident',
+                  'account', 'accuse', 'achieve', 'acid', 'acoustic', 'acquire',
+                  'across', 'act', 'action', 'actor', 'actress', 'actual',
+                ],
+              },
+            }
+          : {}),
+      }
     },
     async e2eeSyncRunNow() {
       if (!e2eeSyncStatusState.backend) {
@@ -3881,7 +4153,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, profiles: mergeMockProfiles(next.settings.profiles), mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: next.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { prefetchInboxBodies: next.settings.mail?.prefetchInboxBodies === true, autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', pop3PollIntervalSeconds: next.settings.mail?.pop3PollIntervalSeconds ?? 60, detectActionItems: next.settings.mail?.detectActionItems !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, focusedInbox: next.settings.mail?.focusedInbox !== false, unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -3946,7 +4218,67 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return structuredClone({ ...settings, settings: { ...settings.settings, assistant: { ...settings.settings.assistant, consented: assistant.consent() } } })
       }
       // Browser tabs share a preview store, just as WebViews share the host store.
+      if (next.network) defaultRouteRevision += 1
       return navigator.locks ? navigator.locks.request('mailx.mock.settings', save) : save()
+    },
+    async networkProxyPassword() {
+      return { configured: networkProxyPasswordValue !== null }
+    },
+    async setNetworkProxyPassword(password) {
+      if (!password || /\p{Cc}/u.test(password)) {
+        throw new MailxClientError({ code: 'validation', field: 'network.route.password', message: '配置参数无效。' })
+      }
+      networkProxyPasswordValue = password
+      defaultRouteRevision += 1
+      return { configured: true }
+    },
+    async removeNetworkProxyPassword() {
+      networkProxyPasswordValue = null
+      defaultRouteRevision += 1
+      return { configured: false }
+    },
+    async testNetworkRoute(request) {
+      if (request.kind === 'system') {
+        return {
+          ok: true,
+          targetHost: 'github.com',
+          targetPort: 443,
+          checkedSystemProxy: true,
+          detectedSystemProxy: null,
+          steps: [
+            {
+              step: 'targetConnect',
+              status: 'passed',
+              durationMs: 42,
+              failure: null,
+              httpStatus: null,
+            },
+          ],
+        }
+      }
+      return {
+        ok: true,
+        targetHost: 'github.com',
+        targetPort: 443,
+        checkedSystemProxy: false,
+        detectedSystemProxy: null,
+        steps: [
+          {
+            step: 'proxyConnect',
+            status: 'passed',
+            durationMs: 4,
+            failure: null,
+            httpStatus: null,
+          },
+          {
+            step: 'targetConnect',
+            status: 'passed',
+            durationMs: 118,
+            failure: null,
+            httpStatus: null,
+          },
+        ],
+      }
     },
     async pickDownloadDirectory() {
       readStoredSettings()
@@ -4126,15 +4458,7 @@ function createOAuthSessions() {
   }
 }
 
-/** The servers the core's reviewed registrations use; the real host replaces whatever the page sends. */
-function registeredServers(providerId: string, emailAddress: string): { imap: import('@/generated/accounts').ConnectionConfig; smtp: import('@/generated/accounts').ConnectionConfig } {
-  return {
-    imap: { host: 'outlook.office365.com', port: 993, tls: 'implicit', username: emailAddress },
-    smtp: { host: providerId === 'microsoft-personal' ? 'smtp-mail.outlook.com' : 'smtp.office365.com', port: 587, tls: 'startTls', username: emailAddress },
-  }
-}
-
-/** Builds the account like the host: address, servers and route from the session, the rest from the profile. */
+/** Builds the account like the host: address, backend and route from the session, the rest from the profile. */
 function oauthAccountFromSession(id: string, session: CreateSession, profile: Pick<AccountConfigInput, 'displayName' | 'color' | 'senderName' | 'useProviderIcon'> & { syncWindow?: AccountConfigInput['syncWindow'] }): Account {
   const endpoint = (suffix: string) => ({ id: `${id}-${suffix}`, generation: 1, credentialConfigured: true, trust: 'trusted' as const })
   const address = session.mailbox ?? ''
@@ -4143,7 +4467,7 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
   return {
     ...accountFromConfig(id, 1, {
       ...profile, syncWindow: profile.syncWindow ?? null, emailAddress: address, providerId, route: session.route,
-      ...registeredServers(providerId, address),
+      backend: 'graph',
       authentication: { kind: 'oauth2', configuration: { providerId, ...placeholder } },
     }),
     authentication: {
@@ -4151,13 +4475,13 @@ function oauthAccountFromSession(id: string, session: CreateSession, profile: Pi
       configuration: {
         providerId,
         issuer: 'https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0',
-        clientRegistrationId: `${providerId}-v1`,
+        clientRegistrationId: `${providerId}-graph-v1`,
         authorizationSubject: '00000000-0000-0000-0000-000000000000/00000000-0000-0000-0000-000000000001',
         targetMailboxResource: address,
       },
       state: 'connected',
-      imap: endpoint('imap'),
-      smtp: endpoint('smtp'),
+      imap: endpoint('graph'),
+      smtp: endpoint('graph'),
     },
   }
 }
@@ -4198,6 +4522,7 @@ function accountFromConfig(id: string, revision: number, config: AccountConfigIn
     mailboxSourceId: `mock-${id}`,
     ...('ews' in config ? { backend: 'ews' as const, ews: config.ews } : 'pop3' in config
       ? { backend: 'pop3' as const, pop3: config.pop3, ...(config.smtp ? { smtp: config.smtp } : {}) }
+      : 'backend' in config && config.backend === 'graph' ? { backend: 'graph' as const }
       : 'imap' in config ? { imap: config.imap, smtp: config.smtp } : { backend: 'local' as const }),
     authentication: 'ews' in config ? { kind: 'ewsNtlm', credential: auth('ews') } : pop3 ? pop3 : 'imap' in config ? (separate
       ? { kind: 'password', mode: 'separate', imap: auth('imap'), smtp: auth('smtp') }

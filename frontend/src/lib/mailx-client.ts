@@ -45,6 +45,7 @@ import type {
   SavedAiConnection,
   ServiceRoute,
   Account,
+  AccountFolderRoles,
   AccountRemoval,
   AccountConnectionVerification,
   BeginOAuthAccount,
@@ -58,6 +59,7 @@ import type {
   AccountSyncState,
   AccountBackfillTask,
   BackfillControlAction,
+  BodyDownloadProgress,
   AppError,
   ApiResult,
   AttachmentPolicy,
@@ -138,13 +140,21 @@ import type {
   EmailPreviews,
   EmailListQuery,
   EmailPage,
+  DeleteFolderStrategy,
   Folder,
+  FolderDeletion,
+  FolderEmptyOutcome,
+  FolderRole,
   LocalFolderDeletion,
   LocalFolderSave,
   LocalImportReport,
   SettingsSnapshot,
   SettingsPatch,
+  NetworkProxyPasswordState,
+  NetworkRouteTestInput,
+  NetworkRouteTestResult,
   SystemFont,
+  UpdateAccountRouteRequest,
   UpdateConnectionRequest,
   UpdateProfileRequest,
   RemoveAccountRequest,
@@ -239,10 +249,19 @@ export interface AutostartSnapshot {
   available: boolean
 }
 
+/** Current-user OS default email (`mailto:`) handler status, managed only by the desktop host. */
+export interface DefaultMailClientSnapshot {
+  isDefault: boolean
+  available: boolean
+  /** True on Windows where setting the default opens OS Settings for user confirmation. */
+  opensSystemSettings: boolean
+}
+
 export type BodyImageSource =
   | { kind: 'part'; cid: string }
   | { kind: 'partIndex'; index: number }
   | { kind: 'remote'; index: number }
+  | { kind: 'data'; index: number }
 
 export type AttachmentSaveOutcome =
   | {
@@ -311,11 +330,25 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
+  updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
   removeAccount(request: RemoveAccountRequest): Promise<AccountRemoval>
   /** Main and composer windows refresh accounts and retire the exact removed drafts. */
   onAccountRemoved(listener: (removal: AccountRemoval) => void): () => void
   listFolders(accountId: string): Promise<Folder[]>
+  /** Creates a local or remote folder under `accountId`, optionally nested inside `parentId`. */
+  createFolder(accountId: string, name: string, parentId?: string | null): Promise<Folder>
+  /** Renames a user-created local or remote folder in place. */
+  renameFolder(folderId: string, name: string): Promise<Folder>
+  /** Deletes a user-created local or remote folder and its descendants. */
+  deleteFolder(folderId: string, strategy: DeleteFolderStrategy): Promise<FolderDeletion>
+  /** Permanently empties a local or remote Trash / Junk folder. */
+  emptyFolder(folderId: string): Promise<FolderEmptyOutcome>
+  /** Reads per-account special folder role auto-detections and manual overrides. */
+  getFolderRoleOverrides(accountId: string): Promise<AccountFolderRoles>
+  /** Sets or clears (`folderId = null`) a manual special folder role override offline. */
+  setFolderRoleOverride(accountId: string, role: FolderRole, folderId?: string | null): Promise<AccountFolderRoles>
   /** Creates a folder in the local container; the container appears on first use. */
   createLocalFolder(name: string, parentId?: string | null): Promise<Folder>
   /** Renames a user-created local folder. */
@@ -516,6 +549,14 @@ export interface MailxClient {
   attachmentRead?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
   bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
+  /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
+  copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
+  /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
+  copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>
+  /** Main window. Copies plain text to the native OS clipboard. */
+  copyText?(text: string): Promise<void>
   /** Deletes cached avatars, site icons and downloaded message images. */
   clearImageCache(): Promise<void>
   /** Local only: detected language and any cached translation, never the network. */
@@ -575,7 +616,7 @@ export interface MailxClient {
   getEmail(emailId: string): Promise<EmailDetail>
   /** The locally known messages of the email's conversation, oldest first. */
   getConversation(emailId: string): Promise<ConversationPage>
-  fetchBody(emailId: string): Promise<EmailDetail>
+  fetchBody(emailId: string, options?: { force?: boolean }): Promise<EmailDetail>
   /**
    * Asks for list previews of the rows now on screen. This is the complete set
    * wanted: it replaces any earlier request that has not started. Returns at
@@ -584,6 +625,8 @@ export interface MailxClient {
    */
   requestPreviews(emailIds: string[]): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
+  /** Throttled byte progress of an active foreground or full body download. */
+  onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void
   /** Desktop only. A background pass stored the full MIME of these messages. */
   onInboxBodiesCached?(listener: (ids: string[]) => void): () => void
   /**
@@ -630,12 +673,22 @@ export interface MailxClient {
   listSystemFonts(): Promise<SystemFont[]>
   /** Updates preference sections (layout fields merge individually) and returns the canonical form. */
   updateSettings(settings: SettingsPatch): Promise<SettingsSnapshot>
+  /** Whether a password is stored for the global custom proxy. */
+  networkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Stores a password for the global custom proxy; never returned back. */
+  setNetworkProxyPassword(password: string): Promise<NetworkProxyPasswordState>
+  /** Removes the stored password for the global custom proxy. */
+  removeNetworkProxyPassword(): Promise<NetworkProxyPasswordState>
+  /** Tests connectivity along either the OS static proxy / direct route or an explicit proxy. */
+  testNetworkRoute(request: NetworkRouteTestInput): Promise<NetworkRouteTestResult>
   /** Opens the native folder picker to set the default attachment download folder. */
   pickDownloadDirectory(): Promise<SettingsSnapshot | null>
   /** Clears the default attachment download folder and restores per-file prompts. */
   clearDownloadDirectory(): Promise<SettingsSnapshot>
   getAutostart(): Promise<AutostartSnapshot>
   setAutostart(enabled: boolean): Promise<AutostartSnapshot>
+  getDefaultMailClient(): Promise<DefaultMailClientSnapshot>
+  setDefaultMailClient(): Promise<DefaultMailClientSnapshot>
   /** Resolves once the host event listener is registered. */
   onSettingsChanged(listener: (change: { revision: number }) => void): Promise<() => void>
   /** Shows a sample notification with the saved notification settings. */
@@ -1066,6 +1119,10 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    copyBodyImage: ({ emailId, documentToken, source }) => call<void>('emails_copy_body_image', { emailId, documentToken, source }),
+    saveBodyImage: ({ emailId, documentToken, source }) => call<AttachmentSaveOutcome>('emails_save_body_image', { emailId, documentToken, source }),
+    copyBodyImageUrl: ({ emailId, documentToken, index }) => call<void>('emails_copy_body_image_url', { emailId, documentToken, index }),
+    copyText: (text) => call<void>('clipboard_write_text', { text }),
 
     // --- Desktop Event Transport & Body Sandbox ---
     // The desktop host delivers events over IPC with no resumable stream.
@@ -1104,6 +1161,8 @@ export function createDesktopClient(): MailxClient {
     clearDownloadDirectory: () => call<SettingsSnapshot>('settings_clear_download_directory'),
     getAutostart: () => call<AutostartSnapshot>('autostart_get'),
     setAutostart: (enabled) => call<AutostartSnapshot>('autostart_set', { enabled }),
+    getDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_get'),
+    setDefaultMailClient: () => call<DefaultMailClientSnapshot>('default_mail_set'),
     testNotification: () => call<void>('notifications_test'),
     previewSound: (sound) => call<void>('notifications_preview_sound', { sound }),
     onNotificationOpen(listener, onReady) {

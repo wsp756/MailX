@@ -28,7 +28,8 @@ pub(crate) mod e2ee_sync;
 pub(crate) mod ews;
 mod flag_changes;
 pub(crate) mod folder_seq;
-mod folders;
+pub(crate) mod folders;
+pub(crate) mod graph;
 pub(crate) mod identities;
 mod identity_suggestions;
 pub(crate) mod image_cache;
@@ -484,18 +485,25 @@ impl Storage {
     }
 
     pub(crate) fn account_identities(&self) -> Result<Vec<AccountIdentity>, AppError> {
-        let mut statement = self.db.prepare(
-            "SELECT id, display_name, email_address FROM accounts ORDER BY created_at, id",
-        )?;
-        Ok(statement
-            .query_map([], |row| {
-                Ok(AccountIdentity {
-                    id: row.get(0)?,
-                    display_name: row.get(1)?,
-                    email_address: row.get(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?)
+        let rows: Vec<(String, String, String)> = {
+            let mut statement = self.db.prepare(
+                "SELECT id, display_name, email_address FROM accounts ORDER BY created_at, id",
+            )?;
+            statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut identities = Vec::with_capacity(rows.len());
+        for (id, display_name, email_address) in rows {
+            let can_send = self.account_capabilities(&id)?.supports_send;
+            identities.push(AccountIdentity {
+                id,
+                display_name,
+                email_address,
+                can_send,
+            });
+        }
+        Ok(identities)
     }
 
     pub(crate) fn account_revision(&self, id: &str) -> Result<u32, AppError> {
@@ -557,6 +565,7 @@ impl Storage {
                 auth,
             ))
         };
+        let mut graph_base_url: Option<String> = None;
         let (mail_connection, authentication, imap_id, smtp_id) = match backend {
             MailBackend::Ews => {
                 let (url, username, auth_id, trusted_certificate): (
@@ -620,6 +629,47 @@ impl Storage {
                     authentication,
                     imap_id,
                     smtp_id,
+                )
+            }
+            MailBackend::Graph => {
+                let (base_url, auth_id): (String, String) = self.db.query_row(
+                    "SELECT base_url, auth_profile_id FROM graph_connections WHERE account_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                let parsed_url = url::Url::parse(&base_url)
+                    .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+                let profile = profiles
+                    .iter()
+                    .find(|p| p.id == auth_id && p.oauth.is_some())
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let binding = profile
+                    .oauth
+                    .as_ref()
+                    .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+                let endpoint = TrustEndpoint::graph(&parsed_url, &basic.2);
+                let proto = profile.protocol_summary(&endpoint);
+                let authentication =
+                    AccountAuthenticationSummary::OAuth2(OAuthAuthenticationSummary {
+                        configuration: OAuth2Configuration {
+                            provider_id: binding.provider_id.clone(),
+                            issuer: binding.issuer.clone(),
+                            client_registration_id: binding.client_registration_id.clone(),
+                            authorization_subject: Some(binding.subject.clone()),
+                            target_mailbox_resource: Some(binding.mailbox.clone()),
+                        },
+                        state: OAuthAuthenticationState::Connected,
+                        imap: proto.clone(),
+                        smtp: proto,
+                    });
+                graph_base_url = Some(base_url);
+                (
+                    MailConnection::Graph {
+                        backend: GraphBackend::Graph,
+                    },
+                    authentication,
+                    auth_id.clone(),
+                    auth_id,
                 )
             }
             MailBackend::Local => (
@@ -703,10 +753,13 @@ impl Storage {
             },
             profiles,
             proxy_secret,
+            graph_base_url,
             local_folder_source_policy: LocalFolderSourcePolicy::default(),
             confirm_authoritative_destroy: false,
         };
-        if let Some(binding) = snapshot.profiles.iter().find_map(|p| p.oauth.as_ref()) {
+        if backend != MailBackend::Graph
+            && let Some(binding) = snapshot.profiles.iter().find_map(|p| p.oauth.as_ref())
+        {
             let imap = snapshot
                 .profile(&imap_id)
                 .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
@@ -1054,6 +1107,10 @@ impl Storage {
                 [&account.id],
             )?;
             tx.execute(
+                "DELETE FROM graph_connections WHERE account_id=?1",
+                [&account.id],
+            )?;
+            tx.execute(
             "DELETE FROM auth_profiles WHERE account_id=?1 AND id NOT IN (SELECT auth_profile_id FROM identity_smtp WHERE account_id=?1)",
             [&account.id],
         )?;
@@ -1087,6 +1144,16 @@ impl Storage {
                     // Trash are created here, in the same transaction, and are
                     // recreated under the new source after a server change.
                     Storage::ensure_pop3_folders(&tx, &account.id, &account.mailbox_source_id)?;
+                }
+                MailConnection::Graph { .. } => {
+                    let base_url = snapshot
+                        .graph_base_url
+                        .as_deref()
+                        .unwrap_or(crate::providers::microsoft::GRAPH_BASE_URL);
+                    tx.execute(
+                        "INSERT INTO graph_connections(account_id,base_url,auth_profile_id) VALUES (?1,?2,?3)",
+                        params![account.id, base_url, account.authentication.receive().id],
+                    )?;
                 }
                 MailConnection::Local { .. } => {
                     // The local container has no server connection rows.

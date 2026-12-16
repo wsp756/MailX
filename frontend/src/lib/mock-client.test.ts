@@ -150,6 +150,8 @@ describe('mock provider help', () => {
         sina: 'https://help.sina.com.cn/comquestiondetail/view/1566/',
         feishu: 'https://www.feishu.cn/hc/zh-CN/articles/902478147400',
         lark: 'https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client',
+        aliyun: 'https://help.aliyun.com/zh/document_detail/36576.html',
+        'aliyun-qiye': 'https://help.aliyun.com/zh/document_detail/36576.html',
       }
       for (const [providerId, url] of Object.entries(helpUrls)) {
         await client.openProviderHelp(providerId)
@@ -159,7 +161,8 @@ describe('mock provider help', () => {
         'https://example.com', 'constructor', 'netease', '139.com', '139/../', 'icloud.com', 'icloud/../', 'ICLOUD', 'gmail.com', 'GMAIL', 'google', '',
         'SINA', 'sina.com', 'fastmail', 'Fastmail', 'fastmail.com', 'fastmail ',
         'FEISHU', 'feishu/../', 'feishu-intl', 'lark-cn', 'LARK', 'larksuite',
-        helpUrls.sina, helpUrls.feishu, helpUrls.lark,
+        'ALIYUN', 'aliyun.com', 'qiye.aliyun.com', 'aliyun_qiye',
+        helpUrls.sina, helpUrls.feishu, helpUrls.lark, helpUrls.aliyun,
       ]) {
         await expect(client.openProviderHelp(providerId)).rejects.toMatchObject({ failure: { code: 'validation', field: 'providerId' } })
       }
@@ -642,17 +645,18 @@ describe('mock browser sign-in', () => {
   })
 
   it.each([
-    ['microsoft-personal', 'lin@outlook.com', 'smtp-mail.outlook.com'],
-    ['microsoft-work', 'lin@contoso.com', 'smtp.office365.com'],
-  ])('fills the same servers as the core registration for %s, never placeholders', async (providerId, address, smtpHost) => {
+    ['microsoft-personal', 'lin@outlook.com'],
+    ['microsoft-work', 'lin@contoso.com'],
+  ])('creates a Microsoft Graph account for %s with no IMAP/SMTP placeholders', async (providerId, address) => {
     const client = createMockClient()
     const { sessionId } = await signIn(client, providerId)
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe(address)
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap).toEqual({ host: 'outlook.office365.com', port: 993, tls: 'implicit', username: address })
-    expect(account.smtp).toEqual({ host: smtpHost, port: 587, tls: 'startTls', username: address })
-    expect(await client.getAccount(account.id)).toMatchObject({ imap: account.imap, smtp: account.smtp })
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
+    expect('imap' in account).toBe(false)
+    expect('smtp' in account).toBe(false)
+    expect(await client.getAccount(account.id)).toMatchObject({ backend: 'graph', emailAddress: address })
   })
 
   it('asks for the address when the sign-in name is an alias, and accepts any typed address without another browser trip', async () => {
@@ -666,8 +670,8 @@ describe('mock browser sign-in', () => {
     expect(await client.confirmOAuthMailbox({ sessionId, emailAddress: ' real@outlook.com ' })).toEqual({ kind: 'verified', emailAddress: 'real@outlook.com' })
     const account = await client.createOAuthAccount({ sessionId, requestId: crypto.randomUUID(), profile })
     expect(account.emailAddress).toBe('real@outlook.com')
-    if (!('imap' in account)) throw new Error('OAuth IMAP fixture')
-    expect(account.imap.username).toBe('real@outlook.com')
+    if (!('backend' in account)) throw new Error('expected Graph account')
+    expect(account.backend).toBe('graph')
   })
 
   it('keeps refusing addresses that start with refused and ends the session after five tries', async () => {

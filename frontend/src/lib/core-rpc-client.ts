@@ -2,6 +2,7 @@ import type {
   Account,
   AccountBackfillTask,
   AccountConnectionVerification,
+  AccountFolderRoles,
   AccountRemoval,
   AccountSyncState,
   ActionItemStatus,
@@ -22,6 +23,7 @@ import type {
   AttachmentPolicy,
   AvatarImage,
   BackfillControlAction,
+  BodyDownloadProgress,
   CachedEmailActionItems,
   CachedEmailSummary,
   ComposeAssistState,
@@ -38,6 +40,7 @@ import type {
   CreateDraftFromRequest,
   CreateDraftRequest,
   CreateMailTagRequest,
+  DeleteFolderStrategy,
   DetectedActionItem,
   DiscoverEwsSettings,
   Draft,
@@ -67,6 +70,9 @@ import type {
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
+  FolderDeletion,
+  FolderEmptyOutcome,
+  FolderRole,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -93,6 +99,9 @@ import type {
   MarkScopeReadOutcome,
   MessagesDeleted,
   MessagesMoved,
+  NetworkProxyPasswordState,
+  NetworkRouteTestInput,
+  NetworkRouteTestResult,
   OutboxChanged,
   OutboxItem,
   ProtocolVerification,
@@ -136,6 +145,7 @@ import type {
   TranslationProxyPasswordState,
   TranslationStatus,
   TranslationTest,
+  UpdateAccountRouteRequest,
   UpdateConnectionRequest,
   UpdateDraftRequest,
   UpdateMailTagRequest,
@@ -159,7 +169,7 @@ import type {
   SetOpenPgpExpiryRequest,
   SetOpenPgpSenderDefaultsRequest,
   SetOpenPgpSenderKeyRequest,
-} from '@/generated/accounts'
+} from '../generated/accounts'
 
 export type ClientFailure = AppError | {
   code: 'hostUnavailable' | 'transport'
@@ -219,6 +229,7 @@ export const HOST_EVENTS = {
   deletions: 'mailx://deletions',
   moves: 'mailx://moves',
   emailPreviews: 'mailx://email-previews',
+  bodyDownloadProgress: 'mailx://body-download-progress',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
@@ -322,12 +333,25 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     createAccount: (request: CreateAccountRequest) => call<Account>('accounts_create', { request }),
     updateConnection: (request: UpdateConnectionRequest) => call<Account>('accounts_update_connection', { request }),
     updateProfile: (request: UpdateProfileRequest) => call<Account>('accounts_update_profile', { request }),
+    updateAccountRoute: (request: UpdateAccountRouteRequest) => call<Account>('accounts_update_route', { request }),
     removeAccount: (request: RemoveAccountRequest) => call<AccountRemoval>('accounts_remove', { request }),
     onAccountRemoved: (listener: (removal: AccountRemoval) => void) =>
       subscribe<AccountRemoval>(HOST_EVENTS.accountRemoved, listener),
 
     // --- Folders ---
     listFolders: (accountId: string) => call<Folder[]>('folders_list', { accountId }),
+    createFolder: (accountId: string, name: string, parentId: string | null = null) =>
+      call<Folder>('folders_create', { accountId, name, parentId }),
+    renameFolder: (folderId: string, name: string) =>
+      call<Folder>('folders_rename', { folderId, name }),
+    deleteFolder: (folderId: string, strategy: DeleteFolderStrategy) =>
+      call<FolderDeletion>('folders_delete', { folderId, strategy }),
+    emptyFolder: (folderId: string) =>
+      call<FolderEmptyOutcome>('folders_empty', { folderId }),
+    getFolderRoleOverrides: (accountId: string) =>
+      call<AccountFolderRoles>('folders_role_overrides_get', { accountId }),
+    setFolderRoleOverride: (accountId: string, role: FolderRole, folderId: string | null = null) =>
+      call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
     createLocalFolder: (name: string, parentId: string | null = null) =>
       call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId: string, name: string) =>
@@ -357,7 +381,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     getMailOverview: (query: MailOverviewQuery) => call<MailOverview>('emails_overview', { query }),
     getEmail: (emailId: string) => call<EmailDetail>('emails_get', { emailId }),
     getConversation: (emailId: string) => call<ConversationPage>('emails_get_conversation', { emailId }),
-    fetchBody: (emailId: string) => call<EmailDetail>('emails_fetch_body', { emailId }),
+    fetchBody: (emailId: string, options?: { force?: boolean }) =>
+      call<EmailDetail>('emails_fetch_body', options?.force ? { emailId, force: true } : { emailId }),
     requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),
     onEmailPreviews: (listener: (previews: EmailPreviews) => void) =>
       subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),
@@ -430,6 +455,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
     onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
       subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
+    onBodyDownloadProgress: (listener: (progress: BodyDownloadProgress) => void) =>
+      subscribe<BodyDownloadProgress>(HOST_EVENTS.bodyDownloadProgress, listener),
     onDeletions: (listener: (deleted: MessagesDeleted) => void) =>
       subscribe<MessagesDeleted>(HOST_EVENTS.deletions, listener),
     onMoves: (listener: (moved: MessagesMoved) => void) =>
@@ -524,9 +551,15 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setActionItemStatus: (emailId: string, itemId: string, status: ActionItemStatus) =>
       call<void>('mail_set_action_item_status', { emailId, itemId, status }),
 
-    // --- Settings ---
+    // --- Settings & Network ---
     getSettings: () => call<SettingsSnapshot>('settings_get'),
     updateSettings: (request: SettingsPatch) => call<SettingsSnapshot>('settings_update', { request }),
+    networkProxyPassword: () => call<NetworkProxyPasswordState>('network_proxy_password'),
+    setNetworkProxyPassword: (password: string) =>
+      call<NetworkProxyPasswordState>('network_set_proxy_password', { password }),
+    removeNetworkProxyPassword: () => call<NetworkProxyPasswordState>('network_remove_proxy_password'),
+    testNetworkRoute: (request: NetworkRouteTestInput) =>
+      call<NetworkRouteTestResult>('network_test_route', { request }),
 
     // --- Drafts & Attachment Metadata ---
     createDraft: (request: CreateDraftRequest) => call<Draft>('drafts_create', { request }),

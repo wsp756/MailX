@@ -6,6 +6,7 @@ import main from './main.tsx?raw'
 const densityRule = css.match(/@media \(min-resolution: 1dppx\) and \(max-resolution: 1\.5dppx\) \{[\s\S]*?\n\}/)?.[0] ?? ''
 const emValues = [...densityRule.matchAll(/-webkit-text-stroke:\s*([\d.]+)em/g)].map((match) => Number(match[1]))
 const windowsLowDpiRule = css.match(/@media \(min-resolution: 1dppx\) and \(max-resolution: 1\.3dppx\) \{[\s\S]*?\n\}/)?.[0] ?? ''
+const baseLayer = css.match(/@layer base \{[\s\S]*?(?:\}\}|\n\})/)?.[0] ?? ''
 
 describe('text weight at 1x', () => {
   // Grayscale smoothing is kept at every density: gating it by density made text
@@ -44,5 +45,22 @@ describe('text weight at 1x', () => {
     // cannot stop the infinite animations that pin a WebKit core (issue #558).
     expect(css).toMatch(/:root\[data-window-inactive\] \*,\s*:root\[data-window-inactive\] \*::before,\s*:root\[data-window-inactive\] \*::after\s*\{\s*animation-play-state: paused !important;\s*\}/)
     expect(main).toMatch(/installWindowActivityTracking\(\)/)
+  })
+})
+
+describe('text selection policy', () => {
+  // UI chrome must not turn blue when a control is clicked twice, while content
+  // and diagnostic data have to stay copyable. The base layer disables selection
+  // for everything; components opt back in per element.
+  it('turns selection off for the interface at the base layer', () => {
+    expect(baseLayer).toMatch(/html \{\s*-webkit-user-select: none;\s*user-select: none;\}/)
+  })
+
+  it('keeps form controls and editable regions selectable', () => {
+    expect(baseLayer).toMatch(/input,\s*textarea,\s*select,\s*\[contenteditable\]:not\(\[contenteditable='false'\]\) \{\s*-webkit-user-select: text;\s*user-select: text;\}/)
+  })
+
+  it('keeps alerts and code selectable without a per-component opt-in', () => {
+    expect(baseLayer).toMatch(/\[role='alert'\],\s*code,\s*pre \{\s*-webkit-user-select: text;\s*user-select: text;\}/)
   })
 })

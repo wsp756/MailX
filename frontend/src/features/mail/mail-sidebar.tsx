@@ -68,7 +68,7 @@ import { toast } from '@/components/ui/toast'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import { cn } from '@/lib/utils'
 import { buildFolderTree, countedUnread, countsUnread, findFolderNode, folderMarkReadStats, loadCollapsed, loadExpanded, loadFolderOrder, orderFolderTree, saveCollapsed, saveExpanded, saveFolderOrder, type FolderNode } from './folder-tree'
-import { folderLabel, type Mailbox } from './mailbox'
+import { folderLabel, mailboxAccountId, type Mailbox } from './mailbox'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { visibleSyncFailure } from '@/features/accounts/sync-quiet'
@@ -80,16 +80,35 @@ import { FolderContextMenu, type MarkAllReadMenuAction } from './folder-context-
 import { COMPOSE_SHORTCUT, ROLE_ICONS, type MailSidebarProps } from './sidebar-shared'
 import type { MarkScopeReadRequest } from './use-mark-scope-read'
 import { LocalFolderDialog } from './local-folder-dialog'
+import {
+  DeleteFolderDialog,
+  EmptyFolderDialog,
+  FolderNameDialog,
+} from './folder-dialogs'
+import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
 import { SentImportDialog } from './sent-import-dialog'
 import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
 import { TagDialog } from './tag-dialog'
 
-/** What the right-click menu can do with a local folder. */
-type LocalFolderAction = 'import' | 'export' | 'rename' | 'delete'
+/** What the right-click menu can do with a folder. */
+type FolderManageAction = 'import' | 'export' | 'newSubfolder' | 'rename' | 'delete' | 'empty'
 
-export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags }: MailSidebarProps) {
+const SPECIAL_ROLE_OPTIONS = ['archive', 'sent', 'drafts', 'junk', 'trash'] as const
+type SpecialRoleOption = (typeof SPECIAL_ROLE_OPTIONS)[number]
+
+function specialRoleLabel(role: SpecialRoleOption): string {
+  switch (role) {
+    case 'archive': return t('accounts:specialFoldersRoleArchive')
+    case 'sent': return t('accounts:specialFoldersRoleSent')
+    case 'drafts': return t('accounts:specialFoldersRoleDrafts')
+    case 'junk': return t('accounts:specialFoldersRoleJunk')
+    case 'trash': return t('accounts:specialFoldersRoleTrash')
+  }
+}
+
+export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncStates, mailbox, onSelect, onOpenContacts, contactsActive = false, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, onReorderTags }: MailSidebarProps) {
   useTranslation()
   const [prevScopeKey, setPrevScopeKey] = useState(profileScopeKey)
   const [swapPhase, setSwapPhase] = useState<'a' | 'b' | null>(null)
@@ -98,9 +117,11 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     setSwapPhase((current) => (current === 'a' ? 'b' : 'a'))
   }
   const [creatingLocalFolder, setCreatingLocalFolder] = useState(false)
-  const [renamingLocal, setRenamingLocal] = useState<Folder | null>(null)
-  const [removingLocal, setRemovingLocal] = useState<Folder | null>(null)
-  const [busyLocal, setBusyLocal] = useState(false)
+  const [creatingLocalParent, setCreatingLocalParent] = useState<Folder | null>(null)
+  const [creatingRemoteFolder, setCreatingRemoteFolder] = useState<{ account: Account; parent: Folder | null } | null>(null)
+  const [renamingFolder, setRenamingFolder] = useState<Folder | null>(null)
+  const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
+  const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
   // Sent import: the unified Sent row opens an account picker, then imports
   // external eml/mbox mail straight into that account's Sent folder.
@@ -148,6 +169,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
   // The local container has no inbox and its own group at the foot of the list.
   const remoteAccounts = accounts.filter((account) => account.authentication.kind !== 'local')
   const localAccounts = accounts.filter((account) => account.authentication.kind === 'local')
+  const accountsById = new Map(accounts.map((account) => [account.id, account]))
   const [collapsed, setCollapsed] = useState(loadCollapsed)
   const toggle = (id: string, open: boolean) => {
     const next = new Set(collapsed)
@@ -157,15 +179,29 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     saveCollapsed(next)
   }
 
-  // Rename and delete stay in the dialogs below; import and export run here so
-  // the sidebar can offer them without a detour through settings.
-  const runLocalFolderAction = (folder: Folder, action: LocalFolderAction) => {
+  // Folder dialogs (create, rename, delete, empty) stay in the modals below;
+  // local import/export run inline with host file dialogs.
+  const runFolderAction = (folder: Folder, action: FolderManageAction) => {
+    if (action === 'newSubfolder') {
+      if (folder.origin === 'local') {
+        setCreatingLocalParent(folder)
+        setCreatingLocalFolder(true)
+      } else {
+        const account = accountsById.get(folder.accountId)
+        if (account) setCreatingRemoteFolder({ account, parent: folder })
+      }
+      return
+    }
     if (action === 'rename') {
-      setRenamingLocal(folder)
+      setRenamingFolder(folder)
       return
     }
     if (action === 'delete') {
-      setRemovingLocal(folder)
+      setDeletingFolder(folder)
+      return
+    }
+    if (action === 'empty') {
+      setEmptyingFolder(folder)
       return
     }
     if (!client || busyFolder) return
@@ -176,6 +212,22 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
       : exportLocalFolder(client, folder)
     void work
       .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
+      .finally(() => setBusyFolder(null))
+  }
+
+  const assignFolderRole = (folder: Folder, role: SpecialRoleOption | null) => {
+    if (!client || busyFolder) return
+    setBusyFolder(folder.id)
+    const work = role === null
+      ? client.setFolderRoleOverride(folder.accountId, folder.role, null).then(() => {
+        toast.success(t('mail:folderRoleReset', { folder: folder.name }))
+      })
+      : client.setFolderRoleOverride(folder.accountId, role, folder.id).then(() => {
+        toast.success(t('mail:folderRoleAssigned', { folder: folder.name, role: specialRoleLabel(role) }))
+      })
+    void work
+      .then(() => onFoldersChanged?.())
+      .catch((cause) => toast.error(t('mail:folderRoleUpdateFailed'), { description: errorText(cause) }))
       .finally(() => setBusyFolder(null))
   }
 
@@ -250,7 +302,17 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
         alwaysConfirm: false,
       }),
     } : undefined
-    return [{ account, badge, active: folder.id === selectedId, mailbox: { kind: 'folder', folder }, markAllRead }]
+    const folderActions = client && (role === 'trash' || role === 'junk') ? (
+      <ContextMenuItem
+        variant="destructive"
+        disabled={folder.countsKnown && folder.totalCount === 0}
+        onClick={() => setEmptyingFolder(folder)}
+      >
+        <HugeiconsIcon icon={Delete02Icon} />
+        {role === 'junk' ? t('mail:folderMenu.emptyJunk') : t('mail:folderMenu.emptyTrash')}
+      </ContextMenuItem>
+    ) : undefined
+    return [{ account, badge, active: folder.id === selectedId, mailbox: { kind: 'folder', folder }, markAllRead, folderActions }]
   })
   const archivedByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
     const inbox = inboxes.find((folder) => folder.accountId === account.id)
@@ -278,11 +340,54 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     if (!inbox || (count === 0 && !(mailbox.kind === 'snoozed' && mailbox.accountId === account.id))) return []
     return [{
       account,
-      badge: count > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count })}>{count}</SidebarMenuBadge> : null,
+      badge: count > 0 ? <span aria-label={t('mail:snoozedCount', { count })}>{count}</span> : null,
       active: mailbox.kind === 'snoozed' && mailbox.accountId === account.id,
       mailbox: { kind: 'snoozed', accountId: account.id },
     }]
   })
+  const unreadByAccount: AccountChild[] = remoteAccounts.map((account) => {
+    const tree = accountTrees.get(account.id) ?? []
+    const unread = tree.reduce((total, node) => total + node.unreadWithChildren, 0)
+    const countsKnown = tree.every((node) => node.countsKnown)
+    return {
+      account,
+      badge: countBadge(unread, countsKnown),
+      active: mailbox.kind === 'unread' && mailbox.accountId === account.id,
+      mailbox: { kind: 'unread', accountId: account.id },
+    }
+  })
+  const starredByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+    account,
+    badge: null,
+    active: mailbox.kind === 'starred' && mailbox.accountId === account.id,
+    mailbox: { kind: 'starred', accountId: account.id },
+  }))
+  const draftsByAccount: AccountChild[] = remoteAccounts.map((account) => {
+    const count = draftCountsByAccount?.[account.id] ?? 0
+    return {
+      account,
+      badge: null,
+      title: count > 0 ? `${account.emailAddress} · ${t('mail:draftCount', { count })}` : account.emailAddress,
+      active: mailbox.kind === 'drafts' && mailbox.accountId === account.id,
+      mailbox: { kind: 'drafts', accountId: account.id },
+    }
+  })
+  const outboxByAccount: AccountChild[] = remoteAccounts.flatMap((account) => {
+    const count = outboxCountsByAccount?.[account.id] ?? 0
+    if (count === 0 && !(mailbox.kind === 'outbox' && mailbox.accountId === account.id)) return []
+    return [{
+      account,
+      badge: count > 0 ? <span aria-label={t('mail:outboxCount', { count })}>{count}</span> : null,
+      active: mailbox.kind === 'outbox' && mailbox.accountId === account.id,
+      mailbox: { kind: 'outbox', accountId: account.id },
+    }]
+  })
+  const blockedByAccount: AccountChild[] = remoteAccounts.map((account) => ({
+    account,
+    badge: null,
+    active: mailbox.kind === 'blocked' && mailbox.accountId === account.id,
+    mailbox: { kind: 'blocked', accountId: account.id },
+  }))
   const isUnified = (role: FolderRole) => mailbox.kind === 'unified' && mailbox.role === role
   const unifiedMarkAllRead = (role: FolderRole, label: string): MarkAllReadMenuAction | undefined => {
     if (!onMarkScopeRead) return undefined
@@ -331,12 +436,17 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     ['trash', () => roleRow('trash', Delete02Icon, t('mail:trash'))],
     ...(showBlocked || mailbox.kind === 'blocked'
       ? [['blocked', () => (
-        <SidebarMenuItem>
-          <SidebarMenuButton isActive={mailbox.kind === 'blocked'} onClick={() => onSelect({ kind: 'blocked' })}>
-            <HugeiconsIcon icon={UnavailableIcon} />
-            <span>{t('mail:blockedView')}</span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
+        <TopRow
+          icon={UnavailableIcon}
+          label={t('mail:blockedView')}
+          badge={null}
+          active={mailbox.kind === 'blocked' && !mailbox.accountId}
+          onSelect={() => onSelect({ kind: 'blocked' })}
+          accounts={blockedByAccount}
+          open={isOpen('role:blocked')}
+          onOpenChange={(next) => setOpen('role:blocked', next)}
+          onSelectChild={onSelect}
+        />
       )] as [string, () => React.ReactNode]]
       : []),
   ]
@@ -350,13 +460,28 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
     return rowId !== null && children.length > 1 && isOpen(rowId) && (role === 'inbox' || role === 'sent' || moreOpen)
   }
   const reveal: string[] = mailbox.kind === 'unified' && (mailbox.role === 'junk' || mailbox.role === 'trash') ? ['more']
-    : (mailbox.kind === 'archived' && !mailbox.accountId) || mailbox.kind === 'blocked' ? ['more']
-      : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
-        ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
-        : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
-          : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
-            : []
-  const selectionKey = JSON.stringify([mailbox.kind, mailbox.kind === 'folder' ? mailbox.folder.id : (mailbox.kind === 'archived' || mailbox.kind === 'snoozed') ? mailbox.accountId : mailbox.kind === 'unified' ? mailbox.role : null])
+    : mailbox.kind === 'archived' && !mailbox.accountId ? ['more']
+      : mailbox.kind === 'blocked'
+        ? mailbox.accountId && blockedByAccount.length > 1 ? ['more', 'role:blocked'] : ['more']
+        : mailbox.kind === 'unread' && mailbox.accountId && unreadByAccount.length > 1 ? ['role:unread']
+          : mailbox.kind === 'starred' && mailbox.accountId && starredByAccount.length > 1 ? ['role:starred']
+            : mailbox.kind === 'drafts' && mailbox.accountId && draftsByAccount.length > 1 ? ['role:drafts']
+              : mailbox.kind === 'outbox' && mailbox.accountId && outboxByAccount.length > 1 ? ['role:outbox']
+                : mailbox.kind === 'snoozed' && mailbox.accountId && !(snoozedByAccount.length > 1 && isOpen('role:snoozed'))
+                  ? snoozedByAccount.length > 1 ? ['role:snoozed'] : [`account:${mailbox.accountId}`]
+                  : mailbox.kind === 'folder' && !shownUnderTop(mailbox.folder.role, byAccount(mailbox.folder.role)) ? [`account:${mailbox.folder.accountId}`]
+                    : mailbox.kind === 'archived' && mailbox.accountId && !(archivedByAccount.length > 1 && isOpen('role:archived') && moreOpen) ? [`account:${mailbox.accountId}`]
+                      : []
+  const selectionKey = JSON.stringify([
+    mailbox.kind,
+    mailbox.kind === 'folder'
+      ? mailbox.folder.id
+      : mailbox.kind === 'unified'
+        ? mailbox.role
+        : mailbox.kind === 'tag'
+          ? mailbox.tagId
+          : mailboxAccountId(mailbox),
+  ])
   // `null` first, so a selection the sidebar starts with is revealed as well.
   const [revealedFor, setRevealedFor] = useState<string | null>(null)
   if (revealedFor !== selectionKey) {
@@ -390,23 +515,33 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
           <SidebarGroupContent>
             <SidebarMenu>
               {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={mailbox.kind === 'unread'} onClick={() => onSelect({ kind: 'unread' })}>
-                  <HugeiconsIcon icon={Mail01Icon} />
-                  <span>{t('mail:allUnread')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={mailbox.kind === 'starred'} onClick={() => onSelect({ kind: 'starred' })}>
-                  <HugeiconsIcon icon={StarIcon} />
-                  <span>{t('mail:starredView')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              <TopRow
+                icon={Mail01Icon}
+                label={t('mail:allUnread')}
+                badge={null}
+                active={mailbox.kind === 'unread' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'unread' })}
+                accounts={unreadByAccount}
+                open={isOpen('role:unread')}
+                onOpenChange={(next) => setOpen('role:unread', next)}
+                onSelectChild={onSelect}
+              />
+              <TopRow
+                icon={StarIcon}
+                label={t('mail:starredView')}
+                badge={null}
+                active={mailbox.kind === 'starred' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'starred' })}
+                accounts={starredByAccount}
+                open={isOpen('role:starred')}
+                onOpenChange={(next) => setOpen('role:starred', next)}
+                onSelectChild={onSelect}
+              />
               {showSnoozed && (
                 <TopRow
                   icon={Clock01Icon}
                   label={t('mail:snoozedView')}
-                  badge={snoozedTotal > 0 ? <SidebarMenuBadge aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</SidebarMenuBadge> : null}
+                  badge={snoozedTotal > 0 ? <span aria-label={t('mail:snoozedCount', { count: snoozedTotal })}>{snoozedTotal}</span> : null}
                   active={mailbox.kind === 'snoozed' && !mailbox.accountId}
                   onSelect={() => onSelect({ kind: 'snoozed', accountId: null })}
                   accounts={snoozedByAccount}
@@ -415,17 +550,20 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                   onSelectChild={onSelect}
                 />
               )}
-              <SidebarMenuItem>
-                {/* Drafts never clear themselves, so a standing number would turn into
-                    noise. The count stays in the tooltip and the drafts view's own header. */}
-                <SidebarMenuButton
-                  isActive={mailbox.kind === 'drafts'} onClick={() => onSelect({ kind: 'drafts' })}
-                  title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
-                >
-                  <HugeiconsIcon icon={File01Icon} />
-                  <span>{t('mail:drafts')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
+              {/* Drafts never clear themselves, so a standing number would turn into
+                  noise. The count stays in the tooltip and the drafts view's own header. */}
+              <TopRow
+                icon={File01Icon}
+                label={t('mail:drafts')}
+                title={draftCount > 0 ? `${t('mail:drafts')} · ${t('mail:draftCount', { count: draftCount })}` : undefined}
+                badge={null}
+                active={mailbox.kind === 'drafts' && !mailbox.accountId}
+                onSelect={() => onSelect({ kind: 'drafts' })}
+                accounts={draftsByAccount}
+                open={isOpen('role:drafts')}
+                onOpenChange={(next) => setOpen('role:drafts', next)}
+                onSelectChild={onSelect}
+              />
               {roleRow('sent', SentIcon, t('mail:sent'), null, (
                 <ContextMenuItem onClick={() => setSentImportOpen(true)}>
                   <HugeiconsIcon icon={MailUpload01Icon} />
@@ -456,14 +594,18 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                   </SidebarMenuItem>
                 </>
               )}
-              {outboxCount > 0 && (
-                <SidebarMenuItem>
-                  <SidebarMenuButton isActive={mailbox.kind === 'outbox'} onClick={() => onSelect({ kind: 'outbox' })}>
-                    <HugeiconsIcon icon={MailUpload01Icon} />
-                    <span>{t('mail:outbox')}</span>
-                  </SidebarMenuButton>
-                  <SidebarMenuBadge aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</SidebarMenuBadge>
-                </SidebarMenuItem>
+              {(outboxCount > 0 || mailbox.kind === 'outbox') && (
+                <TopRow
+                  icon={MailUpload01Icon}
+                  label={t('mail:outbox')}
+                  badge={outboxCount > 0 ? <span aria-label={t('mail:outboxCount', { count: outboxCount })}>{outboxCount}</span> : null}
+                  active={mailbox.kind === 'outbox' && !mailbox.accountId}
+                  onSelect={() => onSelect({ kind: 'outbox' })}
+                  accounts={outboxByAccount}
+                  open={isOpen('role:outbox')}
+                  onOpenChange={(next) => setOpen('role:outbox', next)}
+                  onSelectChild={onSelect}
+                />
               )}
               <Collapsible open={moreOpen} onOpenChange={(next) => setOpen('more', next)} render={<SidebarMenuItem />}>
                 <CollapsibleTrigger render={<SidebarMenuButton />}>
@@ -692,6 +834,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                           onCompose={onCompose}
                           onOpenAccounts={onOpenAccounts}
                           onChangeAccountColor={onChangeAccountColor}
+                          onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
                           markAllRead={accountMarkAllRead}
                         >
                           <SidebarMenuButton render={<div />} title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium hover:bg-transparent active:bg-transparent">
@@ -736,6 +879,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                         onCompose={onCompose}
                         onOpenAccounts={onOpenAccounts}
                         onChangeAccountColor={onChangeAccountColor}
+                        onCreateFolder={client && canManageRemoteFolders(account) ? (acc) => setCreatingRemoteFolder({ account: acc, parent: null }) : undefined}
                         markAllRead={accountMarkAllRead}
                       >
                         <CollapsibleTrigger render={<SidebarMenuButton title={account.emailAddress} className="ml-1.5 w-[calc(100%-0.375rem)] gap-1.5 pr-2! pl-1.5 font-medium group-hover/account-row:bg-sidebar-accent group-hover/account-row:text-sidebar-accent-foreground" />}>
@@ -752,10 +896,13 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                           <Fragment key={node.folder.id}>
                             <FolderItem
                               node={node}
+                              account={account}
                               selectedId={selectedId}
                               collapsed={collapsed}
                               onToggle={toggle}
                               onSelect={(folder) => onSelect({ kind: 'folder', folder })}
+                              onFolderAction={client ? runFolderAction : undefined}
+                              onAssignFolderRole={client ? assignFolderRole : undefined}
                               onMarkScopeRead={onMarkScopeRead}
                               dragProps={folderDragProps(account.id, node.folder.id)}
                             />
@@ -833,7 +980,11 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                     {client && (
                       <SidebarMenuAction
                         aria-label={t('mail:localFolderCreateTitle')}
-                        onClick={(event) => { event.stopPropagation(); setCreatingLocalFolder(true) }}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          setCreatingLocalParent(null)
+                          setCreatingLocalFolder(true)
+                        }}
                       >
                         <HugeiconsIcon icon={Add01Icon} />
                       </SidebarMenuAction>
@@ -844,11 +995,12 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
                           <FolderItem
                             key={node.folder.id}
                             node={node}
+                            account={account}
                             selectedId={selectedId}
                             collapsed={collapsed}
                             onToggle={toggle}
                             onSelect={(folder) => onSelect({ kind: 'folder', folder })}
-                            onLocalAction={runLocalFolderAction}
+                            onFolderAction={client ? runFolderAction : undefined}
                             onMarkScopeRead={onMarkScopeRead}
                             dragProps={folderDragProps(account.id, node.folder.id)}
                           />
@@ -895,56 +1047,119 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
         <LocalFolderDialog
           open
           title={t('mail:localFolderCreateTitle')}
-          description={t('mail:localFoldersHint')}
+          description={creatingLocalParent
+            ? t('mail:folderCreateUnder', { parent: folderLabel(creatingLocalParent) })
+            : t('mail:localFoldersHint')}
           submitLabel={t('mail:localFolderCreate')}
-          onClose={() => setCreatingLocalFolder(false)}
+          onClose={() => {
+            setCreatingLocalFolder(false)
+            setCreatingLocalParent(null)
+          }}
           onSubmit={async (name) => {
-            await client.createLocalFolder(name)
+            if (creatingLocalParent) {
+              await client.createLocalFolder(name, creatingLocalParent.id)
+            } else {
+              await client.createLocalFolder(name)
+            }
             onFoldersChanged?.()
           }}
         />
       )}
-      {client && renamingLocal && (
-        <LocalFolderDialog
+      {client && creatingRemoteFolder && (
+        <FolderNameDialog
+          open
+          title={t('mail:folderCreateTitle')}
+          description={creatingRemoteFolder.parent
+            ? t('mail:folderCreateUnder', { parent: folderLabel(creatingRemoteFolder.parent) })
+            : t('mail:folderCreateInAccount', { account: creatingRemoteFolder.account.displayName })}
+          submitLabel={t('mail:folderCreateSubmit')}
+          onClose={() => setCreatingRemoteFolder(null)}
+          onSubmit={async (name) => {
+            const created = await client.createFolder(
+              creatingRemoteFolder.account.id,
+              name,
+              creatingRemoteFolder.parent?.id ?? null,
+            )
+            toast.success(t('mail:folderCreated', { name: created.name }))
+            onFoldersChanged?.()
+          }}
+        />
+      )}
+      {client && renamingFolder && (
+        <FolderNameDialog
           open
           title={t('mail:localFolderRenameTitle')}
-          initialName={folderLabel(renamingLocal)}
+          initialName={folderLabel(renamingFolder)}
           submitLabel={t('mail:localFolderRename')}
-          onClose={() => setRenamingLocal(null)}
+          maxLength={renamingFolder.origin === 'local' ? 255 : 120}
+          onClose={() => setRenamingFolder(null)}
           onSubmit={async (name) => {
-            await client.renameLocalFolder(renamingLocal.id, name)
+            const renamed = renamingFolder.origin === 'local'
+              ? await client.renameLocalFolder(renamingFolder.id, name)
+              : await client.renameFolder(renamingFolder.id, name)
+            toast.success(t('mail:folderRenamed', { name: renamed.name }))
             onFoldersChanged?.()
           }}
         />
       )}
-      <AlertDialog open={removingLocal !== null} onOpenChange={(open) => !open && setRemovingLocal(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('mail:localFolderDeleteTitle', { name: removingLocal ? folderLabel(removingLocal) : '' })}</AlertDialogTitle>
-            <AlertDialogDescription>{t('mail:localFolderDeleteHint')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={busyLocal}>{t('mail:cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={busyLocal}
-              onClick={() => {
-                if (!removingLocal || !client) return
-                setBusyLocal(true)
-                void client.deleteLocalFolder(removingLocal.id)
-                  .then(() => onFoldersChanged?.())
-                  .catch((cause) => toast.error(t('mail:localFolderFailed'), { description: errorText(cause) }))
-                  .finally(() => {
-                    setBusyLocal(false)
-                    setRemovingLocal(null)
-                  })
-              }}
-            >
-              {t('mail:localFolderDelete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {client && deletingFolder && (() => {
+        const account = accountsById.get(deletingFolder.accountId)
+        const hasSubfolders = folders.some((row) => row.parentId === deletingFolder.id)
+        const hasTrash = folders.some((row) => row.accountId === deletingFolder.accountId
+          && row.origin === deletingFolder.origin
+          && row.role === 'trash'
+          && row.selectable)
+        const gmail = deletingFolder.origin === 'remote' && isGmailAccount(account)
+        return (
+          <DeleteFolderDialog
+            open
+            folder={deletingFolder}
+            hasSubfolders={hasSubfolders}
+            hasTrash={hasTrash}
+            isGmail={gmail}
+            onClose={() => setDeletingFolder(null)}
+            onConfirm={async (strategy) => {
+              let deletedIds: string[] = [deletingFolder.id]
+              if (deletingFolder.origin === 'local' && strategy === 'moveToTrash') {
+                await client.deleteLocalFolder(deletingFolder.id)
+                const subtree = new Set([deletingFolder.id])
+                for (let changed = true; changed;) {
+                  changed = false
+                  for (const row of folders) {
+                    if (row.parentId && subtree.has(row.parentId) && !subtree.has(row.id)) {
+                      subtree.add(row.id)
+                      changed = true
+                    }
+                  }
+                }
+                deletedIds = Array.from(subtree)
+              } else {
+                const outcome = await client.deleteFolder(deletingFolder.id, strategy)
+                deletedIds = outcome.deletedFolderIds
+              }
+              if (mailbox.kind === 'folder' && deletedIds.includes(mailbox.folder.id)) {
+                const fallbackInbox = folders.find((row) => row.accountId === deletingFolder.accountId
+                  && row.role === 'inbox' && row.selectable && !deletedIds.includes(row.id))
+                onSelect(fallbackInbox ? { kind: 'folder', folder: fallbackInbox } : { kind: 'unified', role: 'inbox' })
+              }
+              toast.success(t('mail:folderDeleted', { name: folderLabel(deletingFolder) }))
+              onFoldersChanged?.()
+            }}
+          />
+        )
+      })()}
+      {client && emptyingFolder && (
+        <EmptyFolderDialog
+          open
+          folder={emptyingFolder}
+          onClose={() => setEmptyingFolder(null)}
+          onConfirm={async () => {
+            await client.emptyFolder(emptyingFolder.id)
+            toast.success(t('mail:folderEmptied', { name: folderLabel(emptyingFolder) }))
+            onFoldersChanged?.()
+          }}
+        />
+      )}
       {onCreateTag && creatingTag && (
         <TagDialog
           open
@@ -1002,7 +1217,7 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
 }
 
 /** One account's entry under a top row such as 收件箱. */
-type AccountChild = { account: Account; badge: React.ReactNode; active: boolean; mailbox: Mailbox; markAllRead?: MarkAllReadMenuAction }
+type AccountChild = { account: Account; badge: React.ReactNode; title?: string; active: boolean; mailbox: Mailbox; markAllRead?: MarkAllReadMenuAction; folderActions?: React.ReactNode }
 
 /** An unread number, "—" while unknown, or nothing for none. */
 function countBadge(count: number, known: boolean): React.ReactNode {
@@ -1025,9 +1240,10 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, viewActions }: {
+function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, viewActions }: {
   icon: IconSvgElement
   label: string
+  title?: string
   badge: React.ReactNode
   active: boolean
   onSelect: () => void
@@ -1042,7 +1258,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
   const expandable = accounts.length > 1
   const open = expandable && wanted
   const rowButton = (
-    <SidebarMenuButton isActive={active} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
+    <SidebarMenuButton isActive={active} title={title} onClick={onSelect} className={cn(expandable ? (badge != null ? 'pr-14' : 'pr-8') : badge != null && 'pr-8')}>
       <HugeiconsIcon icon={icon} />
       <span>{label}</span>
     </SidebarMenuButton>
@@ -1088,7 +1304,7 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
           <SidebarMenuSub>
             {accounts.map((child) => {
               const childButton = (
-                <SidebarMenuButton isActive={child.active} title={child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
+                <SidebarMenuButton isActive={child.active} title={child.title ?? child.account.emailAddress} onClick={() => onSelectChild(child.mailbox)} className={cn(child.badge != null && 'pr-8')}>
                   <AccountAvatar displayName={child.account.displayName} color={child.account.color} providerId={child.account.providerId} useProviderIcon={child.account.useProviderIcon} showColorRing={false} className="size-4 text-[9px]" />
                   <span>{child.account.displayName}</span>
                 </SidebarMenuButton>
@@ -1096,8 +1312,8 @@ function TopRow({ icon, label, badge, active, onSelect, accounts, open: wanted, 
               return (
                 <SidebarMenuItem key={child.account.id} className="pl-1.5">
                   <AccountBar color={child.account.color} className="pointer-events-none absolute top-1/2 left-0 h-3 w-[2px] -translate-y-1/2" />
-                  {child.markAllRead ? (
-                    <FolderContextMenu label={child.account.displayName} onOpen={() => onSelectChild(child.mailbox)} markAllRead={child.markAllRead}>
+                  {child.markAllRead || child.folderActions ? (
+                    <FolderContextMenu label={child.account.displayName} onOpen={() => onSelectChild(child.mailbox)} markAllRead={child.markAllRead} folderActions={child.folderActions}>
                       {childButton}
                     </FolderContextMenu>
                   ) : childButton}
@@ -1197,17 +1413,20 @@ function AccountSyncSlot({ unread, countsKnown, sync, label, onRefresh, classNam
 
 type FolderItemProps = {
   node: FolderNode
+  account?: Account
   selectedId: string | null
   collapsed: Set<string>
   onToggle: (id: string, open: boolean) => void
   onSelect: (folder: Folder) => void
-  /** Right-click actions, set for folders of the local container only. */
-  onLocalAction?: (folder: Folder, action: LocalFolderAction) => void
+  /** Right-click management actions (create subfolder, rename, delete, empty, local import/export). */
+  onFolderAction?: (folder: Folder, action: FolderManageAction) => void
+  /** Quick special-role mapping override for remote selectable folders. */
+  onAssignFolderRole?: (folder: Folder, role: SpecialRoleOption | null) => void
   onMarkScopeRead?: (request: MarkScopeReadRequest) => void
   dragProps?: ComponentProps<'li'>
 }
 
-function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAction, onMarkScopeRead, dragProps }: FolderItemProps) {
+function FolderItem({ node, account, selectedId, collapsed, onToggle, onSelect, onFolderAction, onAssignFolderRole, onMarkScopeRead, dragProps }: FolderItemProps) {
   useTranslation()
   const { folder, children } = node
   const hasChildren = children.length > 0
@@ -1247,33 +1466,151 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
       alwaysConfirm: false,
     }),
   } : undefined
-  const localActions = folder.selectable && folder.origin === 'local' && onLocalAction ? (
-    <>
-      {folder.role !== 'trash' && (
-        <ContextMenuItem onClick={() => onLocalAction(folder, 'import')}>
-          <HugeiconsIcon icon={MailUpload01Icon} />
-          {t('mail:localFolderMenuImport')}
-        </ContextMenuItem>
-      )}
-      <ContextMenuItem onClick={() => onLocalAction(folder, 'export')}>
-        <HugeiconsIcon icon={FolderExportIcon} />
-        {t('mail:exportFolder')}
-      </ContextMenuItem>
-      {folder.role !== 'trash' && (
+  const folderActions = (() => {
+    if (!onFolderAction) return undefined
+    if (folder.origin === 'local') {
+      const isPop3Local = account != null && 'pop3' in account
+      const canSub = !isPop3Local && folder.role !== 'trash' && !folder.noInferiors
+      const canEdit = !isPop3Local && folder.role === 'other'
+      const canEmpty = folder.selectable && (folder.role === 'trash' || folder.role === 'junk')
+      const showLocalFileOps = !isPop3Local && folder.selectable
+      if (!canSub && !canEdit && !canEmpty && !showLocalFileOps) return undefined
+      return (
         <>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => onLocalAction(folder, 'rename')}>
-            <HugeiconsIcon icon={PencilEdit02Icon} />
-            {t('mail:localFolderMenuRename')}
-          </ContextMenuItem>
-          <ContextMenuItem variant="destructive" onClick={() => onLocalAction(folder, 'delete')}>
-            <HugeiconsIcon icon={Delete02Icon} />
-            {t('mail:localFolderMenuDelete')}
-          </ContextMenuItem>
+          {canSub && (
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'newSubfolder')}>
+              <HugeiconsIcon icon={Add01Icon} />
+              {t('mail:folderMenu.newSubfolder')}
+            </ContextMenuItem>
+          )}
+          {showLocalFileOps && folder.role !== 'trash' && (
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'import')}>
+              <HugeiconsIcon icon={MailUpload01Icon} />
+              {t('mail:localFolderMenuImport')}
+            </ContextMenuItem>
+          )}
+          {showLocalFileOps && (
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'export')}>
+              <HugeiconsIcon icon={FolderExportIcon} />
+              {t('mail:exportFolder')}
+            </ContextMenuItem>
+          )}
+          {canEdit && (
+            <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={() => onFolderAction(folder, 'rename')}>
+                <HugeiconsIcon icon={PencilEdit02Icon} />
+                {t('mail:localFolderMenuRename')}
+              </ContextMenuItem>
+              <ContextMenuItem variant="destructive" onClick={() => onFolderAction(folder, 'delete')}>
+                <HugeiconsIcon icon={Delete02Icon} />
+                {t('mail:localFolderMenuDelete')}
+              </ContextMenuItem>
+            </>
+          )}
+          {canEmpty && (
+            <>
+              {showLocalFileOps && <ContextMenuSeparator />}
+              <ContextMenuItem
+                variant="destructive"
+                disabled={folder.countsKnown && folder.totalCount === 0}
+                onClick={() => onFolderAction(folder, 'empty')}
+              >
+                <HugeiconsIcon icon={Delete02Icon} />
+                {folder.role === 'junk' ? t('mail:folderMenu.emptyJunk') : t('mail:folderMenu.emptyTrash')}
+              </ContextMenuItem>
+            </>
+          )}
         </>
-      )}
-    </>
-  ) : undefined
+      )
+    }
+    const canManage = canManageRemoteFolders(account)
+    const canSub = canManage && !folder.noInferiors
+    const canEdit = canManage && folder.role === 'other' && !folder.systemProtected
+    const canEmpty = canManage && folder.selectable && (folder.role === 'trash' || folder.role === 'junk')
+    const canAssignRole = Boolean(
+      onAssignFolderRole
+      && canManage
+      && folder.selectable
+      && folder.role !== 'inbox'
+      && !(folder.parentId === null && folder.name.toUpperCase() === 'INBOX')
+      && !folder.onDemandSync
+      && !folder.virtualSummary
+      && (!folder.systemProtected || folder.roleOverridden),
+    )
+    if (!canSub && !canEdit && !canEmpty && !canAssignRole) return undefined
+    return (
+      <>
+        {canSub && (
+          <ContextMenuItem onClick={() => onFolderAction(folder, 'newSubfolder')}>
+            <HugeiconsIcon icon={Add01Icon} />
+            {t('mail:folderMenu.newSubfolder')}
+          </ContextMenuItem>
+        )}
+        {canEdit && (
+          <>
+            {canSub && <ContextMenuSeparator />}
+            <ContextMenuItem onClick={() => onFolderAction(folder, 'rename')}>
+              <HugeiconsIcon icon={PencilEdit02Icon} />
+              {t('mail:folderMenu.rename')}
+            </ContextMenuItem>
+            <ContextMenuItem variant="destructive" onClick={() => onFolderAction(folder, 'delete')}>
+              <HugeiconsIcon icon={Delete02Icon} />
+              {t('mail:folderMenu.delete')}
+            </ContextMenuItem>
+          </>
+        )}
+        {canAssignRole && (
+          <>
+            {(canSub || canEdit) && <ContextMenuSeparator />}
+            <ContextMenuSub>
+              <ContextMenuSubTrigger>
+                <HugeiconsIcon icon={Folder01Icon} />
+                {t('mail:folderMenu.specialRole')}
+              </ContextMenuSubTrigger>
+              <ContextMenuSubContent>
+                {SPECIAL_ROLE_OPTIONS.map((roleOption) => {
+                  const activeRole = folder.role === roleOption
+                  return (
+                    <ContextMenuItem
+                      key={roleOption}
+                      disabled={activeRole && Boolean(folder.roleOverridden)}
+                      onClick={() => onAssignFolderRole?.(folder, roleOption)}
+                    >
+                      <HugeiconsIcon icon={ROLE_ICONS[roleOption]} />
+                      <span className="flex-1">{specialRoleLabel(roleOption)}</span>
+                      {activeRole && <HugeiconsIcon icon={Tick02Icon} className="size-3.5" />}
+                    </ContextMenuItem>
+                  )
+                })}
+                {folder.roleOverridden && (
+                  <>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onClick={() => onAssignFolderRole?.(folder, null)}>
+                      {t('mail:folderMenu.resetSpecialRole')}
+                    </ContextMenuItem>
+                  </>
+                )}
+              </ContextMenuSubContent>
+            </ContextMenuSub>
+          </>
+        )}
+        {canEmpty && (
+          <>
+            {(canSub || canEdit || canAssignRole) && <ContextMenuSeparator />}
+            <ContextMenuItem
+              variant="destructive"
+              disabled={folder.countsKnown && folder.totalCount === 0}
+              onClick={() => onFolderAction(folder, 'empty')}
+            >
+              <HugeiconsIcon icon={Delete02Icon} />
+              {folder.role === 'junk' ? t('mail:folderMenu.emptyJunk') : t('mail:folderMenu.emptyTrash')}
+            </ContextMenuItem>
+          </>
+        )}
+      </>
+    )
+  })()
 
   return (
     <Collapsible open={open} onOpenChange={(next) => onToggle(folder.id, next)} render={<SidebarMenuItem {...dragProps} />}>
@@ -1282,13 +1619,13 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
           label={folderLabel(folder)}
           onOpen={() => onSelect(folder)}
           markAllRead={markAllRead}
-          localActions={localActions}
+          folderActions={folderActions}
         >
           {button}
         </FolderContextMenu>
       ) : (
-        // IMAP \Noselect containers only group their children, yet can still mark their subtree read.
-        <FolderContextMenu label={folderLabel(folder)} markAllRead={markAllRead}>
+        // IMAP \Noselect containers only group their children, yet user-created containers can still be managed.
+        <FolderContextMenu label={folderLabel(folder)} markAllRead={markAllRead} folderActions={folderActions}>
           <CollapsibleTrigger render={<SidebarMenuButton className="text-sidebar-foreground/70" />}>{label}</CollapsibleTrigger>
         </FolderContextMenu>
       )}
@@ -1310,11 +1647,13 @@ function FolderItem({ node, selectedId, collapsed, onToggle, onSelect, onLocalAc
                 <FolderItem
                   key={child.folder.id}
                   node={child}
+                  account={account}
                   selectedId={selectedId}
                   collapsed={collapsed}
                   onToggle={onToggle}
                   onSelect={onSelect}
-                  onLocalAction={onLocalAction}
+                  onFolderAction={onFolderAction}
+                  onAssignFolderRole={onAssignFolderRole}
                   onMarkScopeRead={onMarkScopeRead}
                 />
               ))}

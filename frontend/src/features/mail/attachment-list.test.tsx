@@ -5,7 +5,7 @@ import { testClient } from '@/features/accounts/test-fixtures'
 import type { AttachmentSummary } from '@/generated/accounts'
 import { MailxClientError, type AttachmentSaveOutcome } from '@/lib/mailx-client'
 import { AttachmentList } from './attachment-list'
-import { middleTruncateFilename } from './attachment-format'
+import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
 import { i18n } from '@/i18n'
 
 const lightboxFault = vi.hoisted(() => ({ active: false }))
@@ -270,10 +270,26 @@ describe('attachment list', () => {
       // Saving inside the lightbox delegates to saveAttachment, never opening external OS apps.
       await userEvent.click(within(dialog).getByRole('button', { name: '保存' }))
       expect(client.saveAttachment).toHaveBeenCalledWith('mail-1', 'mail-1:img')
+
+      // If the WebView fails to decode the blob, the lightbox shows an explicit error notice.
+      fireEvent.error(img)
+      expect(await within(dialog).findByRole('alert')).toBeInTheDocument()
     } finally {
       createUrl.mockRestore()
       revokeUrl.mockRestore()
     }
+  })
+
+  it('keeps HEIC/HEIF attachments non-previewable while preserving their image icon', () => {
+    const heic: AttachmentSummary = {
+      id: 'mail-1:heic',
+      filename: 'IMG_0001.HEIC',
+      mimeType: 'image/heic',
+      size: 4096,
+      isInline: false,
+    }
+    expect(isPreviewableImageAttachment(heic)).toBe(false)
+    expect(classifyAttachmentVisual(heic).kind).toBe('image')
   })
 
   it('keeps attachments readable and savable when ImageLightbox throws, and reports readingPane failure', async () => {
@@ -299,6 +315,86 @@ describe('attachment list', () => {
     } finally {
       lightboxFault.active = false
       errorSpy.mockRestore()
+    }
+  })
+
+  it('shows quiet inline download percentages during slow saves and image previews without flashing on cached saves', async () => {
+    const listeners = new Set<(event: import('@/generated/accounts').BodyDownloadProgress) => void>()
+    const emit = (event: import('@/generated/accounts').BodyDownloadProgress) => {
+      for (const listener of listeners) listener(event)
+    }
+
+    let resolveSave: (value: AttachmentSaveOutcome) => void = () => undefined
+    let resolveArchive: (value: AttachmentSaveOutcome) => void = () => undefined
+    let resolvePreview: (value: ArrayBuffer) => void = () => undefined
+
+    const photo: AttachmentSummary = {
+      id: 'mail-1:img',
+      filename: 'photo.png',
+      mimeType: 'image/png',
+      size: 4096,
+      isInline: false,
+    }
+    const client = {
+      ...testClient(),
+      onBodyDownloadProgress: (listener: (event: import('@/generated/accounts').BodyDownloadProgress) => void) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    }
+    // 1. Cached / fast save shows no percentage text.
+    render(<AttachmentList client={client} emailId="mail-1" attachments={[report, notes, photo]} />)
+    await userEvent.click(screen.getByRole('button', { name: '保存附件 notes.txt' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('已保存')
+    expect(screen.queryByText(/%/)).not.toBeInTheDocument()
+
+    // 2. Single attachment download displays "<size> · 42%" and clears on completion.
+    client.saveAttachment.mockReturnValueOnce(new Promise((resolve) => { resolveSave = resolve }))
+    await userEvent.click(screen.getByRole('button', { name: '保存附件 季度报告.pdf' }))
+    expect(screen.queryByText(/42%/)).not.toBeInTheDocument()
+    act(() => {
+      emit({ emailId: 'mail-1', downloadedBytes: 420_000, totalBytes: 1_000_000, done: false })
+    })
+    expect(screen.getByText('1.2 MB · 42%')).toBeInTheDocument()
+    act(() => {
+      emit({ emailId: 'mail-1', downloadedBytes: 1_000_000, totalBytes: 1_000_000, done: true })
+    })
+    resolveSave({ status: 'saved', revealToken: 't-1', usedDefaultDirectory: false, fallbackFromMissingDirectory: false })
+    await waitFor(() => expect(screen.queryByText(/42%/)).not.toBeInTheDocument())
+
+    // 3. ZIP archive save button displays "正在保存 65%" and clears when done.
+    client.saveAttachmentArchive.mockReturnValueOnce(new Promise((resolve) => { resolveArchive = resolve }))
+    await userEvent.click(screen.getByRole('button', { name: '打包下载' }))
+    act(() => {
+      emit({ emailId: 'mail-1', downloadedBytes: 650_000, totalBytes: 1_000_000, done: false })
+    })
+    expect(screen.getByRole('button', { name: '正在保存 65%' })).toBeDisabled()
+    act(() => {
+      emit({ emailId: 'mail-1', downloadedBytes: 1_000_000, totalBytes: 1_000_000, done: true })
+    })
+    resolveArchive({ status: 'saved', revealToken: 't-2', usedDefaultDirectory: false, fallbackFromMissingDirectory: false })
+    await waitFor(() => expect(screen.getByRole('button', { name: '打包下载' })).toBeEnabled())
+
+    // 4. ImageLightbox displays quiet "58%" below the loading spinner while fetching full body.
+    const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-image-progress')
+    const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
+    try {
+      client.attachmentImagePreview.mockReturnValueOnce(new Promise((resolve) => { resolvePreview = resolve }))
+      await userEvent.click(screen.getByRole('button', { name: '预览附件 photo.png' }))
+      const dialog = await screen.findByRole('dialog')
+      act(() => {
+        emit({ emailId: 'mail-1', downloadedBytes: 580_000, totalBytes: 1_000_000, done: false })
+      })
+      expect(within(dialog).getByText('58%')).toBeInTheDocument()
+      act(() => {
+        emit({ emailId: 'mail-1', downloadedBytes: 1_000_000, totalBytes: 1_000_000, done: true })
+      })
+      resolvePreview(new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer)
+      await within(dialog).findByRole('img', { name: 'photo.png' })
+      expect(within(dialog).queryByText('58%')).not.toBeInTheDocument()
+    } finally {
+      createUrl.mockRestore()
+      revokeUrl.mockRestore()
     }
   })
 })

@@ -478,6 +478,32 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         required_tables: &["planner_items"],
         sql: include_str!("migrations/0071_planner_reminders.sql"),
     },
+    // Upstream migrations renumbered to 72-75 so local databases that already
+    // applied 68-71 do not re-run (or roll back) the local customizations.
+    Migration {
+        version: 72,
+        description: "upgrade pre-network direct account and sync routes to inherit",
+        required_tables: &["network_routes", "e2ee_sync_state"],
+        sql: include_str!("migrations/0072_account_route_inherit.sql"),
+    },
+    Migration {
+        version: 73,
+        description: "Microsoft Graph connections, item mappings, and delta cursors",
+        required_tables: &["graph_connections", "graph_items", "graph_folder_cursors"],
+        sql: include_str!("migrations/0073_microsoft_graph.sql"),
+    },
+    Migration {
+        version: 74,
+        description: "partial message body cache",
+        required_tables: &["message_bodies"],
+        sql: include_str!("migrations/0074_partial_message_bodies.sql"),
+    },
+    Migration {
+        version: 75,
+        description: "per-account special folder role overrides",
+        required_tables: &["folders", "account_folder_role_overrides"],
+        sql: include_str!("migrations/0075_folder_role_overrides.sql"),
+    },
 ];
 
 pub(crate) fn checksum(sql: &str) -> String {
@@ -1151,7 +1177,7 @@ mod tests {
     fn drafts_migration_applies_to_a_fresh_database() {
         let (_directory, mut db) = open_db();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('drafts')")
             .unwrap()
@@ -2067,7 +2093,7 @@ mod tests {
         assert_eq!(
             db.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
                 .unwrap(),
-            67
+            75
         );
     }
 
@@ -2294,7 +2320,7 @@ mod tests {
         // the same file: the second run must see both tables and do nothing.
         apply(&mut db, &manifest_up_to(58)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         for table in ["pop3_connections", "pop3_uidl_state"] {
             assert!(
                 db.query_row(
@@ -2494,7 +2520,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(66)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         db.execute(
             "INSERT INTO openpgp_keys(fingerprint, public_key, imported_at, updated_at)
@@ -2539,7 +2565,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(60)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute(
             "INSERT INTO sender_rules(address, is_priority, is_blocked, updated_at)
              VALUES ('vip@example.test', 1, 0, '2026-12-07T00:00:00.000Z')",
@@ -2608,7 +2634,7 @@ mod tests {
         insert("m4", 4, "auth@service.example", "Your login code is 123456");
 
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
 
         let fetch = |id: &str| -> (String, i64) {
             db.query_row(
@@ -2651,7 +2677,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(62)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         db.execute(
             "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
              VALUES ('11111111-1111-4111-8111-111111111111', 'To reply', '#d97706', 0, '2026-12-08T00:00:00.000Z', '2026-12-08T00:00:00.000Z')",
@@ -2675,7 +2701,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(63)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let has_column: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name = 'list_unsubscribe')",
@@ -2692,7 +2718,7 @@ mod tests {
         let (_directory, mut db) = open_db();
         apply(&mut db, &manifest_up_to(64)).unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         for table in [
             "e2ee_sync_state",
             "e2ee_sync_records",
@@ -2722,7 +2748,7 @@ mod tests {
         )
         .unwrap();
         apply(&mut db, MIGRATIONS).unwrap();
-        assert_eq!(MIGRATIONS.last().unwrap().version, 67);
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
         let preserved: (String, String, Option<String>, Option<String>, String) = db
             .query_row(
                 "SELECT address, sender_name_key, sender_name, custom_name, created_at
@@ -2783,6 +2809,212 @@ mod tests {
             )
             .is_err()
         );
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn migration_68_upgrades_pre_network_direct_routes_and_preserves_custom_and_post_migration_direct()
+     {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(67)).unwrap();
+        db.execute_batch(
+            "INSERT INTO accounts(id, revision, display_name, email_address, mailbox_source_id, created_at, updated_at)
+             VALUES
+               ('direct_acct', 4, 'Direct', 'direct@example.test', 'src-d', 't', 't'),
+               ('custom_acct', 5, 'Custom', 'custom@example.test', 'src-c', 't', 't'),
+               ('inherit_acct', 1, 'Inherit', 'inherit@example.test', 'src-i', 't', 't');
+             INSERT INTO network_routes(account_id, revision, kind)
+             VALUES
+               ('direct_acct', 2, 'direct'),
+               ('inherit_acct', 1, 'inherit');
+             INSERT INTO network_routes(account_id, revision, kind, proxy_kind, host, port, dns, image_proxy_dns)
+             VALUES ('custom_acct', 3, 'custom', 'socks5', '127.0.0.1', 1080, 'proxy', 1);
+             INSERT INTO e2ee_sync_state(singleton, device_id, config_json, last_hlc)
+             VALUES (1, 'dev-1', '{\"autoSync\":true,\"route\":{\"kind\":\"direct\"}}', '0');",
+        )
+        .unwrap();
+
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+
+        let direct_route: (u32, String) = db
+            .query_row(
+                "SELECT revision, kind FROM network_routes WHERE account_id = 'direct_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(direct_route, (2, "inherit".into()));
+        let direct_acct_rev: u32 = db
+            .query_row(
+                "SELECT revision FROM accounts WHERE id = 'direct_acct'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(direct_acct_rev, 4);
+
+        let custom_route: (u32, String, Option<String>, Option<u16>, i64) = db
+            .query_row(
+                "SELECT revision, kind, host, port, image_proxy_dns FROM network_routes WHERE account_id = 'custom_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            custom_route,
+            (3, "custom".into(), Some("127.0.0.1".into()), Some(1080), 1)
+        );
+
+        let inherit_route: (u32, String) = db
+            .query_row(
+                "SELECT revision, kind FROM network_routes WHERE account_id = 'inherit_acct'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(inherit_route, (1, "inherit".into()));
+
+        let sync_cfg: (String, i64) = db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind'), json_extract(config_json, '$.autoSync')
+                 FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(sync_cfg, ("inherit".into(), 1));
+
+        // Explicit 'direct' selections saved after migration 68 must stay 'direct'.
+        db.execute_batch(
+            "UPDATE network_routes SET kind = 'direct' WHERE account_id = 'direct_acct';
+             UPDATE e2ee_sync_state
+             SET config_json = '{\"autoSync\":true,\"route\":{\"kind\":\"direct\"}}'
+             WHERE singleton = 1;",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        let after_acct: String = db
+            .query_row(
+                "SELECT kind FROM network_routes WHERE account_id = 'direct_acct'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_acct, "direct");
+        let after_sync: String = db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind') FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_sync, "direct");
+
+        // A configured custom sync proxy in e2ee_sync_state is preserved untouched.
+        let (_proxy_dir, mut proxy_db) = open_db();
+        apply(&mut proxy_db, &manifest_up_to(67)).unwrap();
+        proxy_db
+            .execute(
+                "INSERT INTO e2ee_sync_state(singleton, device_id, config_json, last_hlc)
+                 VALUES (1, 'dev-2', '{\"route\":{\"kind\":\"proxy\",\"proxyKind\":\"socks5\",\"host\":\"127.0.0.1\",\"port\":1080,\"username\":\"\"}}', '0')",
+                [],
+            )
+            .unwrap();
+        apply(&mut proxy_db, MIGRATIONS).unwrap();
+        let preserved_proxy: (String, i64) = proxy_db
+            .query_row(
+                "SELECT json_extract(config_json, '$.route.kind'), json_extract(config_json, '$.route.port')
+                 FROM e2ee_sync_state WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(preserved_proxy, ("proxy".into(), 1080));
+    }
+
+    #[test]
+    fn partial_body_migration_upgrades_v69_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(69)).unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        let (not_null, default): (bool, String) = db
+            .query_row(
+                "SELECT [notnull], dflt_value FROM pragma_table_info('message_bodies')
+                 WHERE name = 'is_partial'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(not_null);
+        assert_eq!(default, "0");
+        for column in ["upgraded_from_sha256", "upgraded_from_size"] {
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('message_bodies') WHERE name = ?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(exists, "expected column {column} on message_bodies");
+        }
+        apply(&mut db, MIGRATIONS).unwrap();
+    }
+
+    #[test]
+    fn folder_role_overrides_migration_upgrades_v70_schema() {
+        let (_directory, mut db) = open_db();
+        apply(&mut db, &manifest_up_to(70)).unwrap();
+        db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        db.execute(
+            "INSERT INTO accounts(
+                id, revision, display_name, email_address, mailbox_source_id,
+                created_at, updated_at
+             ) VALUES (
+                'acct-71', 1, 'Work', 'a@example.test', 'src-71',
+                '2026-12-16T00:00:00.000Z', '2026-12-16T00:00:00.000Z'
+             )",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO folders(
+                id, account_id, mailbox_source_id, remote_name, name, role, selectable,
+                attributes, unread_count, total_count, synced_at, origin
+             ) VALUES (
+                'f-arch', 'acct-71', 'src-71', 'Archive', 'Archive', 'archive', 1,
+                '[\"\\\\Archive\"]', 0, 0, '2026-12-16T00:00:00.000Z', 'remote'
+             )",
+            [],
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+        assert_eq!(MIGRATIONS.last().unwrap().version, 75);
+        let detected: Option<String> = db
+            .query_row(
+                "SELECT detected_role FROM folders WHERE id = 'f-arch'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(detected.as_deref(), Some("archive"));
+        db.execute(
+            "INSERT INTO account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)
+             VALUES ('acct-71', 'src-71', 'archive', 'f-arch', '2026-12-16T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        db.execute("DELETE FROM folders WHERE id = 'f-arch'", [])
+            .unwrap();
+        let remaining: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM account_folder_role_overrides WHERE account_id = 'acct-71'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, 0);
         apply(&mut db, MIGRATIONS).unwrap();
     }
 

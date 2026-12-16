@@ -38,6 +38,7 @@ import {
   MailxClientError,
   type AttachmentSaveOutcome,
   type AutostartSnapshot,
+  type DefaultMailClientSnapshot,
   type BodyActionItemRequest,
   type BodyLinkIdentity,
   type BodyLinkRequest,
@@ -179,12 +180,14 @@ function openSafeExternalTab(urlText: string): void {
 }
 
 const SSE_RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000]
+const SSE_HIDDEN_DISCONNECT_GRACE_MS = 60_000
 
 type SessionProbe = () => Promise<{ authenticated: boolean }>
 
 export type SseHubOptions = {
   /** Answers whether the session is still valid after the stream closes; tests replace it. */
   probeSession?: SessionProbe
+  hiddenDisconnectGraceMs?: number
 }
 
 const SESSION_PROBE_TIMEOUT_MS = 5_000
@@ -221,9 +224,15 @@ export class SseHub {
   /** Bumped whenever a connection starts or the hub closes, so a slow probe cannot act on a newer stream. */
   private generation = 0
   private readonly probeSession: SessionProbe
+  private hiddenDisconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private pausedForHidden = false
+  private needsResyncOnOpen = false
+  private visibilityBound = false
+  private readonly hiddenDisconnectGraceMs: number
 
   constructor(options: SseHubOptions = {}) {
     this.probeSession = options.probeSession ?? fetchSessionVerdict
+    this.hiddenDisconnectGraceMs = options.hiddenDisconnectGraceMs ?? SSE_HIDDEN_DISCONNECT_GRACE_MS
   }
 
   subscribe<T>(event: string, listener: (payload: T) => void): () => void {
@@ -236,7 +245,11 @@ export class SseHub {
     set.add(wrapped)
     this.totalSubscribers += 1
     this.stopped = false
+    this.bindVisibilityListener()
     this.ensureConnected()
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.onVisibilityChange()
+    }
 
     return () => {
       const currentSet = this.listeners.get(event)
@@ -252,8 +265,53 @@ export class SseHub {
     }
   }
 
+  private readonly onVisibilityChange = (): void => {
+    if (this.stopped || this.totalSubscribers === 0 || typeof document === 'undefined') return
+    if (document.visibilityState === 'hidden') {
+      if (this.hiddenDisconnectTimer !== null || this.pausedForHidden) return
+      this.hiddenDisconnectTimer = setTimeout(() => {
+        this.hiddenDisconnectTimer = null
+        if (this.stopped || this.totalSubscribers === 0) return
+        if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return
+        this.pausedForHidden = true
+        this.needsResyncOnOpen = true
+        this.generation += 1
+        this.reconnectAttempt = 0
+        if (this.reconnectTimer !== null) {
+          clearTimeout(this.reconnectTimer)
+          this.reconnectTimer = null
+        }
+        if (this.source) {
+          this.source.close()
+          this.source = null
+        }
+      }, this.hiddenDisconnectGraceMs)
+      return
+    }
+    if (this.hiddenDisconnectTimer !== null) {
+      clearTimeout(this.hiddenDisconnectTimer)
+      this.hiddenDisconnectTimer = null
+    }
+    if (this.pausedForHidden) {
+      this.pausedForHidden = false
+      this.ensureConnected()
+    }
+  }
+
+  private bindVisibilityListener(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return
+    document.addEventListener('visibilitychange', this.onVisibilityChange)
+    this.visibilityBound = true
+  }
+
+  private unbindVisibilityListener(): void {
+    if (!this.visibilityBound || typeof document === 'undefined') return
+    document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    this.visibilityBound = false
+  }
+
   private ensureConnected(): void {
-    if (this.source || this.stopped || typeof EventSource === 'undefined') return
+    if (this.source || this.stopped || this.pausedForHidden || typeof EventSource === 'undefined') return
     this.generation += 1
     const es = new EventSource('/api/v1/events', { withCredentials: true })
     es.addEventListener('mailx-state', (ev: MessageEvent) => {
@@ -285,9 +343,10 @@ export class SseHub {
       // Our own reconnect creates a fresh stream without `Last-Event-ID`, so the
       // server cannot tell us it was a resume. Treat it as one — and likewise a
       // stream reopened after every subscriber went away, which has the same gap.
-      const resumed = this.reconnectAttempt > 0 || this.missedWhileClosed
+      const resumed = this.reconnectAttempt > 0 || this.missedWhileClosed || this.needsResyncOnOpen
       this.reconnectAttempt = 0
       this.missedWhileClosed = false
+      this.needsResyncOnOpen = false
       if (resumed) this.dispatchResync()
     })
     let reportedClosed = false
@@ -305,7 +364,7 @@ export class SseHub {
   }
 
   private async handleClosed(): Promise<void> {
-    if (this.stopped || this.totalSubscribers === 0) return
+    if (this.stopped || this.totalSubscribers === 0 || this.pausedForHidden) return
     if (!this.everOpened) {
       // The signed-out first load never opens; probing it would repeat on every
       // retry without telling us anything new.
@@ -335,7 +394,7 @@ export class SseHub {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer !== null || this.stopped || this.totalSubscribers === 0) return
+    if (this.reconnectTimer !== null || this.stopped || this.pausedForHidden || this.totalSubscribers === 0) return
     const delay = SSE_RECONNECT_DELAYS_MS[Math.min(this.reconnectAttempt, SSE_RECONNECT_DELAYS_MS.length - 1)]
     this.reconnectAttempt += 1
     this.reconnectTimer = setTimeout(() => {
@@ -356,8 +415,15 @@ export class SseHub {
 
   close(): void {
     this.stopped = true
+    this.pausedForHidden = false
+    this.needsResyncOnOpen = false
     this.generation += 1
     this.reconnectAttempt = 0
+    this.unbindVisibilityListener()
+    if (this.hiddenDisconnectTimer !== null) {
+      clearTimeout(this.hiddenDisconnectTimer)
+      this.hiddenDisconnectTimer = null
+    }
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -690,6 +756,8 @@ export function createHttpClient(): MailxClient {
     // `available: false` is the whole answer: a browser cannot register autostart.
     getAutostart: async (): Promise<AutostartSnapshot> => ({ enabled: false, available: false }),
     setAutostart: async (): Promise<AutostartSnapshot> => ({ enabled: false, available: false }),
+    getDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
+    setDefaultMailClient: async (): Promise<DefaultMailClientSnapshot> => ({ isDefault: false, available: false, opensSystemSettings: false }),
     onSettingsChanged: async (listener) => sse.subscribe<{ revision: number }>(HOST_EVENTS.settingsChanged, listener),
     // The browser shows no notifications of its own, so both fail rather than
     // let the settings pane report a sample that was never delivered.
@@ -720,7 +788,7 @@ export function createHttpClient(): MailxClient {
     },
     addDroppedAttachments: async (): Promise<DroppedFilesAdded | null> => null,
     async addInlineImages(draftId, expectedRevision): Promise<{ draft: Draft; inserted: InlineImage[] } | null> {
-      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })
+      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null
       const form = new FormData()
       for (const file of files) {
@@ -769,7 +837,7 @@ export function createHttpClient(): MailxClient {
       return { status: 'downloaded' }
     },
     async addSignatureImages(): Promise<StagedSignatureImage[] | null> {
-      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp', multiple: true })
+      const files = await pickBrowserFiles({ accept: 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp,image/x-icon,image/vnd.microsoft.icon', multiple: true })
       if (!files) return null
       const form = new FormData()
       for (const file of files) {

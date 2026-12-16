@@ -43,6 +43,25 @@ pub(super) fn distinguished(names: &[&str]) -> String {
     ))
 }
 
+/// Keep optional MAPI fields out of the normal directory and five-role requests.
+pub(super) fn archive_properties(candidates: &[&str]) -> String {
+    let ids = candidates
+        .iter()
+        .map(|id| format!(r#"<t:FolderId Id="{}"/>"#, escape(id)))
+        .collect::<String>();
+    envelope(format!(
+        concat!(
+            "<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>",
+            r#"<t:ExtendedFieldURI PropertyTag="0x35FF" PropertyType="Binary"/>"#,
+            r#"<t:ExtendedFieldURI PropertyTag="0x0FFF" PropertyType="Binary"/>"#,
+            "</t:AdditionalProperties></m:FolderShape><m:FolderIds>",
+            r#"<t:DistinguishedFolderId Id="inbox"/><t:DistinguishedFolderId Id="msgfolderroot"/>"#,
+            "{}</m:FolderIds></m:GetFolder>"
+        ),
+        ids
+    ))
+}
+
 pub(super) fn folders(offset: usize) -> String {
     envelope(format!(
         "<m:FindFolder Traversal=\"Deep\"><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties>{}</t:AdditionalProperties></m:FolderShape><m:IndexedPageFolderView MaxEntriesReturned=\"256\" Offset=\"{offset}\" BasePoint=\"Beginning\"/><m:ParentFolderIds><t:DistinguishedFolderId Id=\"msgfolderroot\"/></m:ParentFolderIds></m:FindFolder>",
@@ -189,6 +208,81 @@ pub(super) fn delete(id: &str, permanent: bool) -> String {
         },
         item_id(id, None)
     ))
+}
+
+pub(super) fn create_folder(parent_id: Option<&str>, name: &str) -> String {
+    let parent = match parent_id {
+        Some(id) => format!("<t:FolderId Id=\"{}\"/>", escape(id)),
+        None => "<t:DistinguishedFolderId Id=\"msgfolderroot\"/>".to_owned(),
+    };
+    envelope(format!(
+        "<m:CreateFolder><m:ParentFolderId>{parent}</m:ParentFolderId><m:Folders><t:Folder><t:FolderClass>IPF.Note</t:FolderClass><t:DisplayName>{}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>",
+        escape(name)
+    ))
+}
+
+pub(super) fn rename_folder(folder_id: &str, name: &str) -> String {
+    envelope(format!(
+        "<m:UpdateFolder><m:FolderChanges><t:FolderChange><t:FolderId Id=\"{}\"/><t:Updates><t:SetFolderField><t:FieldURI FieldURI=\"folder:DisplayName\"/><t:Folder><t:DisplayName>{}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>",
+        escape(folder_id),
+        escape(name)
+    ))
+}
+
+pub(super) fn delete_folder(folder_id: &str, permanent: bool) -> String {
+    envelope(format!(
+        "<m:DeleteFolder DeleteType=\"{}\"><m:FolderIds><t:FolderId Id=\"{}\"/></m:FolderIds></m:DeleteFolder>",
+        if permanent {
+            "HardDelete"
+        } else {
+            "MoveToDeletedItems"
+        },
+        escape(folder_id)
+    ))
+}
+
+pub(super) fn empty_folder(folder_id: &str) -> String {
+    envelope(format!(
+        "<m:EmptyFolder DeleteType=\"HardDelete\" DeleteSubFolders=\"false\"><m:FolderIds><t:FolderId Id=\"{}\"/></m:FolderIds></m:EmptyFolder>",
+        escape(folder_id)
+    ))
+}
+
+pub(super) fn move_item(item_id: &str, destination_folder_id: &str) -> String {
+    envelope(format!(
+        "<m:MoveItem><m:ToFolderId><t:FolderId Id=\"{}\"/></m:ToFolderId><m:ItemIds><t:ItemId Id=\"{}\"/></m:ItemIds></m:MoveItem>",
+        escape(destination_folder_id),
+        escape(item_id)
+    ))
+}
+
+pub(super) fn parse_moved_item(bytes: &[u8]) -> Result<Option<(String, Option<String>)>, EwsError> {
+    let doc = document(bytes)?;
+    let response = response(&doc, "MoveItemResponseMessage")?;
+    let Some(items) = child(response, MESSAGES, "Items") else {
+        return Ok(None);
+    };
+    let mut rows = items.children().filter(Node::is_element);
+    let Some(item) = rows.next() else {
+        return Ok(None);
+    };
+    if rows.next().is_some() {
+        return Err(EwsError::Protocol);
+    }
+    Ok(Some(identifier(item, "ItemId")?))
+}
+
+pub(super) fn parse_created_folder(bytes: &[u8]) -> Result<String, EwsError> {
+    let doc = document(bytes)?;
+    let response = response(&doc, "CreateFolderResponseMessage")?;
+    let folders = child(response, MESSAGES, "Folders").ok_or(EwsError::Protocol)?;
+    let mut rows = folders.children().filter(Node::is_element);
+    let folder = rows.next().ok_or(EwsError::Protocol)?;
+    if rows.next().is_some() || !folder.has_tag_name((TYPES, "Folder")) {
+        return Err(EwsError::Protocol);
+    }
+    let (id, _) = identifier(folder, "FolderId")?;
+    Ok(id)
 }
 
 pub(super) fn send(
@@ -372,7 +466,7 @@ pub(super) fn parse_recipients(
 
 fn server_error(code: &str) -> EwsError {
     match code {
-        "ErrorItemNotFound" | "ErrorFolderNotFound" => EwsError::NotFound,
+        "ErrorItemNotFound" => EwsError::NotFound,
         "ErrorAccessDenied" | "ErrorInvalidClientAccessTokenRequest" | "ErrorInvalidUserInfo" => {
             EwsError::Authentication
         }
@@ -382,6 +476,7 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorChangeKeyRequired"
         | "ErrorInvalidChangeKey"
         | "ErrorIrresolvableConflict"
+        | "ErrorInvalidExtendedProperty"
         | "ErrorInvalidPropertyRequest"
         | "ErrorInvalidPropertyForOperation"
         | "ErrorInvalidIdMalformed"
@@ -392,6 +487,11 @@ fn server_error(code: &str) -> EwsError {
         | "ErrorRecipientNotFound"
         | "ErrorOperationNotAllowedWithPublicFolderRoot"
         | "ErrorInvalidFolderTypeForOperation"
+        | "ErrorFolderNotFound"
+        | "ErrorFolderExists"
+        | "ErrorDeleteDistinguishedFolder"
+        | "ErrorMoveCopyFailed"
+        | "ErrorInvalidFolderId"
         | "ErrorInvalidRequest"
         | "ErrorNonExistentMailbox" => EwsError::Server {
             code: code.to_owned(),
@@ -515,6 +615,117 @@ pub(super) fn folder_ids(
         result.push(Ok(identifier(folder, "FolderId")?.0));
     }
     Ok(result)
+}
+
+/// EWS serializes MAPI property tags as either decimal or hexadecimal numbers.
+fn binary_property(folder: Node<'_, '_>, tag: u16) -> Option<Vec<u8>> {
+    let mut value = None;
+    for property in folder
+        .children()
+        .filter(|n| n.has_tag_name((TYPES, "ExtendedProperty")))
+    {
+        let mut fields = property.children().filter(Node::is_element);
+        let field = fields.next()?;
+        if !field.has_tag_name((TYPES, "ExtendedFieldURI")) {
+            return None;
+        }
+        let raw = field.attribute("PropertyTag")?;
+        let number = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+            Some(hex) if hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                u16::from_str_radix(hex, 16).ok()?
+            }
+            None if raw.bytes().all(|byte| byte.is_ascii_digit()) => raw.parse::<u16>().ok()?,
+            _ => return None,
+        };
+        if number != tag {
+            continue;
+        }
+        let data = fields.next()?;
+        if value.is_some()
+            || field.attribute("PropertyType") != Some("Binary")
+            || !data.has_tag_name((TYPES, "Value"))
+            || fields.next().is_some()
+            || data.children().count() != 1
+        {
+            return None;
+        }
+        let encoded = data.text()?;
+        if encoded.is_empty() || encoded.len() > 8192 {
+            return None;
+        }
+        value = Some(STANDARD.decode(encoded).ok()?);
+    }
+    value
+}
+
+/// Return no evidence for an unsupported shape or incomplete identities. Transport,
+/// authentication and broken envelopes still invalidate the entire directory round.
+pub(super) fn archive_entries(
+    bytes: &[u8],
+    inbox: &str,
+    root: &str,
+    candidates: &[&str],
+) -> Result<Option<Vec<Vec<u8>>>, EwsError> {
+    let doc = document(bytes)?;
+    let messages = response_messages(&doc, "GetFolderResponseMessage")?;
+    let expected = [inbox, root].into_iter().chain(candidates.iter().copied());
+    let mut folders = Vec::new();
+    let mut unavailable = false;
+    for message in messages.children().filter(Node::is_element) {
+        match check_response(message, "GetFolderResponseMessage") {
+            Ok(()) => {}
+            Err(EwsError::NotFound) => {
+                unavailable = true;
+                continue;
+            }
+            Err(EwsError::Server { code })
+                if matches!(
+                    code.as_str(),
+                    "ErrorFolderNotFound"
+                        | "ErrorInvalidExtendedProperty"
+                        | "ErrorInvalidPropertyRequest"
+                        | "ErrorInvalidPropertyForOperation"
+                        | "ErrorInvalidRequest"
+                ) =>
+            {
+                unavailable = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        let rows = child(message, MESSAGES, "Folders").ok_or(EwsError::Protocol)?;
+        let mut rows = rows.children().filter(Node::is_element);
+        let folder = rows.next().ok_or(EwsError::Protocol)?;
+        if rows.next().is_some() || !folder.has_tag_name((TYPES, "Folder")) {
+            return Err(EwsError::Protocol);
+        }
+        folders.push(folder);
+    }
+    // Check every response first: an optional rejection must not mask a later auth error.
+    if unavailable {
+        return Ok(None);
+    }
+    if folders.len() != candidates.len() + 2 {
+        return Err(EwsError::Protocol);
+    }
+    let mut entries = Vec::new();
+    for (index, (folder, id)) in folders.into_iter().zip(expected).enumerate() {
+        let mut ids = folder
+            .children()
+            .filter(|n| n.has_tag_name((TYPES, "FolderId")));
+        if ids.next().and_then(|n| n.attribute("Id")) != Some(id) || ids.next().is_some() {
+            return Ok(None);
+        }
+        // The raw parent is verified by the msgfolderroot ID above.
+        if index == 1 {
+            continue;
+        }
+        let Some(entry) = binary_property(folder, if index == 0 { 0x35ff } else { 0x0fff }) else {
+            return Ok(None);
+        };
+        entries.push(entry);
+    }
+    Ok(Some(entries))
 }
 
 fn mailboxes(node: Node<'_, '_>, name: &str) -> Vec<MailAddress> {

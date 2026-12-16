@@ -1,18 +1,306 @@
 //! Folder list cache. Rows are scoped to the account's current mailbox source,
 //! so a server change never shows folders that belong to the old server.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
+use super::local::{cancel_unstarted_message_work, ensure_no_active_folder_work};
 use super::messages::{
     archived_sql, blocked_sql, in_main_list_sql, snoozed_sql, verification_code_cutoff,
 };
-use super::{Storage, encode};
-use crate::error::AppError;
-use crate::mail::{Folder, FolderOrigin, FolderRole};
+use super::{Storage, decode, encode};
+use crate::accounts::backend::MailBackend;
+use crate::error::{AppError, ErrorCode};
+use crate::mail::{
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderOrigin, FolderRole, FolderRoleEntry, PROXY_GENERATION,
+};
+use crate::providers;
 use crate::sync::folders::FolderRecord;
+
+const MAX_REMOTE_FOLDER_NAME_CHARS: usize = 120;
+const MAX_REMOTE_FOLDER_DEPTH: i64 = 16;
+
+const OVERRIDABLE_ROLES: [FolderRole; 5] = [
+    FolderRole::Archive,
+    FolderRole::Sent,
+    FolderRole::Drafts,
+    FolderRole::Junk,
+    FolderRole::Trash,
+];
+
+fn is_overridable_role(role: FolderRole) -> bool {
+    OVERRIDABLE_ROLES.contains(&role)
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// SQL predicate matching folders tagged by IMAP SPECIAL-USE / XLIST as
+/// virtual mirror views (`\Flagged`, `\Starred`, `\Important`). These folders
+/// are skipped by automatic background polling and cross-folder queries, and
+/// synced on demand when opened directly.
+macro_rules! virtual_mirror_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\flagged', '\\starred', '\\important'))"
+        )
+    };
+}
+pub(super) use virtual_mirror_folder_sql;
+
+/// SQL predicate matching folders tagged as `\All` / `\AllMail`.
+macro_rules! all_mail_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\all', '\\allmail'))"
+        )
+    };
+}
+pub(super) use all_mail_folder_sql;
+
+/// SQL predicate matching all virtual summary folders (`\All`, `\AllMail`,
+/// `\Flagged`, `\Starred`, `\Important`) whose unread counts mirror other
+/// folders and must not inflate parent or account unread totals.
+macro_rules! virtual_summary_folder_sql {
+    ($alias:expr) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM json_each(",
+            $alias,
+            ".attributes) WHERE lower(value) IN ('\\all', '\\allmail', '\\flagged', '\\starred', '\\important'))"
+        )
+    };
+}
+pub(super) use virtual_summary_folder_sql;
+
+fn has_no_inferiors_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| attr.eq_ignore_ascii_case("\\Noinferiors"))
+}
+
+pub(super) fn has_virtual_mirror_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| {
+            attr.eq_ignore_ascii_case("\\Flagged")
+                || attr.eq_ignore_ascii_case("\\Starred")
+                || attr.eq_ignore_ascii_case("\\Important")
+        })
+}
+
+pub(super) fn has_virtual_summary_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| {
+            attr.eq_ignore_ascii_case("\\All")
+                || attr.eq_ignore_ascii_case("\\AllMail")
+                || attr.eq_ignore_ascii_case("\\Flagged")
+                || attr.eq_ignore_ascii_case("\\Starred")
+                || attr.eq_ignore_ascii_case("\\Important")
+        })
+}
+
+fn has_server_special_use_attr(attributes_json: &str) -> bool {
+    decode::<Vec<String>>(attributes_json)
+        .unwrap_or_default()
+        .iter()
+        .any(|attr| {
+            matches!(
+                attr.to_ascii_lowercase().as_str(),
+                "\\sent"
+                    | "\\drafts"
+                    | "\\trash"
+                    | "\\junk"
+                    | "\\spam"
+                    | "\\archive"
+                    | "\\all"
+                    | "\\allmail"
+                    | "\\flagged"
+                    | "\\starred"
+                    | "\\important"
+            )
+        })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_folder_flags(
+    backend: Option<MailBackend>,
+    origin: FolderOrigin,
+    role: FolderRole,
+    detected_role: FolderRole,
+    remote_name: &str,
+    delimiter: Option<&str>,
+    attributes_json: &str,
+    imap_host: Option<&str>,
+) -> (bool, bool, bool, bool) {
+    let protected_namespace = origin == FolderOrigin::Remote
+        && backend == Some(MailBackend::ImapSmtp)
+        && providers::for_imap_host(imap_host.unwrap_or(""))
+            .is_protected_namespace_folder(remote_name);
+    let virtual_summary =
+        origin == FolderOrigin::Remote && has_virtual_summary_attr(attributes_json);
+    let on_demand_sync = origin == FolderOrigin::Remote && has_virtual_mirror_attr(attributes_json);
+    let distinguished_remote = origin == FolderOrigin::Remote
+        && (remote_name.eq_ignore_ascii_case("INBOX")
+            || detected_role == FolderRole::Inbox
+            || (matches!(backend, Some(MailBackend::Ews | MailBackend::Graph))
+                && detected_role != FolderRole::Other)
+            || (backend == Some(MailBackend::ImapSmtp)
+                && has_server_special_use_attr(attributes_json)));
+    let system_protected = protected_namespace || virtual_summary || distinguished_remote;
+    let no_inferiors = match origin {
+        FolderOrigin::Local => role == FolderRole::Trash || backend == Some(MailBackend::Pop3),
+        FolderOrigin::Remote => match backend {
+            Some(MailBackend::Pop3) => true,
+            Some(MailBackend::Ews | MailBackend::Graph) => role == FolderRole::Trash,
+            Some(MailBackend::ImapSmtp) => {
+                role == FolderRole::Trash
+                    || delimiter.is_none()
+                    || has_no_inferiors_attr(attributes_json)
+                    || protected_namespace
+            }
+            Some(MailBackend::Local) | None => role == FolderRole::Trash,
+        },
+    };
+    (
+        no_inferiors,
+        system_protected,
+        virtual_summary,
+        on_demand_sync,
+    )
+}
+
+fn imap_host_for_account(conn: &Connection, account_id: &str) -> Result<Option<String>, AppError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT host FROM mail_connections WHERE account_id = ?1 AND protocol = 'imap'",
+        )?
+        .query_row([account_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// Whether `account_id` connects to an IMAP server whose folders represent
+/// overlapping labels over a single underlying message store.
+pub(super) fn account_uses_overlapping_label_folders(
+    conn: &Connection,
+    account_id: &str,
+) -> Result<bool, AppError> {
+    let backend = match Storage::account_backend_in(conn, account_id) {
+        Ok(profile) => profile.backend,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if backend != MailBackend::ImapSmtp {
+        return Ok(false);
+    }
+    let host = imap_host_for_account(conn, account_id)?;
+    Ok(host.is_some_and(|h| providers::for_imap_host(&h).uses_overlapping_label_folders()))
+}
+
+/// Validates a single folder display name segment for remote folder creation
+/// or renaming. Rejects empty, overly long, or control-character names with
+/// `folder.name`, and names containing the server hierarchy delimiter with
+/// `folder.delimiter`.
+pub(crate) fn validate_folder_segment_name(
+    name: &str,
+    delimiter: Option<&str>,
+) -> Result<String, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_REMOTE_FOLDER_NAME_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(AppError::validation("folder.name"));
+    }
+    if let Some(delim) = delimiter
+        && !delim.is_empty()
+        && trimmed.contains(delim)
+    {
+        return Err(AppError::validation("folder.delimiter"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderLocation {
+    pub account_id: String,
+    pub mailbox_source_id: String,
+    pub origin: FolderOrigin,
+    pub backend: MailBackend,
+    pub role: FolderRole,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteFolderCreatePlan {
+    pub account_id: String,
+    pub mailbox_source_id: String,
+    pub backend: MailBackend,
+    pub display_name: String,
+    pub parent_id: Option<String>,
+    pub parent_remote_name: Option<String>,
+    pub delimiter: Option<String>,
+    pub all_remote_under_inbox_prefix: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteFolderRenamePlan {
+    pub account_id: String,
+    pub mailbox_source_id: String,
+    pub backend: MailBackend,
+    pub folder_id: String,
+    pub parent_id: Option<String>,
+    pub current_remote_name: String,
+    pub current_display_name: String,
+    pub new_remote_name: String,
+    pub new_display_name: String,
+    pub delimiter: Option<String>,
+    pub selectable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteFolderDeleteNode {
+    pub id: String,
+    pub remote_name: String,
+    pub selectable: bool,
+    pub depth: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteFolderDeletePlan {
+    pub account_id: String,
+    pub mailbox_source_id: String,
+    pub backend: MailBackend,
+    pub folder_id: String,
+    pub strategy: DeleteFolderStrategy,
+    /// Subtree ordered deepest-first (`depth DESC`) so IMAP leaf children are
+    /// removed before their parent containers.
+    pub subtree: Vec<RemoteFolderDeleteNode>,
+    pub trash_folder_id: Option<String>,
+    pub trash_remote_name: Option<String>,
+    pub imap_host: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteFolderEmptyPlan {
+    pub account_id: String,
+    pub mailbox_source_id: String,
+    pub backend: MailBackend,
+    pub folder_id: String,
+    pub remote_name: String,
+    pub role: FolderRole,
+}
 
 fn role_text(role: FolderRole) -> &'static str {
     match role {
@@ -117,10 +405,11 @@ impl Storage {
         }
 
         let mut upsert = tx.prepare(
-            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'remote')
+            "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, parent_id, name, delimiter, role, detected_role, selectable, attributes, unread_count, total_count, uid_next, uid_validity, synced_at, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, 'remote')
              ON CONFLICT (account_id, mailbox_source_id, remote_name) DO UPDATE SET
-               parent_id = excluded.parent_id, name = excluded.name, delimiter = excluded.delimiter, role = excluded.role,
+               parent_id = excluded.parent_id, name = excluded.name, delimiter = excluded.delimiter,
+               role = excluded.role, detected_role = excluded.detected_role,
                selectable = excluded.selectable, attributes = excluded.attributes,
                unread_count = CASE WHEN ?16 THEN excluded.unread_count ELSE folders.unread_count END,
                total_count = CASE WHEN ?16 THEN excluded.total_count ELSE folders.total_count END,
@@ -158,6 +447,21 @@ impl Storage {
             ])?;
         }
         drop(upsert);
+        let backend = Storage::account_backend_in(&tx, account_id)
+            .ok()
+            .map(|row| row.backend);
+        let imap_host = if backend == Some(MailBackend::ImapSmtp) {
+            imap_host_for_account(&tx, account_id)?
+        } else {
+            None
+        };
+        recompute_effective_folder_roles(
+            &tx,
+            account_id,
+            mailbox_source_id,
+            backend,
+            imap_host.as_deref(),
+        )?;
         tx.commit()?;
         Ok(true)
     }
@@ -175,23 +479,58 @@ impl Storage {
         account_id: &str,
         main_list_only: bool,
     ) -> Result<Vec<Folder>, AppError> {
+        let backend = self.account_backend(account_id).ok().map(|row| row.backend);
+        let imap_host = if backend == Some(MailBackend::ImapSmtp) {
+            imap_host_for_account(&self.db, account_id)?
+        } else {
+            None
+        };
         let mut query = self.db.prepare_cached(
             "SELECT f.id, f.parent_id, f.name, f.role, f.selectable, f.unread_count, f.total_count,
              (f.selectable = 1 AND (f.origin = 'local' OR f.synced_at <> '')),
              a.mailbox_source_id,
-             f.origin
+             f.origin,
+             f.remote_name,
+             f.delimiter,
+             f.attributes,
+             EXISTS (
+               SELECT 1 FROM account_folder_role_overrides o
+               WHERE o.account_id = f.account_id
+                 AND o.mailbox_source_id = f.mailbox_source_id
+                 AND o.folder_id = f.id
+             ),
+             COALESCE(f.detected_role, f.role)
              FROM folders f JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
              WHERE f.account_id = ?1",
         )?;
         let rows: Vec<(Folder, String)> = query
             .query_map([account_id], |row| {
+                let role = role_from_text(&row.get::<_, String>(3)?);
+                let origin = FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
+                    .unwrap_or(FolderOrigin::Remote);
+                let remote_name: String = row.get(10)?;
+                let delimiter: Option<String> = row.get(11)?;
+                let attributes_json: String = row.get(12)?;
+                let role_overridden: bool = row.get(13)?;
+                let detected_role = role_from_text(&row.get::<_, String>(14)?);
+                let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                    compute_folder_flags(
+                        backend,
+                        origin,
+                        role,
+                        detected_role,
+                        &remote_name,
+                        delimiter.as_deref(),
+                        &attributes_json,
+                        imap_host.as_deref(),
+                    );
                 Ok((
                     Folder {
                         id: row.get(0)?,
                         account_id: account_id.to_owned(),
                         parent_id: row.get(1)?,
                         name: row.get(2)?,
-                        role: role_from_text(&row.get::<_, String>(3)?),
+                        role,
                         selectable: row.get(4)?,
                         unread_count: row.get(5)?,
                         total_count: row.get(6)?,
@@ -200,8 +539,12 @@ impl Storage {
                         archived_unread_count: 0,
                         snoozed_count: None,
                         snoozed_unread_count: None,
-                        origin: FolderOrigin::from_db_str(&row.get::<_, String>(9)?)
-                            .unwrap_or(FolderOrigin::Remote),
+                        origin,
+                        no_inferiors,
+                        system_protected,
+                        virtual_summary,
+                        on_demand_sync,
+                        role_overridden,
                     },
                     row.get(8)?,
                 ))
@@ -373,5 +716,1952 @@ impl Storage {
             folders.push(folder);
         }
         Ok(folders)
+    }
+
+    /// Resolves the owning account, backend, origin, role, and selectability of
+    /// a folder in the account's current mailbox source.
+    pub(crate) fn folder_location(&self, folder_id: &str) -> Result<FolderLocation, AppError> {
+        let row: Option<(String, String, String, String, bool)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.mailbox_source_id, f.origin, f.role, f.selectable
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1",
+                [folder_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account_id, mailbox_source_id, origin_str, role_str, selectable)) = row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let backend = self.account_backend(&account_id)?.backend;
+        Ok(FolderLocation {
+            account_id,
+            mailbox_source_id,
+            origin: FolderOrigin::from_db_str(&origin_str).unwrap_or(FolderOrigin::Remote),
+            backend,
+            role: role_from_text(&role_str),
+            selectable,
+        })
+    }
+
+    /// Validates a remote folder creation request against cached folder state
+    /// before touching the server.
+    pub(crate) fn prepare_remote_folder_create(
+        &self,
+        account_id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<RemoteFolderCreatePlan, AppError> {
+        let backend = self.account_backend(account_id)?.backend;
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let mailbox_source_id: String = self
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, account_id)?
+        } else {
+            None
+        };
+        let compat = providers::for_imap_host(imap_host.as_deref().unwrap_or(""));
+
+        let (parent_remote_name, delimiter, all_remote_under_inbox_prefix) =
+            if let Some(pid) = parent_id {
+                let parent: Option<(String, Option<String>, String, String, String)> = self
+                .db
+                .query_row(
+                    "SELECT remote_name, delimiter, role, COALESCE(detected_role, role), attributes
+                         FROM folders
+                         WHERE id = ?1 AND account_id = ?2 AND mailbox_source_id = ?3
+                           AND origin = 'remote'",
+                    params![pid, account_id, mailbox_source_id],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+                let Some((remote_name, delim, role_str, detected_role_str, attrs)) = parent else {
+                    return Err(AppError::new(ErrorCode::NotFound));
+                };
+                let depth = folder_depth(&self.db, pid)?;
+                if depth + 1 >= MAX_REMOTE_FOLDER_DEPTH {
+                    return Err(AppError::validation("folder.name"));
+                }
+                let role = role_from_text(&role_str);
+                let detected_role = role_from_text(&detected_role_str);
+                let (no_inferiors, _, _, _) = compute_folder_flags(
+                    Some(backend),
+                    FolderOrigin::Remote,
+                    role,
+                    detected_role,
+                    &remote_name,
+                    delim.as_deref(),
+                    &attrs,
+                    imap_host.as_deref(),
+                );
+                if no_inferiors {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                (Some(remote_name), delim, false)
+            } else {
+                let delim: Option<String> = if backend == MailBackend::ImapSmtp {
+                    self.db
+                        .query_row(
+                            "SELECT delimiter FROM folders
+                             WHERE account_id = ?1 AND mailbox_source_id = ?2
+                               AND origin = 'remote' AND delimiter IS NOT NULL
+                             LIMIT 1",
+                            params![account_id, mailbox_source_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .flatten()
+                } else {
+                    None
+                };
+                let under_inbox = if backend == MailBackend::ImapSmtp
+                    && let Some(ref d) = delim
+                {
+                    let mut stmt = self.db.prepare(
+                        "SELECT remote_name FROM folders
+                         WHERE account_id = ?1 AND mailbox_source_id = ?2
+                           AND origin = 'remote' AND UPPER(remote_name) <> 'INBOX'",
+                    )?;
+                    let names: Vec<String> = stmt
+                        .query_map(params![account_id, mailbox_source_id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    let prefix_lower = format!("inbox{}", d.to_ascii_lowercase());
+                    !names.is_empty()
+                        && names
+                            .iter()
+                            .all(|n| n.to_ascii_lowercase().starts_with(&prefix_lower))
+                } else {
+                    false
+                };
+                (None, delim, under_inbox)
+            };
+
+        let check_delim = if backend == MailBackend::ImapSmtp {
+            delimiter.as_deref()
+        } else {
+            None
+        };
+        let display_name = validate_folder_segment_name(name, check_delim)?;
+
+        if parent_id.is_none() && backend == MailBackend::ImapSmtp {
+            if display_name.eq_ignore_ascii_case("INBOX") {
+                return Err(AppError::new(ErrorCode::FolderAlreadyExists));
+            }
+            if compat.is_protected_namespace_folder(&display_name) {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+        }
+
+        let duplicate: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM folders
+                WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'
+                  AND COALESCE(parent_id, '') = COALESCE(?3, '')
+                  AND name = ?4 COLLATE NOCASE
+            )",
+            params![account_id, mailbox_source_id, parent_id, display_name],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(AppError::new(ErrorCode::FolderAlreadyExists));
+        }
+
+        Ok(RemoteFolderCreatePlan {
+            account_id: account_id.to_owned(),
+            mailbox_source_id,
+            backend,
+            display_name,
+            parent_id: parent_id.map(str::to_owned),
+            parent_remote_name,
+            delimiter,
+            all_remote_under_inbox_prefix,
+        })
+    }
+
+    /// Commits a newly created remote folder into local storage after the
+    /// server has confirmed `CREATE` / `CreateFolder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_created_remote_folder(
+        &mut self,
+        account_id: &str,
+        mailbox_source_id: &str,
+        parent_id: Option<&str>,
+        remote_name: &str,
+        display_name: &str,
+        delimiter: Option<&str>,
+        backend: MailBackend,
+    ) -> Result<Folder, AppError> {
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, account_id)?
+        } else {
+            None
+        };
+        let tx = self.db.transaction()?;
+        let current_source: Option<String> = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current_source.as_deref() != Some(mailbox_source_id) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+
+        // A concurrent LIST sync may already have inserted this remote folder.
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM folders
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2
+                   AND remote_name = ?3 AND origin = 'remote'",
+                params![account_id, mailbox_source_id, remote_name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let folder_id = if let Some(id) = existing_id {
+            id
+        } else {
+            let resolved_parent: Option<String> = if let Some(pid) = parent_id {
+                Some(pid.to_owned())
+            } else if backend == MailBackend::ImapSmtp
+                && let Some(d) = delimiter
+                && remote_name
+                    .to_ascii_lowercase()
+                    .starts_with(&format!("inbox{}", d.to_ascii_lowercase()))
+            {
+                tx.query_row(
+                    "SELECT id FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2
+                       AND origin = 'remote' AND UPPER(remote_name) = 'INBOX'
+                     LIMIT 1",
+                    params![account_id, mailbox_source_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let id = Uuid::new_v4().to_string();
+            let timestamp = now();
+            tx.execute(
+                "INSERT INTO folders (
+                    id, account_id, mailbox_source_id, remote_name, parent_id, name,
+                    delimiter, role, detected_role, selectable, attributes, unread_count, total_count,
+                    uid_next, uid_validity, synced_at, origin
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'other', 'other', 1, '[]', 0, 0, NULL, NULL, ?8, 'remote')",
+                params![
+                    id,
+                    account_id,
+                    mailbox_source_id,
+                    remote_name,
+                    resolved_parent,
+                    display_name,
+                    delimiter,
+                    timestamp,
+                ],
+            )?;
+            if matches!(backend, MailBackend::Ews | MailBackend::Graph) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO folder_seq (folder_id, generation, highest_uid)
+                     VALUES (?1, ?2, 0)",
+                    params![id, PROXY_GENERATION.get()],
+                )?;
+            }
+            id
+        };
+        let folder = read_remote_folder(&tx, &folder_id, backend, imap_host.as_deref())?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    /// Validates a remote folder rename against cached folder state and
+    /// computes the target server mailbox path.
+    pub(crate) fn prepare_remote_folder_rename(
+        &self,
+        folder_id: &str,
+        new_name: &str,
+    ) -> Result<RemoteFolderRenamePlan, AppError> {
+        struct RenameFolderRow {
+            account_id: String,
+            mailbox_source_id: String,
+            parent_id: Option<String>,
+            current_remote_name: String,
+            current_display_name: String,
+            stored_delimiter: Option<String>,
+            role_str: String,
+            detected_role_str: String,
+            attributes_json: String,
+            selectable: bool,
+        }
+        let row: Option<RenameFolderRow> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.mailbox_source_id, f.parent_id, f.remote_name, f.name,
+                        f.delimiter, f.role, COALESCE(f.detected_role, f.role), f.attributes,
+                        f.selectable
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.origin = 'remote'",
+                [folder_id],
+                |row| {
+                    Ok(RenameFolderRow {
+                        account_id: row.get(0)?,
+                        mailbox_source_id: row.get(1)?,
+                        parent_id: row.get(2)?,
+                        current_remote_name: row.get(3)?,
+                        current_display_name: row.get(4)?,
+                        stored_delimiter: row.get(5)?,
+                        role_str: row.get(6)?,
+                        detected_role_str: row.get(7)?,
+                        attributes_json: row.get(8)?,
+                        selectable: row.get(9)?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(RenameFolderRow {
+            account_id,
+            mailbox_source_id,
+            parent_id,
+            current_remote_name,
+            current_display_name,
+            stored_delimiter,
+            role_str,
+            detected_role_str,
+            attributes_json,
+            selectable,
+        }) = row
+        else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let backend = self.account_backend(&account_id)?.backend;
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let role = role_from_text(&role_str);
+        let detected_role = role_from_text(&detected_role_str);
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, &account_id)?
+        } else {
+            None
+        };
+        let compat = providers::for_imap_host(imap_host.as_deref().unwrap_or(""));
+        let (_, system_protected, _, _) = compute_folder_flags(
+            Some(backend),
+            FolderOrigin::Remote,
+            role,
+            detected_role,
+            &current_remote_name,
+            stored_delimiter.as_deref(),
+            &attributes_json,
+            imap_host.as_deref(),
+        );
+        if role != FolderRole::Other || system_protected {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+
+        let effective_delimiter = if backend == MailBackend::ImapSmtp {
+            if stored_delimiter.is_some() {
+                stored_delimiter
+            } else {
+                self.db
+                    .query_row(
+                        "SELECT delimiter FROM folders
+                         WHERE account_id = ?1 AND mailbox_source_id = ?2
+                           AND origin = 'remote' AND delimiter IS NOT NULL
+                         LIMIT 1",
+                        params![account_id, mailbox_source_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten()
+            }
+        } else {
+            None
+        };
+
+        let new_display_name =
+            validate_folder_segment_name(new_name, effective_delimiter.as_deref())?;
+
+        let duplicate: bool = self.db.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM folders
+                WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'
+                  AND COALESCE(parent_id, '') = COALESCE(?3, '')
+                  AND name = ?4 COLLATE NOCASE
+                  AND id <> ?5
+            )",
+            params![
+                account_id,
+                mailbox_source_id,
+                parent_id,
+                new_display_name,
+                folder_id,
+            ],
+            |row| row.get(0),
+        )?;
+        if duplicate {
+            return Err(AppError::new(ErrorCode::FolderAlreadyExists));
+        }
+
+        let new_remote_name = match backend {
+            MailBackend::Ews | MailBackend::Graph => current_remote_name.clone(),
+            MailBackend::ImapSmtp => {
+                let encoded_segment = crate::imap::utf7::encode(&new_display_name);
+                let candidate = match effective_delimiter.as_deref() {
+                    Some(d) if !d.is_empty() => match current_remote_name.rfind(d) {
+                        Some(idx) => {
+                            format!("{}{d}{encoded_segment}", &current_remote_name[..idx])
+                        }
+                        None => encoded_segment,
+                    },
+                    _ => encoded_segment,
+                };
+                if candidate.eq_ignore_ascii_case("INBOX") {
+                    return Err(AppError::new(ErrorCode::FolderAlreadyExists));
+                }
+                if compat.is_protected_namespace_folder(&candidate) {
+                    return Err(AppError::new(ErrorCode::Unsupported));
+                }
+                let path_clash: bool = self.db.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM folders
+                        WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'
+                          AND remote_name = ?3 AND id <> ?4
+                    )",
+                    params![account_id, mailbox_source_id, candidate, folder_id],
+                    |row| row.get(0),
+                )?;
+                if path_clash {
+                    return Err(AppError::new(ErrorCode::FolderAlreadyExists));
+                }
+                candidate
+            }
+            _ => return Err(AppError::new(ErrorCode::Unsupported)),
+        };
+
+        let subtree = remote_subtree_ids(&self.db, folder_id)?;
+        check_no_active_folder_work_conn(&self.db, &subtree)?;
+
+        Ok(RemoteFolderRenamePlan {
+            account_id,
+            mailbox_source_id,
+            backend,
+            folder_id: folder_id.to_owned(),
+            parent_id,
+            current_remote_name,
+            current_display_name,
+            new_remote_name,
+            new_display_name,
+            delimiter: effective_delimiter,
+            selectable,
+        })
+    }
+
+    /// Commits a server-confirmed remote folder rename in place, preserving
+    /// `folders.id` and rewriting descendant IMAP `remote_name` prefixes.
+    pub(crate) fn commit_renamed_remote_folder(
+        &mut self,
+        plan: &RemoteFolderRenamePlan,
+        observed_uid_validity: Option<u32>,
+    ) -> Result<Folder, AppError> {
+        let imap_host = if plan.backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, &plan.account_id)?
+        } else {
+            None
+        };
+        let tx = self.db.transaction()?;
+        let current_source: Option<String> = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [&plan.account_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current_source.as_deref() != Some(plan.mailbox_source_id.as_str()) {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let changed = tx.execute(
+            "UPDATE folders SET name = ?2, remote_name = ?3
+             WHERE id = ?1 AND account_id = ?4 AND mailbox_source_id = ?5 AND origin = 'remote'",
+            params![
+                plan.folder_id,
+                plan.new_display_name,
+                plan.new_remote_name,
+                plan.account_id,
+                plan.mailbox_source_id,
+            ],
+        )?;
+        if changed != 1 {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+
+        if plan.backend == MailBackend::ImapSmtp
+            && plan.current_remote_name != plan.new_remote_name
+            && let Some(ref d) = plan.delimiter
+            && !d.is_empty()
+        {
+            let old_prefix = format!("{}{d}", plan.current_remote_name);
+            let new_prefix = format!("{}{d}", plan.new_remote_name);
+            let descendants: Vec<(String, String)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, remote_name FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2
+                       AND origin = 'remote' AND id <> ?3",
+                )?;
+                stmt.query_map(
+                    params![plan.account_id, plan.mailbox_source_id, plan.folder_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?
+                .collect::<Result<_, _>>()?
+            };
+            let mut update = tx.prepare("UPDATE folders SET remote_name = ?2 WHERE id = ?1")?;
+            for (child_id, child_remote) in descendants {
+                if let Some(rest) = child_remote.strip_prefix(&old_prefix) {
+                    let updated_remote = format!("{new_prefix}{rest}");
+                    update.execute(params![child_id, updated_remote])?;
+                }
+            }
+        }
+
+        if let Some(new_uv) = observed_uid_validity {
+            let stored_uv: Option<u32> = tx
+                .query_row(
+                    "SELECT uid_validity FROM folder_sync_cursors WHERE folder_id = ?1",
+                    [&plan.folder_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(old_uv) = stored_uv
+                && old_uv != new_uv
+            {
+                let timestamp = now();
+                super::search_index::remove_folder(&tx, &plan.folder_id)?;
+                tx.execute(
+                    "UPDATE messages SET remote_state = 'stale', updated_at = ?1
+                     WHERE folder_id = ?2 AND remote_state = 'present' AND sync_link_state <> 'local_only'",
+                    params![timestamp, plan.folder_id],
+                )?;
+                tx.execute(
+                    "UPDATE folder_sync_cursors
+                     SET uid_validity = ?1, window_capped = 0, backfill_done = 0,
+                         history_complete = 0, highest_uid = 0,
+                         history_target_date = NULL, history_covered_since = NULL,
+                         history_cursor_before = NULL, history_fetched = 0,
+                         history_total = NULL, history_state = 'idle',
+                         history_failure_code = NULL, updated_at = ?2
+                     WHERE folder_id = ?3",
+                    params![new_uv, timestamp, plan.folder_id],
+                )?;
+                tx.execute(
+                    "UPDATE folders SET uid_validity = ?1 WHERE id = ?2",
+                    params![new_uv, plan.folder_id],
+                )?;
+            }
+        }
+
+        let folder = read_remote_folder(&tx, &plan.folder_id, plan.backend, imap_host.as_deref())?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    /// Prepares a remote folder subtree deletion plan (deepest children first).
+    pub(crate) fn prepare_remote_folder_delete(
+        &self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<RemoteFolderDeletePlan, AppError> {
+        let root: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.mailbox_source_id
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.origin = 'remote'",
+                [folder_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((account_id, mailbox_source_id)) = root else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let backend = self.account_backend(&account_id)?.backend;
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, &account_id)?
+        } else {
+            None
+        };
+        let compat = providers::for_imap_host(imap_host.as_deref().unwrap_or(""));
+
+        struct DeleteNodeRow {
+            id: String,
+            remote_name: String,
+            role_str: String,
+            detected_role_str: String,
+            delimiter: Option<String>,
+            attributes_json: String,
+            selectable: bool,
+            depth: u32,
+        }
+        let raw_nodes: Vec<DeleteNodeRow> = {
+            let mut stmt = self.db.prepare(
+                "WITH RECURSIVE sub(id, depth) AS (
+                    SELECT ?1, 0
+                    UNION ALL
+                    SELECT f.id, sub.depth + 1
+                    FROM folders f
+                    JOIN sub ON f.parent_id = sub.id
+                    WHERE f.account_id = ?2 AND f.mailbox_source_id = ?3
+                      AND f.origin = 'remote' AND sub.depth < ?4
+                 )
+                 SELECT f.id, f.remote_name, f.role, COALESCE(f.detected_role, f.role),
+                        f.delimiter, f.attributes, f.selectable, sub.depth
+                 FROM sub JOIN folders f ON f.id = sub.id
+                 ORDER BY sub.depth DESC, f.id ASC",
+            )?;
+            stmt.query_map(
+                params![
+                    folder_id,
+                    account_id,
+                    mailbox_source_id,
+                    MAX_REMOTE_FOLDER_DEPTH,
+                ],
+                |row| {
+                    Ok(DeleteNodeRow {
+                        id: row.get(0)?,
+                        remote_name: row.get(1)?,
+                        role_str: row.get(2)?,
+                        detected_role_str: row.get(3)?,
+                        delimiter: row.get(4)?,
+                        attributes_json: row.get(5)?,
+                        selectable: row.get(6)?,
+                        depth: row.get(7)?,
+                    })
+                },
+            )?
+            .collect::<Result<_, _>>()?
+        };
+        if raw_nodes.is_empty() {
+            return Err(AppError::new(ErrorCode::NotFound));
+        }
+        let mut subtree = Vec::with_capacity(raw_nodes.len());
+        let mut subtree_ids = Vec::with_capacity(raw_nodes.len());
+        for node in raw_nodes {
+            let role = role_from_text(&node.role_str);
+            let detected_role = role_from_text(&node.detected_role_str);
+            let (_, system_protected, _, _) = compute_folder_flags(
+                Some(backend),
+                FolderOrigin::Remote,
+                role,
+                detected_role,
+                &node.remote_name,
+                node.delimiter.as_deref(),
+                &node.attributes_json,
+                imap_host.as_deref(),
+            );
+            if role != FolderRole::Other || system_protected {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            subtree_ids.push(node.id.clone());
+            subtree.push(RemoteFolderDeleteNode {
+                id: node.id,
+                remote_name: node.remote_name,
+                selectable: node.selectable,
+                depth: node.depth,
+            });
+        }
+        check_no_active_folder_work_conn(&self.db, &subtree_ids)?;
+
+        let trash: Option<(String, String)> = match strategy {
+            DeleteFolderStrategy::MoveToTrash => self
+                .db
+                .query_row(
+                    "SELECT id, remote_name FROM folders
+                     WHERE account_id = ?1 AND mailbox_source_id = ?2
+                       AND origin = 'remote' AND role = 'trash' AND selectable = 1
+                     LIMIT 1",
+                    params![account_id, mailbox_source_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?,
+            DeleteFolderStrategy::Permanent => None,
+        };
+        if strategy == DeleteFolderStrategy::MoveToTrash
+            && ((backend == MailBackend::ImapSmtp && !compat.folder_delete_preserves_messages())
+                || backend == MailBackend::Graph)
+            && trash.is_none()
+        {
+            return Err(AppError::new(ErrorCode::FolderUnavailable));
+        }
+        let (trash_folder_id, trash_remote_name) = match trash {
+            Some((id, remote_name)) => (Some(id), Some(remote_name)),
+            None => (None, None),
+        };
+
+        Ok(RemoteFolderDeletePlan {
+            account_id,
+            mailbox_source_id,
+            backend,
+            folder_id: folder_id.to_owned(),
+            strategy,
+            subtree,
+            trash_folder_id,
+            trash_remote_name,
+            imap_host,
+        })
+    }
+
+    /// Durably removes a deleted remote folder subtree from local storage and
+    /// retires its cached body blobs.
+    pub(crate) fn commit_deleted_remote_folder_subtree(
+        &mut self,
+        plan: &RemoteFolderDeletePlan,
+        moved_messages: u32,
+    ) -> Result<FolderDeletion, AppError> {
+        let timestamp = now();
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let current_source: Option<String> = tx
+                .query_row(
+                    "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                    [&plan.account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if current_source.as_deref() != Some(plan.mailbox_source_id.as_str()) {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            let deleted_ids: Vec<String> =
+                plan.subtree.iter().map(|node| node.id.clone()).collect();
+            let deleted_set: HashSet<&str> = deleted_ids.iter().map(String::as_str).collect();
+            ensure_no_active_folder_work(&tx, &deleted_ids)?;
+
+            // Cancel unstarted moves from deleted folders to surviving folders,
+            // and from surviving folders into deleted folders, restoring unread counts.
+            for id in &deleted_ids {
+                let outgoing: Vec<(String, bool)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT m.id, m.is_read = 0 FROM messages m WHERE m.folder_id = ?1",
+                    )?;
+                    stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                        .collect::<Result<_, _>>()?
+                };
+                for (message_id, unread) in outgoing {
+                    cancel_unstarted_message_work(&tx, &message_id, unread)?;
+                }
+
+                let incoming: Vec<(String, String, bool)> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT v.message_id, v.folder_id, m.is_read = 0
+                         FROM message_moves v
+                         JOIN messages m ON m.id = v.message_id
+                         WHERE v.target_folder_id = ?1",
+                    )?;
+                    stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect::<Result<_, _>>()?
+                };
+                for (message_id, source_folder_id, unread) in incoming {
+                    if unread && !deleted_set.contains(source_folder_id.as_str()) {
+                        tx.execute(
+                            "UPDATE folders SET unread_count = unread_count + 1
+                             WHERE id = ?1 AND synced_at <> ''",
+                            [&source_folder_id],
+                        )?;
+                    }
+                    tx.execute(
+                        "DELETE FROM message_moves WHERE message_id = ?1",
+                        [&message_id],
+                    )?;
+                }
+
+                super::bodies::retire_folder_blobs_where(
+                    &tx,
+                    "f.id = ?1",
+                    [id],
+                    "remote_folder_deleted",
+                    &timestamp,
+                )?;
+                super::search_index::remove_folder(&tx, id)?;
+                tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+            }
+
+            tx.commit()?;
+            Ok(FolderDeletion {
+                folder_id: plan.folder_id.clone(),
+                deleted_folder_ids: deleted_ids,
+                moved_messages,
+                trash_folder_id: plan.trash_folder_id.clone(),
+            })
+        })
+    }
+
+    /// Validates a remote Trash / Junk empty operation before touching the server.
+    pub(crate) fn prepare_remote_folder_empty(
+        &self,
+        folder_id: &str,
+    ) -> Result<RemoteFolderEmptyPlan, AppError> {
+        let row: Option<(String, String, String, String, bool)> = self
+            .db
+            .query_row(
+                "SELECT f.account_id, f.mailbox_source_id, f.remote_name, f.role, f.selectable
+                 FROM folders f
+                 JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
+                 WHERE f.id = ?1 AND f.origin = 'remote'",
+                [folder_id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((account_id, mailbox_source_id, remote_name, role_str, selectable)) = row else {
+            return Err(AppError::new(ErrorCode::NotFound));
+        };
+        let backend = self.account_backend(&account_id)?.backend;
+        if !matches!(
+            backend,
+            MailBackend::ImapSmtp | MailBackend::Ews | MailBackend::Graph
+        ) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let role = role_from_text(&role_str);
+        if !selectable || !matches!(role, FolderRole::Trash | FolderRole::Junk) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let scope = vec![folder_id.to_owned()];
+        check_no_active_folder_work_conn(&self.db, &scope)?;
+        Ok(RemoteFolderEmptyPlan {
+            account_id,
+            mailbox_source_id,
+            backend,
+            folder_id: folder_id.to_owned(),
+            remote_name,
+            role,
+        })
+    }
+
+    /// Durably clears local cached messages, bodies, and search index entries
+    /// after the server has emptied a remote Trash / Junk folder.
+    ///
+    /// Keeps `ews_items` rows intact so local EWS UIDs are never reused.
+    pub(crate) fn commit_emptied_remote_folder(
+        &mut self,
+        plan: &RemoteFolderEmptyPlan,
+        server_deleted_count: u32,
+    ) -> Result<FolderEmptyOutcome, AppError> {
+        let timestamp = now();
+        super::migrations::with_durable_synchronous_mut(&mut self.db, |db| {
+            let tx = db.transaction()?;
+            let current_source: Option<String> = tx
+                .query_row(
+                    "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                    [&plan.account_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if current_source.as_deref() != Some(plan.mailbox_source_id.as_str()) {
+                return Err(AppError::new(ErrorCode::NotFound));
+            }
+            let scope = vec![plan.folder_id.clone()];
+            ensure_no_active_folder_work(&tx, &scope)?;
+
+            let messages: Vec<(String, bool)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT id, is_read = 0 FROM messages
+                     WHERE folder_id = ?1 AND remote_state = 'present'",
+                )?;
+                stmt.query_map([&plan.folder_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?
+            };
+            super::bodies::retire_folder_blobs_where(
+                &tx,
+                "f.id = ?1",
+                [&plan.folder_id],
+                "remote_folder_empty",
+                &timestamp,
+            )?;
+
+            let local_deleted_count = messages.len() as u32;
+            for (message_id, unread) in messages {
+                cancel_unstarted_message_work(&tx, &message_id, unread)?;
+                tx.execute(
+                    "DELETE FROM message_bodies WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM message_parts WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM flag_changes WHERE message_id = ?1",
+                    [&message_id],
+                )?;
+                super::moves::clear_archive(&tx, &message_id)?;
+                super::snoozes::clear_orphaned_for_message(&tx, &message_id)?;
+            }
+            tx.execute(
+                "UPDATE messages SET remote_state = 'deleted', updated_at = ?2
+                 WHERE folder_id = ?1 AND remote_state = 'present'",
+                params![plan.folder_id, timestamp],
+            )?;
+            super::search_index::remove_folder(&tx, &plan.folder_id)?;
+            tx.execute(
+                "UPDATE folders SET total_count = 0, unread_count = 0, synced_at = ?2
+                 WHERE id = ?1",
+                params![plan.folder_id, timestamp],
+            )?;
+            if plan.backend == MailBackend::Graph {
+                tx.execute(
+                    "UPDATE graph_folder_cursors SET delta_link = NULL, next_link = NULL, updated_at = ?2
+                     WHERE folder_id = ?1",
+                    params![plan.folder_id, timestamp],
+                )?;
+            }
+            tx.commit()?;
+            Ok(FolderEmptyOutcome {
+                folder_id: plan.folder_id.clone(),
+                deleted_count: server_deleted_count.max(local_deleted_count),
+            })
+        })
+    }
+
+    /// Reads the per-account special-role mapping table (overridable roles:
+    /// Archive, Sent, Drafts, Junk, Trash) showing each role's auto-detected,
+    /// manually overridden, and effective folder id.
+    pub(crate) fn folder_role_overrides(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountFolderRoles, AppError> {
+        let profile = self.account_backend(account_id)?;
+        if !profile.capabilities.supports_server_folders {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let mailbox_source_id: String = self
+            .db
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+        read_account_folder_roles(&self.db, account_id, &mailbox_source_id)
+    }
+
+    /// Sets or clears a manual special-role folder override for an account and
+    /// immediately recomputes effective `folders.role` values offline.
+    pub(crate) fn set_folder_role_override(
+        &mut self,
+        account_id: &str,
+        role: FolderRole,
+        folder_id: Option<&str>,
+    ) -> Result<AccountFolderRoles, AppError> {
+        if !is_overridable_role(role) {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let profile = self.account_backend(account_id)?;
+        if !profile.capabilities.supports_server_folders {
+            return Err(AppError::new(ErrorCode::Unsupported));
+        }
+        let backend = profile.backend;
+        let imap_host = if backend == MailBackend::ImapSmtp {
+            imap_host_for_account(&self.db, account_id)?
+        } else {
+            None
+        };
+        let timestamp = now();
+        let tx = self.db.transaction()?;
+        let mailbox_source_id: String = tx
+            .query_row(
+                "SELECT mailbox_source_id FROM accounts WHERE id = ?1",
+                [account_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))?;
+
+        let role_str = role_text(role);
+        if let Some(target_folder_id) = folder_id {
+            struct OverrideTargetRow {
+                origin: String,
+                selectable: bool,
+                remote_name: String,
+                role_str: String,
+                detected_role_str: String,
+                delimiter: Option<String>,
+                attributes: String,
+            }
+            let folder_row: Option<OverrideTargetRow> = tx
+                .query_row(
+                    "SELECT origin, selectable, remote_name, role, COALESCE(detected_role, role),
+                            delimiter, attributes
+                     FROM folders
+                     WHERE id = ?1 AND account_id = ?2 AND mailbox_source_id = ?3",
+                    params![target_folder_id, account_id, mailbox_source_id],
+                    |row| {
+                        Ok(OverrideTargetRow {
+                            origin: row.get(0)?,
+                            selectable: row.get(1)?,
+                            remote_name: row.get(2)?,
+                            role_str: row.get(3)?,
+                            detected_role_str: row.get(4)?,
+                            delimiter: row.get(5)?,
+                            attributes: row.get(6)?,
+                        })
+                    },
+                )
+                .optional()?;
+            let Some(target) = folder_row else {
+                return Err(AppError::new(ErrorCode::NotFound));
+            };
+            let target_role = role_from_text(&target.role_str);
+            let target_detected = role_from_text(&target.detected_role_str);
+            let (_, system_protected, virtual_summary, on_demand_sync) = compute_folder_flags(
+                Some(backend),
+                FolderOrigin::from_db_str(&target.origin).unwrap_or(FolderOrigin::Remote),
+                target_role,
+                target_detected,
+                &target.remote_name,
+                target.delimiter.as_deref(),
+                &target.attributes,
+                imap_host.as_deref(),
+            );
+            if target.origin != "remote"
+                || !target.selectable
+                || system_protected
+                || virtual_summary
+                || on_demand_sync
+            {
+                return Err(AppError::new(ErrorCode::Unsupported));
+            }
+            // A folder can hold at most one manual role override at a time.
+            tx.execute(
+                "DELETE FROM account_folder_role_overrides
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2
+                   AND folder_id = ?3 AND role <> ?4",
+                params![account_id, mailbox_source_id, target_folder_id, role_str],
+            )?;
+            tx.execute(
+                "INSERT INTO account_folder_role_overrides (account_id, mailbox_source_id, role, folder_id, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (account_id, mailbox_source_id, role) DO UPDATE SET
+                   folder_id = excluded.folder_id,
+                   updated_at = excluded.updated_at",
+                params![
+                    account_id,
+                    mailbox_source_id,
+                    role_str,
+                    target_folder_id,
+                    timestamp,
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "DELETE FROM account_folder_role_overrides
+                 WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = ?3",
+                params![account_id, mailbox_source_id, role_str],
+            )?;
+        }
+
+        recompute_effective_folder_roles(
+            &tx,
+            account_id,
+            &mailbox_source_id,
+            Some(backend),
+            imap_host.as_deref(),
+        )?;
+        let roles = read_account_folder_roles(&tx, account_id, &mailbox_source_id)?;
+        tx.commit()?;
+        Ok(roles)
+    }
+}
+
+fn folder_depth(conn: &Connection, folder_id: &str) -> Result<i64, AppError> {
+    let mut current = Some(folder_id.to_owned());
+    let mut depth = 0i64;
+    let mut stmt = conn.prepare_cached("SELECT parent_id FROM folders WHERE id = ?1")?;
+    while let Some(id) = current {
+        if depth >= MAX_REMOTE_FOLDER_DEPTH {
+            return Ok(depth);
+        }
+        let parent: Option<String> = stmt
+            .query_row([&id], |row| row.get(0))
+            .optional()?
+            .flatten();
+        if parent.is_some() {
+            depth += 1;
+        }
+        current = parent;
+    }
+    Ok(depth)
+}
+
+fn remote_subtree_ids(conn: &Connection, folder_id: &str) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE sub(id, depth) AS (
+            SELECT ?1, 0
+            UNION ALL
+            SELECT f.id, sub.depth + 1
+            FROM folders f JOIN sub ON f.parent_id = sub.id
+            WHERE f.origin = 'remote' AND sub.depth < ?2
+         )
+         SELECT id FROM sub",
+    )?;
+    Ok(stmt
+        .query_map(params![folder_id, MAX_REMOTE_FOLDER_DEPTH], |row| {
+            row.get(0)
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+fn check_no_active_folder_work_conn(conn: &Connection, subtree: &[String]) -> Result<(), AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT EXISTS(SELECT 1 FROM message_deletions d JOIN messages m ON m.id = d.message_id
+                        WHERE m.folder_id = ?1 AND d.started = 1),
+                EXISTS(SELECT 1 FROM message_moves v JOIN messages m ON m.id = v.message_id
+                        WHERE (m.folder_id = ?1 OR v.target_folder_id = ?1) AND v.started = 1)",
+    )?;
+    let mut deleting = false;
+    let mut moving = false;
+    for id in subtree {
+        let (d, v): (bool, bool) = stmt.query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        deleting |= d;
+        moving |= v;
+    }
+    if deleting {
+        return Err(AppError::new(ErrorCode::AlreadyDeleting));
+    }
+    if moving {
+        return Err(AppError::new(ErrorCode::AlreadyMoving));
+    }
+    Ok(())
+}
+
+fn recompute_effective_folder_roles(
+    tx: &Transaction<'_>,
+    account_id: &str,
+    mailbox_source_id: &str,
+    backend: Option<MailBackend>,
+    imap_host: Option<&str>,
+) -> Result<(), AppError> {
+    // Backfill `detected_role` on any remote folder rows inserted without it
+    // (for example, test fixtures) before applying overrides.
+    tx.execute(
+        "UPDATE folders SET detected_role = role
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND detected_role IS NULL",
+        params![account_id, mailbox_source_id],
+    )?;
+
+    struct RemoteRoleRow {
+        id: String,
+        remote_name: String,
+        selectable: bool,
+        detected_role: String,
+        current_role: String,
+        delimiter: Option<String>,
+        attributes: String,
+    }
+    let folders: Vec<RemoteRoleRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, remote_name, selectable, COALESCE(detected_role, role), role,
+                    delimiter, attributes
+             FROM folders
+             WHERE account_id = ?1 AND mailbox_source_id = ?2 AND origin = 'remote'",
+        )?;
+        stmt.query_map(params![account_id, mailbox_source_id], |row| {
+            Ok(RemoteRoleRow {
+                id: row.get(0)?,
+                remote_name: row.get(1)?,
+                selectable: row.get(2)?,
+                detected_role: row.get(3)?,
+                current_role: row.get(4)?,
+                delimiter: row.get(5)?,
+                attributes: row.get(6)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?
+    };
+
+    let eligible_ids: HashSet<&str> = folders
+        .iter()
+        .filter(|row| {
+            if !row.selectable {
+                return false;
+            }
+            let role = role_from_text(&row.current_role);
+            let detected = role_from_text(&row.detected_role);
+            let (_, system_protected, virtual_summary, on_demand_sync) = compute_folder_flags(
+                backend,
+                FolderOrigin::Remote,
+                role,
+                detected,
+                &row.remote_name,
+                row.delimiter.as_deref(),
+                &row.attributes,
+                imap_host,
+            );
+            !system_protected && !virtual_summary && !on_demand_sync
+        })
+        .map(|row| row.id.as_str())
+        .collect();
+
+    let raw_overrides: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT role, folder_id FROM account_folder_role_overrides
+             WHERE account_id = ?1 AND mailbox_source_id = ?2",
+        )?;
+        stmt.query_map(params![account_id, mailbox_source_id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+
+    let mut override_by_folder: HashMap<String, String> =
+        HashMap::with_capacity(raw_overrides.len());
+    let mut overridden_roles: HashSet<String> = HashSet::with_capacity(raw_overrides.len());
+    let mut drop_override = tx.prepare(
+        "DELETE FROM account_folder_role_overrides
+         WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = ?3",
+    )?;
+    for (role, folder_id) in raw_overrides {
+        if !eligible_ids.contains(folder_id.as_str()) {
+            drop_override.execute(params![account_id, mailbox_source_id, role])?;
+            continue;
+        }
+        overridden_roles.insert(role.clone());
+        override_by_folder.insert(folder_id, role);
+    }
+    drop(drop_override);
+
+    let mut update = tx.prepare("UPDATE folders SET role = ?2 WHERE id = ?1")?;
+    for row in folders {
+        let effective = if row.detected_role == "inbox" {
+            "inbox"
+        } else if let Some(ov_role) = override_by_folder.get(&row.id) {
+            ov_role.as_str()
+        } else if overridden_roles.contains(&row.detected_role) {
+            "other"
+        } else {
+            row.detected_role.as_str()
+        };
+        if effective != row.current_role {
+            update.execute(params![row.id, effective])?;
+        }
+    }
+    Ok(())
+}
+
+fn read_account_folder_roles(
+    conn: &Connection,
+    account_id: &str,
+    mailbox_source_id: &str,
+) -> Result<AccountFolderRoles, AppError> {
+    let mut override_stmt = conn.prepare(
+        "SELECT folder_id FROM account_folder_role_overrides
+         WHERE account_id = ?1 AND mailbox_source_id = ?2 AND role = ?3",
+    )?;
+    let mut detected_stmt = conn.prepare(
+        "SELECT id FROM folders
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND selectable = 1
+           AND COALESCE(detected_role, role) = ?3
+         ORDER BY id ASC
+         LIMIT 1",
+    )?;
+    let mut effective_stmt = conn.prepare(
+        "SELECT id FROM folders
+         WHERE account_id = ?1 AND mailbox_source_id = ?2
+           AND origin = 'remote' AND selectable = 1
+           AND role = ?3
+         ORDER BY id ASC
+         LIMIT 1",
+    )?;
+
+    let mut roles = Vec::with_capacity(OVERRIDABLE_ROLES.len());
+    for role in OVERRIDABLE_ROLES {
+        let role_str = role_text(role);
+        let override_folder_id: Option<String> = override_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let detected_folder_id: Option<String> = detected_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let effective_folder_id: Option<String> = effective_stmt
+            .query_row(params![account_id, mailbox_source_id, role_str], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        roles.push(FolderRoleEntry {
+            role,
+            effective_folder_id,
+            detected_folder_id,
+            override_folder_id,
+        });
+    }
+    Ok(AccountFolderRoles {
+        account_id: account_id.to_owned(),
+        roles,
+    })
+}
+
+fn read_remote_folder(
+    tx: &Transaction<'_>,
+    folder_id: &str,
+    backend: MailBackend,
+    imap_host: Option<&str>,
+) -> Result<Folder, AppError> {
+    tx.query_row(
+        "SELECT f.id, f.account_id, f.parent_id, f.name, f.role, f.selectable,
+                f.unread_count, f.total_count, (f.selectable = 1 AND f.synced_at <> ''),
+                f.remote_name, f.delimiter, f.attributes,
+                EXISTS (
+                  SELECT 1 FROM account_folder_role_overrides o
+                  WHERE o.account_id = f.account_id
+                    AND o.mailbox_source_id = f.mailbox_source_id
+                    AND o.folder_id = f.id
+                ),
+                COALESCE(f.detected_role, f.role)
+         FROM folders f WHERE f.id = ?1 AND f.origin = 'remote'",
+        [folder_id],
+        |row| {
+            let role = role_from_text(&row.get::<_, String>(4)?);
+            let remote_name: String = row.get(9)?;
+            let delimiter: Option<String> = row.get(10)?;
+            let attributes_json: String = row.get(11)?;
+            let role_overridden: bool = row.get(12)?;
+            let detected_role = role_from_text(&row.get::<_, String>(13)?);
+            let (no_inferiors, system_protected, virtual_summary, on_demand_sync) =
+                compute_folder_flags(
+                    Some(backend),
+                    FolderOrigin::Remote,
+                    role,
+                    detected_role,
+                    &remote_name,
+                    delimiter.as_deref(),
+                    &attributes_json,
+                    imap_host,
+                );
+            Ok(Folder {
+                id: row.get(0)?,
+                account_id: row.get(1)?,
+                parent_id: row.get(2)?,
+                name: row.get(3)?,
+                role,
+                origin: FolderOrigin::Remote,
+                selectable: row.get(5)?,
+                counts_known: row.get(8)?,
+                unread_count: row.get(6)?,
+                total_count: row.get(7)?,
+                archived_count: 0,
+                archived_unread_count: 0,
+                snoozed_count: None,
+                snoozed_unread_count: None,
+                no_inferiors,
+                system_protected,
+                virtual_summary,
+                on_demand_sync,
+                role_overridden,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| AppError::new(ErrorCode::NotFound))
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::accounts::AccountService;
+    use crate::accounts::types::CreateAccountRequest;
+    use crate::secrets::test_support::MemorySecrets;
+    use crate::sync::folders::FolderRecord;
+
+    fn imap_account_request(host: &str) -> CreateAccountRequest {
+        serde_json::from_value(serde_json::json!({
+            "requestId": Uuid::new_v4().to_string(),
+            "config": {
+                "displayName": "Test",
+                "emailAddress": "alice@example.test",
+                "providerId": "custom",
+                "imap": { "host": host, "port": 993, "tls": "implicit", "username": "alice@example.test" },
+                "smtp": { "host": "smtp.example.test", "port": 465, "tls": "implicit", "username": "alice@example.test" },
+                "authentication": { "kind": "password", "mode": "shared", "password": { "action": "replace", "value": "secret" } },
+                "route": { "kind": "direct" }
+            }
+        }))
+        .unwrap()
+    }
+
+    fn record(
+        remote_name: &str,
+        parent: Option<&str>,
+        name: &str,
+        delimiter: Option<&str>,
+        role: FolderRole,
+        selectable: bool,
+        attrs: &[&str],
+    ) -> FolderRecord {
+        FolderRecord {
+            remote_name: remote_name.to_owned(),
+            parent_remote_name: parent.map(str::to_owned),
+            name: name.to_owned(),
+            delimiter: delimiter.map(str::to_owned),
+            role,
+            selectable,
+            attributes: attrs.iter().map(|s| (*s).to_owned()).collect(),
+            status: None,
+        }
+    }
+
+    #[test]
+    fn remote_folder_flags_protect_gmail_and_noinferiors_and_allow_subtree_rename() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let account = service
+            .create(imap_account_request("imap.gmail.com"))
+            .unwrap();
+        let source = account.mailbox_source_id.clone();
+
+        service
+            .store_folders(
+                &account.id,
+                &source,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "[Gmail]",
+                        None,
+                        "[Gmail]",
+                        Some("/"),
+                        FolderRole::Other,
+                        false,
+                        &["\\Noselect"],
+                    ),
+                    record(
+                        "[Gmail]/All Mail",
+                        Some("[Gmail]"),
+                        "All Mail",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\All"],
+                    ),
+                    record(
+                        "[Gmail]/Starred",
+                        Some("[Gmail]"),
+                        "Starred",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Flagged"],
+                    ),
+                    record(
+                        "[Gmail]/Important",
+                        Some("[Gmail]"),
+                        "Important",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Important"],
+                    ),
+                    record(
+                        "Work",
+                        None,
+                        "Work",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "Work/2026",
+                        Some("Work"),
+                        "2026",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\Noinferiors"],
+                    ),
+                ],
+            )
+            .unwrap();
+
+        let folders = service.mail_folders(&account.id).unwrap();
+        let by_name = |n: &str| folders.iter().find(|f| f.name == n).unwrap().clone();
+        let gmail_root = by_name("[Gmail]");
+        assert!(gmail_root.system_protected);
+        assert!(gmail_root.no_inferiors);
+        assert!(!gmail_root.virtual_summary);
+        assert!(by_name("All Mail").system_protected);
+        assert!(by_name("All Mail").virtual_summary);
+        assert!(!by_name("All Mail").on_demand_sync);
+        assert!(by_name("Starred").virtual_summary);
+        assert!(by_name("Starred").on_demand_sync);
+        assert!(by_name("Important").virtual_summary);
+        assert!(by_name("Important").on_demand_sync);
+        assert!(!by_name("INBOX").virtual_summary);
+        assert!(!by_name("INBOX").on_demand_sync);
+        assert!(by_name("2026").no_inferiors);
+        assert!(!by_name("Work").no_inferiors);
+        assert!(!by_name("Work").system_protected);
+        assert!(!by_name("Work").virtual_summary);
+
+        // Cannot create under [Gmail] or \Noinferiors, nor rename/delete [Gmail].
+        assert_eq!(
+            service
+                .prepare_remote_folder_create(&account.id, "Sub", Some(&gmail_root.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .prepare_remote_folder_create(&account.id, "Sub", Some(&by_name("2026").id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .prepare_remote_folder_rename(&gmail_root.id, "Other")
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .prepare_remote_folder_delete(&gmail_root.id, DeleteFolderStrategy::MoveToTrash)
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+
+        // Gmail MoveToTrash succeeds even when no Trash folder is synced because
+        // Gmail label deletion preserves messages in All Mail.
+        let work = by_name("Work");
+        let delete_plan = service
+            .prepare_remote_folder_delete(&work.id, DeleteFolderStrategy::MoveToTrash)
+            .unwrap();
+        assert_eq!(delete_plan.subtree.len(), 2);
+        assert_eq!(delete_plan.subtree[0].remote_name, "Work/2026");
+        assert_eq!(delete_plan.subtree[1].remote_name, "Work");
+
+        // Renaming Work preserves folder.id and rewrites descendant remote_name.
+        let rename_plan = service
+            .prepare_remote_folder_rename(&work.id, "Projects")
+            .unwrap();
+        assert_eq!(rename_plan.new_remote_name, "Projects");
+        let renamed = service
+            .commit_renamed_remote_folder(&rename_plan, None)
+            .unwrap();
+        assert_eq!(renamed.id, work.id);
+        assert_eq!(renamed.name, "Projects");
+
+        let delete_after_rename = service
+            .prepare_remote_folder_delete(&work.id, DeleteFolderStrategy::Permanent)
+            .unwrap();
+        assert_eq!(delete_after_rename.subtree[0].remote_name, "Projects/2026");
+        assert_eq!(delete_after_rename.subtree[1].remote_name, "Projects");
+    }
+
+    #[test]
+    fn local_folder_delete_strategies_and_empty_trash_work_offline() {
+        let dir = TempDir::new().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        let parent = storage.create_local_folder("Projects", None).unwrap();
+        let child = storage
+            .create_local_folder("Archive", Some(&parent.id))
+            .unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some(parent.id.as_str()));
+
+        // Permanent delete removes entire subtree without touching Trash.
+        let perm = storage
+            .delete_local_folder_with_strategy(&parent.id, DeleteFolderStrategy::Permanent)
+            .unwrap();
+        assert_eq!(perm.deleted_folder_ids.len(), 2);
+        assert_eq!(perm.trash_folder_id, None);
+        assert_eq!(perm.moved_messages, 0);
+
+        // Structural Trash can be emptied offline and refuses rename/delete.
+        let trash = storage
+            .mail_folders(&parent.account_id)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.role == FolderRole::Trash)
+            .unwrap();
+        assert!(trash.no_inferiors);
+        let (_, empty_outcome) = storage.empty_local_folder(&trash.id).unwrap();
+        assert_eq!(empty_outcome.folder_id, trash.id);
+        assert_eq!(empty_outcome.deleted_count, 0);
+        assert_eq!(
+            storage
+                .delete_local_folder_with_strategy(&trash.id, DeleteFolderStrategy::Permanent)
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+    }
+
+    #[test]
+    fn validate_folder_segment_name_rejects_empty_and_delimiter() {
+        assert_eq!(
+            validate_folder_segment_name("  ", Some("/"))
+                .unwrap_err()
+                .field
+                .as_deref(),
+            Some("folder.name")
+        );
+        assert_eq!(
+            validate_folder_segment_name("Work/2026", Some("/"))
+                .unwrap_err()
+                .field
+                .as_deref(),
+            Some("folder.delimiter")
+        );
+        assert_eq!(
+            validate_folder_segment_name("  工作  ", Some("/")).unwrap(),
+            "工作"
+        );
+    }
+
+    #[test]
+    fn folder_role_overrides_promote_demote_persist_and_fallback_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let mut service =
+            AccountService::open(dir.path(), std::sync::Arc::new(MemorySecrets::default()))
+                .unwrap();
+        let account = service
+            .create(imap_account_request("imap.example.test"))
+            .unwrap();
+        let source = account.mailbox_source_id.clone();
+
+        let initial_records = vec![
+            record(
+                "INBOX",
+                None,
+                "INBOX",
+                Some("/"),
+                FolderRole::Inbox,
+                true,
+                &[],
+            ),
+            record(
+                "Sent",
+                None,
+                "Sent",
+                Some("/"),
+                FolderRole::Sent,
+                true,
+                &["\\Sent"],
+            ),
+            record(
+                "已发送",
+                None,
+                "已发送",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &[],
+            ),
+            record(
+                "垃圾箱",
+                None,
+                "垃圾箱",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &[],
+            ),
+            record(
+                "Starred",
+                None,
+                "Starred",
+                Some("/"),
+                FolderRole::Other,
+                true,
+                &["\\Starred"],
+            ),
+            record(
+                "Container",
+                None,
+                "Container",
+                Some("/"),
+                FolderRole::Other,
+                false,
+                &["\\Noselect"],
+            ),
+        ];
+        service
+            .store_folders(&account.id, &source, &initial_records)
+            .unwrap();
+
+        let folders = service.mail_folders(&account.id).unwrap();
+        let by_name = |list: &[Folder], n: &str| list.iter().find(|f| f.name == n).unwrap().clone();
+        let inbox = by_name(&folders, "INBOX");
+        let sent_auto = by_name(&folders, "Sent");
+        let sent_cn = by_name(&folders, "已发送");
+        let trash_cn = by_name(&folders, "垃圾箱");
+        let starred = by_name(&folders, "Starred");
+        let container = by_name(&folders, "Container");
+
+        // Initial auto-detected mapping.
+        let roles = service.folder_role_overrides(&account.id).unwrap();
+        let sent_entry = roles
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Sent)
+            .unwrap();
+        assert_eq!(
+            sent_entry.detected_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.effective_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(sent_entry.override_folder_id, None);
+
+        // Reject invalid roles and invalid target folders.
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Inbox, Some(&sent_cn.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Other, Some(&sent_cn.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&inbox.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&starred.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Sent, Some(&container.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+
+        // Map Sent -> 已发送: demotes auto-detected Sent to Other and promotes 已发送.
+        let updated = service
+            .set_folder_role_override(&account.id, FolderRole::Sent, Some(&sent_cn.id))
+            .unwrap();
+        let sent_entry = updated
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Sent)
+            .unwrap();
+        assert_eq!(
+            sent_entry.detected_folder_id.as_deref(),
+            Some(sent_auto.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.override_folder_id.as_deref(),
+            Some(sent_cn.id.as_str())
+        );
+        assert_eq!(
+            sent_entry.effective_folder_id.as_deref(),
+            Some(sent_cn.id.as_str())
+        );
+
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Other);
+        assert!(!by_name(&folders, "Sent").role_overridden);
+        assert!(by_name(&folders, "Sent").system_protected);
+        assert_eq!(by_name(&folders, "已发送").role, FolderRole::Sent);
+        assert!(by_name(&folders, "已发送").role_overridden);
+
+        // Demoted server SPECIAL-USE folder remains protected against rename,
+        // delete, and reassignment to another special role.
+        assert_eq!(
+            service
+                .prepare_remote_folder_rename(&sent_auto.id, "OldSent")
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .prepare_remote_folder_delete(&sent_auto.id, DeleteFolderStrategy::Permanent)
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+        assert_eq!(
+            service
+                .set_folder_role_override(&account.id, FolderRole::Trash, Some(&sent_auto.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
+
+        // Overrides survive subsequent server folder syncs (replace_folders).
+        service
+            .store_folders(&account.id, &source, &initial_records)
+            .unwrap();
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Other);
+        assert_eq!(by_name(&folders, "已发送").role, FolderRole::Sent);
+        assert!(by_name(&folders, "已发送").role_overridden);
+
+        // Assigning the same folder to Trash moves the override cleanly without leaving stale Sent override.
+        service
+            .set_folder_role_override(&account.id, FolderRole::Trash, Some(&trash_cn.id))
+            .unwrap();
+        // Now Empty Trash is permitted on 垃圾箱 because its effective role is Trash.
+        assert!(service.prepare_remote_folder_empty(&trash_cn.id).is_ok());
+
+        // If the server deletes 已发送 on the next sync, ON DELETE CASCADE drops the
+        // override and auto-detected Sent is automatically restored!
+        let without_sent_cn: Vec<_> = initial_records
+            .into_iter()
+            .filter(|r| r.remote_name != "已发送")
+            .collect();
+        service
+            .store_folders(&account.id, &source, &without_sent_cn)
+            .unwrap();
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "Sent").role, FolderRole::Sent);
+        assert!(!by_name(&folders, "Sent").role_overridden);
+
+        // Resetting Trash override offline restores 垃圾箱 back to Other.
+        let cleared = service
+            .set_folder_role_override(&account.id, FolderRole::Trash, None)
+            .unwrap();
+        let trash_entry = cleared
+            .roles
+            .iter()
+            .find(|r| r.role == FolderRole::Trash)
+            .unwrap();
+        assert_eq!(trash_entry.override_folder_id, None);
+        assert_eq!(trash_entry.effective_folder_id, None);
+        let folders = service.mail_folders(&account.id).unwrap();
+        assert_eq!(by_name(&folders, "垃圾箱").role, FolderRole::Other);
+        assert!(!by_name(&folders, "垃圾箱").role_overridden);
+
+        // Virtual summary (\All / [Gmail]/All Mail) can never be mapped to Trash.
+        let gmail = service
+            .create(imap_account_request("imap.gmail.com"))
+            .unwrap();
+        service
+            .store_folders(
+                &gmail.id,
+                &gmail.mailbox_source_id,
+                &[
+                    record(
+                        "INBOX",
+                        None,
+                        "INBOX",
+                        Some("/"),
+                        FolderRole::Inbox,
+                        true,
+                        &[],
+                    ),
+                    record(
+                        "[Gmail]/All Mail",
+                        None,
+                        "All Mail",
+                        Some("/"),
+                        FolderRole::Other,
+                        true,
+                        &["\\All"],
+                    ),
+                ],
+            )
+            .unwrap();
+        let all_mail = service
+            .mail_folders(&gmail.id)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == "All Mail")
+            .unwrap();
+        assert!(all_mail.virtual_summary);
+        assert!(all_mail.system_protected);
+        assert_eq!(
+            service
+                .set_folder_role_override(&gmail.id, FolderRole::Trash, Some(&all_mail.id))
+                .unwrap_err()
+                .code,
+            ErrorCode::Unsupported
+        );
     }
 }

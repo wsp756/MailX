@@ -21,13 +21,21 @@
 
 | mode | 语义 | 失败行为 |
 | --- | --- | --- |
-| `direct` | 不读取系统或环境代理，直接连接目标 | 返回网络错误 |
-| `inherit` | 解析 MailX 应用默认路由；默认路由初始为 direct | 默认代理失败则返回错误 |
+| `direct` | 不读取系统或环境代理，直接连接目标（操作系统级 TUN / 虚拟网卡仍在系统层生效） | 返回网络错误 |
+| `inherit` | 解析 MailX 应用默认路由（`AppSettings.network.route`，默认为 `system`） | 代理失败则返回错误，不回退直连 |
 | `custom` | 指定 SOCKS5 或 HTTP CONNECT、凭证引用、DNS 策略 | 不得自动回退 direct |
 
-当前应用默认路由固定为 direct、版本为 1，没有独立全局代理设置页。后续应用默认路由由用户明确设置；系统 PAC / 自动发现暂不实现，UI 不使用含混的“跟随系统”文案。SOCKS5 默认将目标域名交给代理解析；HTTP CONNECT 使用目标域名，不在本地预先查询目标 IP。直连时才由本机解析。代理本身的域名解析单独记录。
+应用默认网络路由（`AppSettings.network.route`）在 **设置 → 应用 → 网络** 中管理，支持三种模式：
 
-当前账号路由覆盖 IMAP 同步 / 标记写回 / 删除、正文与附件获取、IMAP IDLE、SMTP 连接测试与队列发送、POP3 收信与连接验证，以及允许加载的远程邮件图片。OAuth token 交换 / 刷新与身份查询沿用账号路由且代理失败不回退直连；OAuth 打开的系统浏览器仍遵循浏览器 / 系统网络设置，MailX 不能承诺控制它的代理。模型请求将使用独立模型配置路由，不复用当前邮箱代理。邮件翻译请求使用翻译设置里的专用路由，同样不复用邮箱代理，见第 9 节。应用内更新使用宿主自己的 HTTP 客户端，不读取账号代理，见[更新器网络路径](updater.md#5-网络路径)。
+- **`system`（默认）**：桌面端动态读取操作系统静态代理配置与绕过列表（Windows `HKCU\...\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`；macOS `/usr/sbin/scutil --proxy`，带 2 秒短缓存；Linux `ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY` / `NO_PROXY` 环境变量及 GNOME `gsettings`，带 2 秒短缓存）。**不执行 PAC / WPAD 自动配置脚本**；自托管 Web 宿主（`OutboundPolicy::Hosted`）忽略宿主机桌面代理而按直连解析；回环目标（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）始终自动绕过代理直连（确保本机模型服务与回环端点不受影响）。未启用系统静态代理或命中绕过列表时直连；启用静态代理且代理不可达时返回代理错误，**绝不静默回退直连**。
+- **`direct`（保持直连）**：忽略操作系统静态代理并直接建立 TCP 连接；系统级 TUN / 虚拟网卡仍在操作系统网络栈接管流量。
+- **`custom`（自定义代理）**：全局指定 `SOCKS5` 或 `HTTP CONNECT` 代理（主机、端口、可选用户名与保存在 `SecretStore` `mailx/network/proxy-password` 的密码，以及 `imageProxyDns` 远程图片开关）。
+
+全局默认网络路由或密码变更立即生效：递增 `defaultRouteRevision`、清除系统代理缓存、撤销当前阅读区的远程图片绑定，并立刻重启所有处于 `inherit` 模式的账号后台任务（IMAP/EWS 同步、POP3 同步、发件箱与正文下载）。
+
+翻译、AI 与同步与备份共享 `ServiceRoute`（`inherit` 跟随应用默认、`direct` 保持直连、`proxy` 专用代理）。邮箱账号（含 OAuth2、IMAP/SMTP、POP3 与 Exchange）可在账号设置底部折叠的 **高级** 中通过 `accounts_update_route` 单独修改路由而不改动邮箱凭证。跨设备 E2EE 同步通过默认关闭的 `E2eeSyncCategories.networkRoutes` 开关决定是否同步全局路由与各功能/账号代理路由；代理密码仅在同时开启 `secrets` 开关时才同步；**同步与备份自身的远端传输路由永不写入远端库，也不会被远端覆盖**，避免同步锁定。
+
+当前账号路由覆盖 IMAP 同步 / 标记写回 / 删除、正文与附件获取、IMAP IDLE、SMTP 连接测试与队列发送、POP3 收信与连接验证、OAuth token 交换 / 刷新、草稿连接验证、Exchange 自动发现以及允许加载的远程邮件图片。OAuth 打开的系统浏览器仍遵循浏览器 / 系统网络设置，MailX 不能承诺控制它的代理。SOCKS5 默认将目标域名交给代理解析；HTTP CONNECT 使用目标域名，不在本地预先查询目标 IP。直连时才由本机解析。应用内更新使用宿主自己的 HTTP 客户端，不读取账号代理，见[更新器网络路径](updater.md#5-网络路径)。
 
 协议连接按账号、路由配置版本、TLS / 认证配置隔离，不跨账号混用；SMTP 每次发送使用独立连接，不借用 IMAP 连接。更改路由时禁止旧连接接受新任务并重建连接；继承路由还依赖默认路由版本。在途结果按同步、刷新和发送分类收尾，不能一律丢弃，见[账号操作契约](account-configuration.md#6-操作与后台任务契约)。日志可记录账号内部 ID、路由类别、耗时和脱敏错误，禁止记录代理密码与认证头。
 
@@ -77,12 +85,12 @@ Tauri 的信任边界和能力机制要求限制 WebView 对原生能力的访�
 
 - 删除 script、事件属性、`name` 属性、form、object、embed、meta refresh、远程字体、CSS `url()` / `@import`、SVG 和其他主动内容。CSS 属性与样式块结构化清理，处理转义和注释，保留安全排版；不能以危险子串过滤替代。`autosize=1` 展示路径额外剥离视口高度相关单位（`vh`/`dvh`/`svh`/`lvh`/`vmin`/`vmax`/`vb` 等变体）、`position: fixed/sticky` 及依赖高度/方向/宽高比的 `@media` 规则，避免自适应高度反馈死循环。净化器是其中一层，不能替代沙箱。
 - 默认 CSP `default-src 'none'`（正文文档只追加宿主静态脚本的 `script-src 'sha256-...'` 白名单，旧编号兼容模式保持零脚本 `sandbox;`），仅允许处理后样式与由父应用生成的安全图片资源。禁止正文自行发起 fetch、加载原始外部 URL 或自动下载。
-- 当前按需正文：`cid:` 仅解析当前可见邮件的 MIME 部分；协议资源绑定当前文档，改为其它邮件 id / CID 时拒绝。图片按真实字节识别格式，不依赖声明类型：通用声明（`application/octet-stream` 等）与 `image/*` 放行，其它声明拒绝；SVG、HTML 和无法完整解码的内容一律拒绝。Content-ID 比较不区分 ASCII 大小写，被正文引用、但标成附件的段同样可以读取。正文用文件名或 `Content-Location` 引用同一邮件内的 MIME 段时，渲染阶段按名称匹配并转成普通图片资源，每封最多解析 128 处；匹配不到就丢弃，不会成为外部请求。内嵌资源最多 50 MiB，边长最多 8192、解码预算 64 MiB。有限 `data:` 图片也先验证，完整地址不超过 4 MiB，统一重编码为规范形式，不开放通用 data URL。
+- 当前按需正文：`cid:` 仅解析当前可见邮件的 MIME 部分；协议资源绑定当前文档，改为其它邮件 id / CID 时拒绝。图片完全按真实字节识别格式，忽略发件端声明类型；浏览器原生格式（PNG/APNG、JPEG、GIF、WebP、AVIF、BMP、ICO）经结构与尺寸边界检查后按原格式返回并自动裁剪尾部多余字节（如微信 MD5 尾块或末尾填充），非浏览器原生光栅格式（TIFF、PNM、QOI、DDS、HDR、Farbfeld、TGA）与有效 SVG 经后端安全转换为静态 PNG；HEIC/HEIF（Windows WebView2 与 Linux WebKitGTK 无法渲染）及 HTML 等非图片内容一律拒绝。Content-ID 比较不区分 ASCII 大小写，被正文引用、但标成附件的段同样可以读取。正文用文件名或 `Content-Location` 引用同一邮件内的 MIME 段时，渲染阶段按名称匹配并转成普通图片资源，每封最多解析 128 处；匹配不到就丢弃，不会成为外部请求。内嵌资源最多 50 MiB，单边最多 32,768、总像素最多 3,600 万（非原生格式软件转码上限 1,600 万像素 / 64 MiB 解码预算）。有限 `data:` 图片也先验证（兼容常见参数与折行 base64），完整地址不超过 4 MiB，单封最多 128 张且其中需转码（SVG / 非原生格式）的不超过 16 张，统一规范化为安全图片 `data:` URL，不开放通用 data URL。
 - 外链保留正文中的文字和按钮，悬停 title 显示真实地址。左键点击时原生导航回调在提交前取消 `/link` 跳转，产生绑定邮件 / 文档 / 索引的一次性事件；可信主窗口检查当前已加载可见文档后立即调用 Rust opener。右键点击绑定链接时，宿主静态脚本阻止 WebView 原生菜单并通知主窗口弹出“打开链接 / 复制链接”（有选区时附带“复制”），由后端按活跃文档令牌解析并校验真实地址后写入剪贴板或打开，防止剪贴板泄露内部 `mailx-body` URL 与文档令牌；右键命中 L1 识别高亮（`/action/`）时不提供链接项。仅允许 http / https / mailto；邮件脚本仍被禁止，无法自行调用 opener。去掉编号列表和逐次确认不改变 iframe / IPC 隔离。
 - 安全性设置支持“每次询问”（默认）、“自动加载”、“永不加载”。单行提示支持本次加载、勾选后保存自动加载、关闭本次提示；保存失败不放行。CID / data 图片独立显示。重新打开重新询问；策略收紧撤销放行，图片协议每次还检查最新设置。
 - Rust 加载器只接受净化器保留的 `<img src>` http/https 索引，不接受任意前端 URL。按账号路由下载，无邮箱凭证、Cookie、Referer；每次重定向复检，HTTPS 不降级。响应输入最多 8 MiB、最多 3 次跳转、含排队的请求总等待最多 30 秒；下载和阻塞解码各最多 4 个并发，取消异步等待不提前释放仍在运行的解码槽。每封最多 32 个图片槽，当前阅读成功图片的保留总量最多 64 MiB，超出则报告限额错误。成功图片同时进入账号 / 来源 / 连接版本隔离的磁盘缓存，TTL 30 天，命中仍检查当前身份与授权。关闭或收紧策略撤销绑定并取消排队/网络等待，已启动的有界阻塞解码可以收尾但不能恢复可读结果。
-- 远程图片按实际内容识别，不依赖响应 Content-Type 或 URL 扩展名；兼容缺失、通用或误标类型。支持 PNG/APNG、JPEG、GIF、WebP、ICO、BMP、TIFF、PNM、QOI、DDS 的 DXT 变体、Radiance HDR、Farbfeld、带 v2 尾签名的 TGA。完整校验的 JPEG 保留压缩字节，其余转静态 PNG；APNG 使用默认图像，动画帧不直接交给 WebView。栅格边长最多 8192，解码分配及输出像素各有 64 MiB 预算，编码输出最多 16 MiB。HTML 错误页、损坏或超预算输入拒绝。CID / data 与远程图片共用同一解码器，区别在输入上限（内嵌 50 MiB、data URL 完整地址 4 MiB）与声明类型族的准入（通用或 `image/*` 放行，其它声明拒绝）。
-- 远程 SVG 也可从实际 XML 识别，但必须具有 SVG 根元素和标准命名空间，经 Rust 转静态 PNG；不输出原 SVG，不加载文件、网络/data 图片、嵌套图片或字体，不执行脚本。输入最多 1 MiB，禁止 DTD、最多 20,000 节点和 32 层，输出边长最多 4096、最多 4M 像素及 16 MiB，暂不支持滤镜。CSS URL / srcset / 正文内联 SVG / 远程字体继续移除。
+- 远程图片按实际内容识别，不依赖响应 Content-Type 或 URL 扩展名；兼容缺失、通用或误标类型，并支持有界 `gzip` / `deflate` 传输解压。支持 PNG/APNG、JPEG、GIF、WebP、AVIF、BMP、ICO 以及非浏览器原生格式（TIFF、PNM、QOI、DDS 的 DXT 变体、Radiance HDR、Farbfeld、带 v2 尾签名的 TGA）；HEIC/HEIF 因 Windows WebView2 与 Linux WebKitGTK 无法渲染而返回不支持类型。浏览器原生格式经头部结构与尺寸检查后保留原格式字节（支持动图并自动剥离尾部多余字节），非浏览器原生格式转静态 PNG。原生栅格单边最多 32,768、总像素最多 3,600 万（兼容长截图与 8K 图，仍拦截超大像素炸弹），非原生格式软件解码上限 1,600 万像素 / 64 MiB 解码预算，转码输出最多 16 MiB。HTML 错误页、损坏或超预算输入拒绝。CID / data 与远程图片共用同一识别与兜底解码链，区别仅在输入上限（内嵌 50 MiB、data URL 完整地址 4 MiB）。
+- SVG（含远程、内嵌 `cid:` 与 `data:`）从实际 XML 识别，必须具有 SVG 根元素和标准命名空间，统一经 Rust `resvg` 栅格化为静态 PNG；绝不向 WebView 输出原 SVG，不加载文件、网络/data 图片、嵌套图片或字体，不执行脚本。输入最多 1 MiB（`data:` 内联 SVG 最多 256 KiB 且单封需转码的 `data:` 图最多 16 张），禁止 DTD，源 XML 与展开后的 `usvg::Tree`（含 `<use>` 展开、`<pattern>`、`<clipPath>`、`<mask>` 与文本展开）均受 20,000 节点（`data:` 为 4,000 节点）和 32 层深度上限约束；限制 `<pattern>` 引用次数（最多 32 次）与变换后瓦片尺寸（单边 ≤ 2048、面积 ≤ 1M 像素）；全树（含 `<pattern>` 内）仅放行受限安全滤镜白名单（上限 8 个滤镜、16 个图元、缩放后模糊半径 ≤ 32，拒绝 `feMorphology`/`feConvolveMatrix`/`feTurbulence` 等高耗时图元），输出边长最多 4096、最多 4M 像素及 16 MiB（`data:` SVG 输出边长最多 1024、最多 1M 像素）。CSS URL / srcset / 正文内联 `<svg>` / 远程字体继续移除。
 - 可信主窗口可读取绑定文档的固定图片状态（加载中 / 成功 / 固定错误分类），不向 iframe 暴露 URL 或底层诊断。手动重试复用成功图片的内存，只重新准入失败资源，换发文档令牌并撤销旧令牌，有短冷却；不自动重试 TLS 或策略错误。
 
 实际协议为 macOS / Linux 的 `mailx-body://localhost` 和 Windows 的 `http://mailx-body.localhost`。Wry 会重写 Windows 传入请求的 scheme，因此资源与 CSP 必须按浏览器实际 origin 生成。协议仅 GET；404 不暴露原因，其他方法为 405；所有响应包含 CSP、nosniff、no-referrer、no-store。图片 CSP 限定当前邮件 /part 与 /remote 路径，不能通过资源加载触发 /link。每次 document / part / remote / link / links_open 都重新验证绑定。
@@ -95,7 +103,7 @@ Tauri 的信任边界和能力机制要求限制 WebView 对原生能力的访�
 
 管理员可显式配置企业邮箱和本地模型的私网地址；配置端点与邮件内嵌 URL 是两种信任来源。图片直连默认禁止 loopback、私网、link-local、元数据地址、共享地址、IPv4 映射和 IPv6 过渡地址；解析一次后筛出合格候选，去重并固定实际连接 IP，每跳重做检查。最多检查 64 个解析结果、采用 16 个合格候选，以约 300ms 的地址族回退连接，连接器不能再次查询系统 DNS。已知 TUN Fake-IP 例外仅适用于 HTTPS 域名的 198.18.0.0/15 与 2001:2::/48，仍校验原始域名 TLS；字面量与明文 HTTP 不适用，任意自定义网段未自动放开。
 
-自定义代理的 `imageProxyDns` 默认 false；用户在账号设置明确开启后，HTTPS 域名图片可经 SOCKS5 / HTTP CONNECT 传递原域名，由代理解析，应用不进行目标本地 DNS，也绝不在代理失败后直连。代理本身的配置端点可为本机地址；邮件目标中的私网 IP 字面量和明确本地主机名仍拒绝。TLS 验证原域名，但无法证明代理最终地址为公网：最终域名解析的地址控制由用户选择的代理承担。代理类型、主机、端口或认证用户名变化后，旧许可撤销，需要针对新配置明确开启；保存结果不包含临时确认字段。普通直连 HTTP 图片沿用先试 HTTPS 的行为；代理域名路径仅 HTTPS，升级失败保留 HTTPS 失败原因，不发送明文域名请求。代理凭证仅用于隧道。
+在 **默认（`system`）** 模式下，或用户在自定义代理（全局或单账号）中明确开启 `imageProxyDns` 后，受邮件隐私设置放行的远程 **HTTPS 与 HTTP** 域名图片可经 SOCKS5 / HTTP CONNECT 传递原域名由代理解析，应用不进行目标本地 DNS，也绝不在代理失败后直连；对纯 `http://` 图片仍优先尝试 10 秒 HTTPS 升级，升级失败后经同一代理回退 HTTP 请求（仍不带 Cookie / 凭证并经全量图像解码校验）。代理本身的配置端点可为本机地址；邮件目标中的私网 / 回环 IP 字面量和明确本地主机名（`localhost`、`.local`、`.lan`、`.internal`、`.home.arpa` 及单段主机名）仍一律拒绝；自托管 Web 宿主（`OutboundPolicy::Hosted`）仍执行本机公网地址 SSRF 检查。自定义代理的类型、主机、端口或认证用户名变化后，旧许可撤销，需要针对新配置明确开启；保存结果不包含临时确认字段。代理凭证仅用于隧道。
 
 后续 Ollama 集成仅在用户启用后探测配置好的本地端点，不扫描局域网。容器中的 localhost 指容器自身，本地模型访问由部署者显式配置。模型 endpoint 仅管理员可改，凭证请求不跨 origin 自动重定向。
 

@@ -15,7 +15,7 @@
 
 发现有证据的服务商行为偏差时，优先在服务商模块中解释，并按需增加中立扩展点。遵循标准行为的账号继续使用默认策略，无需为新增前端预设建立空模块。通用主流程描述“需要什么结果”，服务商实现描述“怎样从该服务商的响应得到结果”。前端的服务商入口、图标与账号显示资料不是证明服务器行为的证据。
 
-新浪免费邮、飞书邮箱（中国版）和 Lark 邮箱（国际版）均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。新浪按地址后缀选择预先登记的端点；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
+新浪免费邮、飞书邮箱（中国版）、Lark 邮箱（国际版）、阿里云邮箱和阿里企业邮箱均沿用标准协议策略。新浪 IMAP 端点只提供 rustls 不支持的旧式套件，经通用的 TLS 回退连接，见[第 7 节](#7-连接-tls-实现)。新浪按地址后缀选择预先登记的端点；飞书与 Lark 接受企业自有域名，但分别使用用户所选服务商的固定端点；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com:993` / `smtp.aliyun.com:465`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com:993` / `smtp.qiye.aliyun.com:465`（允许在高级设置改为香港/海外/旧版节点）。失败时不向另一个服务提交凭证，已有账号也不因地址后缀被重新归类。不以品牌标识在 core 中改变已发送副本、同步或连接路由。端点、凭证与范围见[接入评估](../reference/mail-provider-preset-candidates.md)。
 
 无匹配时省略 SEARCH 响应（iCloud 在有邮件的目录里即如此）的容错属于通用 IMAP 同步规则：匹配的 tagged OK 视作无匹配，只有搜索期间 UIDVALIDITY 变化时仍按失败处理。规则适用于各 IMAP 端点，不建立 iCloud 专属模块，详见[邮件同步](mail-sync.md)。
 
@@ -48,13 +48,16 @@ SMTP 接受发送后保留本机快照，IMAP 同步到服务器副本后再对�
 | `policy_key` | 标识当前兼容策略及版本，判断缓存头部是否需要重新处理 |
 | `extra_header_fields` | 声明标准邮件头之外需要获取的字段，由既有 IMAP 头部通道按账号路由读取 |
 | `original_message_id` | 从已获取的头部提取并校验原始邮件标识；没有确定证据时返回空 |
+| `folder_delete_preserves_messages` | 标识该服务商删除 IMAP 文件夹是否仅移除标签而保留原邮件（默认 `false`；Gmail 为 `true`） |
+| `is_protected_namespace_folder` | 标识服务商托管命名空间容器（如 `[Gmail]` / `[Google Mail]` 及其子路径），禁止在其下建子目录、重命名或删除 |
+| `uses_overlapping_label_folders` | 标识该 IMAP 端点的多个文件夹映射自同一底层邮件库（同一封邮件以标签投影到多个目录，`\Seen` / `\Flagged` 与移入废纸篓跨标签共享；默认 `false`，Gmail 为 `true`） |
 | 会话线索（`In-Reply-To`、`References`） | 不是服务商扩展点：这两个标准头部属于所有端点的基础头部集合，由 `parse_header` 解析后随头部入库，供会话归并使用（`storage/conversations.rs`）。引入时两种策略的 `policy_key` 都升到 v2（`default:v2`、`qq:v2`），已缓存邮件因此按下文补抓一次；归并只在同一账号内进行，不依据服务商品牌分支 |
 
 策略根据实际 IMAP 连接端点选择。未知端点采用标准默认实现，不请求服务商扩展头部，也不启用其他服务商的规则；不能只凭账号邮箱后缀、UI 的 `providerId` 或用户选择的图标启动兼容行为。
 
 iCloud 预设的 `imap.mail.me.com` 端点当前沿用标准默认策略，以原生 `Message-ID` 对账；没有已验证的 iCloud 专属身份规则，也未建立空的 iCloud 兼容模块。iCloud 无匹配时省略 SEARCH 响应，由上文的通用规则处理。若真实账号显示出协议或副本差异，再按本页边界补充证据与适配，不能将品牌分支散入同步、发送或存储主流程。
 
-Gmail 预设的 `imap.gmail.com` 端点同样沿用标准默认策略。Gmail 以标签模拟文件夹，同一封邮件可出现在多个 IMAP 文件夹，删除、归档和已发送副本的实际语义尚待真实账号验证；有证据后再按本页边界决定是否增加兼容规则，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
+Gmail 模块位于 `core/src/providers/gmail.rs`，仅对实际 IMAP 主机名精确等于 `imap.gmail.com` 或 `imap.googlemail.com` 的账号启用（不区分 ASCII 大小写），头部 `policy_key` 仍保持 `default:v2`（不触发既有缓存重抓）。Gmail 以标签模拟文件夹，模块通过 `folder_delete_preserves_messages() = true` 声明删除用户文件夹时仅移除标签而无需先把邮件移入 `[Gmail]/Trash`（邮件保留在 All Mail 中），通过 `is_protected_namespace_folder` 保护 `[Gmail]` 与 `[Google Mail]` 命名空间容器及其系统子路径不被用户新建子目录、重命名或删除，并通过 `uses_overlapping_label_folders() = true` 声明重叠标签模型：主流程据此在跨目录视图与全选（未读、星标、全文搜索、联系人、标签、MCP）中按同账号、同来源与非空 `Message-ID` 合并展示一份代表副本（优先级：`INBOX` > 自定义目录 > `\All` > `Sent`，不合并无 `Message-ID`、同目录多 UID 或会话回复），并在本地标已读/星标与删除落盘时联动更新同源兄弟副本（仍仅向服务器发单次写回）。此外，带标准 `\All` / `\Flagged` / `\Important` 属性的虚拟汇总目录在所有 IMAP 账号上统一不计入未读总数，`\Flagged` / `\Important` 镜像目录跳过后台自动轮询与回填并在用户直接打开时按需同步。其余归档和已发送副本语义持续按真实账号验证演进，见 [Gmail 接入评估](../reference/gmail-integration.md#待验证的-gmail-语义)。
 
 ### 3.2 QQ 邮箱
 
@@ -91,12 +94,13 @@ QQ 模块位于 `core/src/providers/qq.rs`，仅对实际 IMAP 主机名精确�
 
 Microsoft 的全部知识（客户端 ID、端点、主机、声明、错误码）只在这个文件及其测试里，经 `providers/oauth.rs` 列出；`auth/`、同步、发信与存储保持品牌中立，前端和桌面宿主只通过 `providerId` 与既有命令访问。
 
-- **两个条目，共用一个公共客户端。** `microsoft-personal`（界面“Outlook”）使用 `/consumers/` 端点，SMTP 为 `smtp-mail.outlook.com:587` STARTTLS；`microsoft-work`（界面“Microsoft 365 / Exchange”）使用 `/organizations/` 端点，SMTP 为 `smtp.office365.com:587` STARTTLS。两者 IMAP 都是 `outlook.office365.com:993` 隐式 TLS，登录名为邮箱地址。回调为 `http://127.0.0.1:{port}`，无路径（注册项 `redirectPath` 为空）。
-- **一枚 token 同时用于 IMAP 与 SMTP。** scope 为 `offline_access openid profile email https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send`，不设 resource；授权请求带 `prompt=select_account` 与 `login_hint`。
-- **身份验证。** 先用通用 `id_token` 解析（`aud`、`exp`、`nonce`），再要求 `iss` 等于 `https://login.microsoftonline.com/{tid}/v2.0`，`tid` 与 `oid` 为标准写法的 GUID。个人条目要求 `tid` 为消费者租户 `9188040d-6c67-4c5b-b112-36a304b66dad`，工作条目要求其他租户；入错条目返回 `oauthUsePersonalEntry` / `oauthUseOrganizationEntry`，提示改用对应入口。绑定主体为 `{tid}/{oid}`，issuer 取 `iss`。邮箱地址不用先输入：`check` 返回候选地址（先 `email`，没有再 `preferred_username`，须长得像邮箱），它只是可变提示；`prove_mailbox` 以 XOAUTH2 登录本条目受信 IMAP 端点，成功才算邮箱确认。候选地址被拒或不存在时，由用户填写地址再求证一次，失败返回 `oauthMailboxRefused`。
-- **管理员关闭 SMTP AUTH。** 仅 SMTP `535` 且增强状态 `5.7.139` 归为“管理员已关闭此协议”。IMAP 只返回通用的 `NO AUTHENTICATE failed`，无法区分，不猜测，也不分类。
+- **两个入口，默认走 Microsoft Graph，同时兼容旧版 IMAP/SMTP 注册项。** `microsoft-personal`（界面“Outlook”）与 `microsoft-work`（界面“Microsoft 365”）的新登录注册项为 `microsoft-personal-graph-v1` / `microsoft-work-graph-v1`，统一使用 `https://login.microsoftonline.com/common/oauth2/v2.0/{authorize,token,devicecode}` 与 `MailEndpointPolicy::Graph { graph_base_url: "https://graph.microsoft.com/v1.0" }`，创建 `MailBackend::Graph`（`backend: "graph"`）账号。旧版已保存的 `microsoft-personal-v1`（`/consumers/` + `smtp-mail.outlook.com:587`）与 `microsoft-work-v1`（`/organizations/` + `smtp.office365.com:587`）IMAP/SMTP 注册项保留在 `legacy_providers()` 中，通过 `providers::oauth::lookup_registration` 继续支持刷新令牌、策略校验与重新授权。回调均为 `http://127.0.0.1:{port}`，无路径（`redirectPath` 为空）。
+- **作用域与权限。** 新 Graph 注册项请求 `offline_access openid profile email https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send`，不设 `resource`；授权请求带 `prompt=select_account` 与 `login_hint`。旧版 IMAP/SMTP 兼容注册项沿用 `https://outlook.office.com/IMAP.AccessAsUser.All` 与 `https://outlook.office.com/SMTP.Send`。
+- **身份验证与自动归类。** 先用通用 `id_token` 解析（`aud`、`exp`、`nonce`），要求 `iss` 等于 `https://login.microsoftonline.com/{tid}/v2.0`，`tid` 与 `oid` 为标准写法的 GUID，绑定主体为 `{tid}/{oid}`。新 Graph 登录中，`MicrosoftGraphVerifier::check` 沿账号路由调用 `GET /v1.0/me?$select=mail,userPrincipalName,otherMails` 并过滤 `#EXT#` 合成 UPN 作为候选地址，随后在 `finalize_exchange`（仅新账号、非重新授权）按 `tid == 9188040d-6c67-4c5b-b112-36a304b66dad` 自动归类为 `microsoft-personal-graph-v1` 或 `microsoft-work-graph-v1`；`prove_mailbox` 调用 `GET /v1.0/me/mailFolders/inbox?$select=id` 证明邮箱可用。旧版 IMAP/SMTP 账号重新授权沿用 `MicrosoftLegacyVerifier` 与 IMAP XOAUTH2 求证。
+- **Microsoft Graph 收发与安全边界（`core/src/graph/`）。** 所有请求经账号路由与 rustls 发送，Bearer 令牌严格锁定 `base_url` 同源（跨源 `@odata.nextLink` / `@odata.deltaLink` 立即拒绝）；401 经 `ProtocolCredential::reject()` 至多触发一次刷新重试；文件夹通过 `$batch`（带单请求回退）解析系统角色，邮件经 `/messages/delta` 增量同步（遇到 `410 Gone` / `syncStateNotFound` 仅重置游标并保留 `graph_items` 本地 UID 映射），正文按需流式拉取 `GET /me/messages/{id}/$value`；发信对 Base64 `<= 4 MiB` 邮件走 `POST /me/sendMail`（`text/plain` 原始 MIME 并按信封补写 `Bcc:`），对超大附件非 OpenPGP 邮件走草稿 + `createUploadSession` + 320 KiB 对齐分片 `PUT`（仅允许受信任微软 HTTPS 主机且严禁附带 `Authorization` 头，发前失败自动清理草稿）。
+- **管理员关闭 SMTP AUTH（仅旧版 IMAP/SMTP）。** 仅 SMTP `535` 且增强状态 `5.7.139` 归为“管理员已关闭此协议”。
 - **Windows 凭据大小。** Microsoft refresh token 常超过 1000 个字符，Windows 由桌面端与服务商无关的分条目包装存放，见[凭据库](secret-vault.md#7-oauth-凭证的大小限制)。
-- **尚未用真实账号验证。** 以上规则由受控测试和 Microsoft 文档支撑；授权、IMAP / SMTP 收发、IDLE 与各类租户策略下的实际表现仍待真实账号确认，见[验证指引](../development/validation.md)和[接入评估](../reference/microsoft-integration.md)。
+- **自动化验证与实测边界。** Graph 协议客户端、OAuth 自动归类、旧版兼容、增量同步、写回与大附件分片上传均有本地回环 Mock 自动化测试覆盖；真实微软个人/组织租户各组合的实测情况见[验证指引](../development/validation.md)和[接入评估](../reference/microsoft-integration.md)。
 
 ## 5. 自建 Exchange 与 EWS
 

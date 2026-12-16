@@ -57,6 +57,7 @@ desktop_rpc_commands!(
     accounts_remove,
     accounts_update_connection,
     accounts_update_profile,
+    accounts_update_route,
     accounts_verify_connection,
     accounts_cancel_verification,
     accounts_verify_draft_connection,
@@ -64,6 +65,12 @@ desktop_rpc_commands!(
     accounts_discover_ews_settings,
     // folders
     folders_list,
+    folders_create,
+    folders_rename,
+    folders_delete,
+    folders_empty,
+    folders_role_overrides_get,
+    folders_role_overrides_set,
     folders_create_local,
     folders_rename_local,
     folders_delete_local,
@@ -132,9 +139,13 @@ desktop_rpc_commands!(
     contacts_list_sender_rules,
     contacts_set_sender_rule,
     contacts_suggest,
-    // settings
+    // settings & network
     settings_get,
     settings_update,
+    network_proxy_password,
+    network_set_proxy_password,
+    network_remove_proxy_password,
+    network_test_route,
     // translation
     translation_status,
     translation_translate,
@@ -1338,8 +1349,9 @@ pub(crate) fn attachments_preview_window_open(
     }))
 }
 
-/// Returns a validated, static raster preview (JPEG or PNG) of an image
-/// attachment from the local raw copy for the in-app lightbox.
+/// Returns a validated passive preview (browser-native format or static PNG
+/// fallback) of an image attachment from the local raw copy for the in-app
+/// lightbox.
 #[tauri::command]
 pub(crate) async fn attachments_preview_image(
     window: WebviewWindow,
@@ -1430,6 +1442,213 @@ pub(crate) async fn emails_preview_body_image(
         )
         .await?;
     Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BodyImageUrlArgs {
+    email_id: String,
+    document_token: String,
+    index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ClipboardWriteTextArgs {
+    text: String,
+}
+
+/// Copies a validated body image (decoded into bounded RGBA8 pixels) to the
+/// native system clipboard.
+#[tauri::command]
+pub(crate) async fn emails_copy_body_image(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "emails_copy_body_image")
+        .and_then(|_| parse::<BodyImagePreviewArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let policy = state
+            .settings(|store| store.get())
+            .await
+            .map(|snapshot| snapshot.settings.security.remote_images)
+            .unwrap_or(mailx_core::RemoteImagePolicy::Never);
+        let image = protocol
+            .preview_image(
+                &core,
+                &args.email_id,
+                &args.document_token,
+                args.source,
+                policy,
+            )
+            .await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let decoded = mailx_core::mail::render::decode_rgba(&image)
+                .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            crate::verification_codes::write_clipboard_image(
+                &app,
+                decoded.width,
+                decoded.height,
+                &decoded.rgba,
+            )
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(())
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Saves a validated body image through the native Save As dialog (always
+/// prompting for destination) and returns an opaque reveal token on success.
+#[tauri::command]
+pub(crate) async fn emails_save_body_image(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
+    use crate::attachment_save::{
+        AttachmentSaveOutcome, usable_directory, with_extension_if_missing, write_atomically,
+    };
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "emails_save_body_image")
+        .and_then(|_| parse::<BodyImagePreviewArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let snapshot = state.settings(|store| store.get()).await.ok();
+        let policy = snapshot
+            .as_ref()
+            .map(|snap| snap.settings.security.remote_images)
+            .unwrap_or(mailx_core::RemoteImagePolicy::Never);
+        let image = protocol
+            .preview_image(
+                &core,
+                &args.email_id,
+                &args.document_token,
+                args.source.clone(),
+                policy,
+            )
+            .await?;
+        let (suggested_name, ext) = protocol
+            .suggested_image_filename(
+                &core,
+                &args.email_id,
+                &args.document_token,
+                &args.source,
+                &image.mime_type,
+            )
+            .await;
+        let configured_dir = snapshot
+            .as_ref()
+            .and_then(|snap| usable_directory(snap.settings.general.download_directory.as_deref()));
+        let initial_dir = configured_dir.or_else(|| {
+            app.path()
+                .download_dir()
+                .ok()
+                .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
+        });
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        let mut dialog = app
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name(&suggested_name)
+            .set_can_create_directories(true);
+        if let Some(dir) = initial_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        dialog.save_file(move |path| {
+            let _ = reply.send(path);
+        });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(AttachmentSaveOutcome::Cancelled);
+        };
+        let destination = with_extension_if_missing(
+            picked
+                .into_path()
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?,
+            ext,
+        );
+        let saved_path = destination.clone();
+        let bytes = image.bytes;
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        let token = state.register_attachment_reveal(saved_path);
+        Ok(AttachmentSaveOutcome::Saved {
+            reveal_token: Some(token),
+            used_default_directory: false,
+            fallback_from_missing_directory: false,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Copies the original `http(s)` URL of a remote body image slot strictly from
+/// the local cache without making any network request.
+#[tauri::command]
+pub(crate) async fn emails_copy_body_image_url(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "emails_copy_body_image_url")
+        .and_then(|_| parse::<BodyImageUrlArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let url = protocol
+            .resolve_remote_image_url(&core, &args.email_id, args.index, &args.document_token)
+            .await?;
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::verification_codes::write_clipboard(&app, &url)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(())
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Copies plain text to the native system clipboard from the trusted main window.
+#[tauri::command]
+pub(crate) async fn clipboard_write_text(
+    window: WebviewWindow,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<()>, ()> {
+    let args = authorize(&window, "clipboard_write_text")
+        .and_then(|_| parse::<ClipboardWriteTextArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        if args.text.is_empty() || args.text.len() > 2_000_000 {
+            return Err(AppError::validation("text"));
+        }
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::verification_codes::write_clipboard(&app, &args.text)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(())
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[derive(Deserialize)]
@@ -1788,6 +2007,14 @@ mod tests {
                 "lark",
                 "https://www.larksuite.com/hc/en-US/articles/378111206512-log-in-to-lark-mail-through-a-third-party-email-client",
             ),
+            (
+                "aliyun",
+                "https://help.aliyun.com/zh/document_detail/36576.html",
+            ),
+            (
+                "aliyun-qiye",
+                "https://help.aliyun.com/zh/document_detail/36576.html",
+            ),
         ] {
             let args = parse::<ProviderHelpArgs>(&InvokeBody::Json(json!({"providerId":provider})))
                 .unwrap();
@@ -1827,13 +2054,26 @@ mod tests {
             "lark-cn",
             "LARK",
             "larksuite",
+            "ALIYUN",
+            "aliyun.com",
+            "qiye.aliyun.com",
+            "aliyun_qiye",
         ] {
             assert_eq!(
                 provider_help_url(provider).unwrap_err(),
                 AppError::validation("providerId")
             );
         }
-        for provider in ["139", "icloud", "gmail", "sina", "feishu", "lark"] {
+        for provider in [
+            "139",
+            "icloud",
+            "gmail",
+            "sina",
+            "feishu",
+            "lark",
+            "aliyun",
+            "aliyun-qiye",
+        ] {
             assert!(
                 parse::<ProviderHelpArgs>(&InvokeBody::Json(
                     json!({"providerId":provider, "url":"https://attacker.invalid"})

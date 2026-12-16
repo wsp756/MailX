@@ -149,6 +149,9 @@ pub struct AccountConnectionVerification {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ews: Option<ProtocolVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub graph: Option<ProtocolVerification>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -160,6 +163,9 @@ pub struct DraftConnectionVerification {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub ews: Option<ProtocolVerification>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub graph: Option<ProtocolVerification>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,6 +311,7 @@ enum SavedPlans {
         Result<crate::smtp::SmtpPlan, PlanError>,
     ),
     Ews(Result<Option<crate::accounts::sync_plan::EwsPlan>, PlanError>),
+    Graph(Result<Option<crate::accounts::sync_plan::GraphPlan>, PlanError>),
 }
 
 impl MailxCore {
@@ -321,9 +328,14 @@ impl MailxCore {
                 .start(DRAFT_SLOT, &request.verification_id, None)?;
         let result = Box::pin(bounded(deadline, cancelled.clone(), async {
             let prepare_control = cancelled.clone();
+            let default_route = if matches!(request.connection.route, crate::RouteInput::Inherit) {
+                self.resolve_default_net_route(false)?
+            } else {
+                crate::net::NetRoute::default()
+            };
             let plan = tokio::task::spawn_blocking(move || {
                 check_active(&prepare_control, deadline)?;
-                let plan = draft_connection::prepare(request.connection)?;
+                let plan = draft_connection::prepare(request.connection, default_route)?;
                 check_active(&prepare_control, deadline)?;
                 Ok::<_, AppError>(plan)
             })
@@ -379,6 +391,7 @@ impl MailxCore {
             imap,
             smtp,
             ews,
+            graph: None,
         })
     }
 
@@ -434,6 +447,9 @@ impl MailxCore {
                     check_active(&prepare_control, deadline)?;
                     return Ok(SavedPlans::Pop3(pop3, smtp));
                 }
+                if identity.is_graph() {
+                    return Ok::<_, AppError>(SavedPlans::Graph(service.graph_plan(&account_id)));
+                }
                 let imap = service.sync_plan(&account_id);
                 check_active(&prepare_control, deadline)?;
                 let smtp = service.smtp_plan(&account_id);
@@ -442,7 +458,7 @@ impl MailxCore {
             })
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
-            let (imap, smtp, ews) = match plans {
+            let (imap, smtp, ews, graph) = match plans {
                 SavedPlans::ImapSmtp(imap, smtp) => {
                     let incoming = async {
                         match imap {
@@ -457,7 +473,7 @@ impl MailxCore {
                         }
                     };
                     let (imap, smtp) = tokio::join!(incoming, outgoing);
-                    (imap, smtp, None)
+                    (imap, smtp, None, None)
                 }
                 SavedPlans::Pop3(pop3, smtp) => {
                     let incoming = async {
@@ -477,7 +493,7 @@ impl MailxCore {
                         }
                     };
                     let (pop3, smtp) = tokio::join!(incoming, outgoing);
-                    (pop3, smtp, None)
+                    (pop3, smtp, None, None)
                 }
                 SavedPlans::Ews(plan) => {
                     let outcome = match plan {
@@ -500,7 +516,22 @@ impl MailxCore {
                         ConnectionVerificationStage::Configuration,
                         ConnectionVerificationCode::Unsupported,
                     );
-                    (unused.clone(), unused, Some(outcome))
+                    (unused.clone(), unused, Some(outcome), None)
+                }
+                SavedPlans::Graph(plan) => {
+                    let outcome = match plan {
+                        Err(error) => plan_failure(error),
+                        Ok(Some(plan)) => Box::pin(verify_graph(&plan)).await,
+                        Ok(None) => ProtocolVerification::failed(
+                            ConnectionVerificationStage::Configuration,
+                            ConnectionVerificationCode::Configuration,
+                        ),
+                    };
+                    let unused = ProtocolVerification::failed(
+                        ConnectionVerificationStage::Configuration,
+                        ConnectionVerificationCode::Unsupported,
+                    );
+                    (unused.clone(), unused, None, Some(outcome))
                 }
             };
             // A report only describes the saved version that was probed. This
@@ -518,17 +549,17 @@ impl MailxCore {
             })
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
-            Ok::<_, AppError>((imap, smtp, ews))
+            Ok::<_, AppError>((imap, smtp, ews, graph))
         }))
         .await;
-        let (imap, smtp, ews) = match result {
+        let (imap, smtp, ews, graph) = match result {
             Ok(result) => result?,
             Err(VerificationControl::Invalidated) => {
                 return Err(AppError::new(ErrorCode::Conflict));
             }
             Err(reason) => {
                 let (imap, smtp) = interrupted(reason);
-                (imap, smtp, None)
+                (imap, smtp, None, None)
             }
         };
         Ok(AccountConnectionVerification {
@@ -537,6 +568,7 @@ impl MailxCore {
             imap,
             smtp,
             ews,
+            graph,
         })
     }
 
@@ -646,6 +678,41 @@ async fn verify_ews(
     match EwsClient::connect(route, endpoint, user, password).await {
         Ok(_) => ProtocolVerification::verified(),
         Err(error) => ews_failure(error),
+    }
+}
+
+async fn verify_graph(plan: &crate::accounts::sync_plan::GraphPlan) -> ProtocolVerification {
+    use crate::graph::{GraphClient, GraphError};
+    match GraphClient::from_plan(plan).verify_inbox().await {
+        Ok(()) => ProtocolVerification::verified(),
+        Err(GraphError::SignInRequired | GraphError::Authentication) => {
+            ProtocolVerification::failed(
+                ConnectionVerificationStage::Authentication,
+                ConnectionVerificationCode::Authentication,
+            )
+        }
+        Err(GraphError::Forbidden) => ProtocolVerification::failed(
+            ConnectionVerificationStage::Mailbox,
+            ConnectionVerificationCode::ProviderPolicy,
+        ),
+        Err(GraphError::Proxy) => ProtocolVerification::failed(
+            ConnectionVerificationStage::Connection,
+            ConnectionVerificationCode::Proxy,
+        ),
+        Err(GraphError::Timeout) => ProtocolVerification::failed(
+            ConnectionVerificationStage::Connection,
+            ConnectionVerificationCode::Timeout,
+        ),
+        Err(GraphError::Network | GraphError::RateLimited | GraphError::Server(_)) => {
+            ProtocolVerification::failed(
+                ConnectionVerificationStage::Connection,
+                ConnectionVerificationCode::Network,
+            )
+        }
+        Err(_) => ProtocolVerification::failed(
+            ConnectionVerificationStage::Mailbox,
+            ConnectionVerificationCode::Protocol,
+        ),
     }
 }
 fn ews_failure(error: EwsError) -> ProtocolVerification {

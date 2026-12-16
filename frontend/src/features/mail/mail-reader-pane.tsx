@@ -26,7 +26,7 @@ import type { AddressActions } from './address-popover'
 import type { BodyDownloadQueue } from './body-download-queue'
 import type { SavedThreadUiState, ThreadMode } from './conversation-state'
 import { ConversationView, type ActiveCardBody } from './conversation-view'
-import type { MoveMenu } from './email-menu-actions'
+import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import type { EmailSummaryState } from './summary/use-email-summary'
@@ -34,7 +34,7 @@ import type { EmailTranslation } from './translation/use-email-translation'
 import { canArchive } from './use-archive-email'
 import { useBodyEnvironment } from './use-body-environment'
 import { useCloseOnEscape } from './use-close-on-escape'
-import type { OpenedEmail } from './use-email-body'
+import { canRefetchEmailBody, type OpenedEmail } from './use-email-body'
 import { canSnoozeEmail } from './use-snooze-email'
 import type { VerificationCodes } from './use-verification-codes'
 
@@ -67,10 +67,10 @@ export type MailReaderPaneProps = {
   backButton?: Ref<HTMLButtonElement>
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
-  onRespond: (emailId: string, kind: 'reply' | 'replyAll' | 'forward', intent?: OpenIntent) => void
+  onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
   onDelete: (email: EmailSummary) => void
   onRemoveLocal: (email: EmailSummary) => void
-  onArchive: (email: EmailSummary, archive: boolean) => void
+  onArchive?: (email: EmailSummary, archive: boolean) => void
   onSnooze: (email: EmailSummary, until: Date) => void
   onUnsnooze: (email: EmailSummary) => void
   weekStartsOn?: WeekStartsOn
@@ -80,6 +80,8 @@ export type MailReaderPaneProps = {
   aiSummary?: EmailSummaryState
   verification?: VerificationCodes
   onAskAi?: () => void
+  onAskAiSelection?: (selection: string, targetEmail?: EmailSummary) => void
+  onSearchSelection?: (query: string) => void
   onOpenAiSettings?: () => void
   addressActions?: AddressActions
   onMailto?: (mailtoUrl: string, accountId?: string) => void
@@ -138,6 +140,8 @@ export function MailReaderPane({
   aiSummary,
   verification,
   onAskAi,
+  onAskAiSelection,
+  onSearchSelection,
   onOpenAiSettings,
   addressActions,
   onMailto,
@@ -202,6 +206,7 @@ export function MailReaderPane({
   const activeLocalOnly = activeSummary?.localOnly === true
   const activeArchivable = Boolean(activeSummary && !activeLocalOnly && canArchive(activeSummary, folders))
   const activeSnoozable = Boolean(activeSummary && !activeLocalOnly && canSnoozeEmail(activeSummary, folders))
+  const canRefetchActive = canRefetchEmailBody(activeSummary, accounts, folders)
 
   const lightPreview = useMemo(() => {
     if (!bodyDark || !activeSummary || !activeEmail?.body?.hasHtml) return undefined
@@ -262,6 +267,8 @@ export function MailReaderPane({
               actionItems={actionItems ?? undefined}
               threadControls={isThreadView || holdThreadChrome ? (threadControls ?? undefined) : undefined}
               lightPreview={lightPreview}
+              onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
+              refetchingBody={activeBody.refetching}
               pinnedRight={pinnedRight}
               report={report}
             />
@@ -322,6 +329,8 @@ export function MailReaderPane({
                 aiSummary={aiSummary}
                 verification={verification}
                 onAskAi={onAskAi}
+                onAskAiSelection={onAskAiSelection}
+                onSearchSelection={onSearchSelection}
                 onOpenAiSettings={onOpenAiSettings}
                 addressActions={addressActions}
                 onMailto={onMailto}
@@ -371,6 +380,9 @@ export function MailReaderPane({
                 error={opened ? activeBody.error : null}
                 downloading={activeBody.downloading}
                 onDownload={activeBody.onDownload}
+                onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
+                refetchingBody={activeBody.refetching}
+                bodyReloadVersion={activeBody.reloadVersion}
                 forceLight={activeSummary ? forceLightIds.has(activeSummary.id) : false}
                 onToggleForceLight={activeSummary ? () => toggleForceLight(activeSummary.id) : undefined}
                 onRespond={(kind, intent) => {
@@ -380,6 +392,8 @@ export function MailReaderPane({
                 translation={translation}
                 aiSummary={aiSummary}
                 onAskAi={onAskAi}
+                onAskAiSelection={onAskAiSelection ? (sel) => onAskAiSelection(sel, activeSummary ?? undefined) : undefined}
+                onSearchSelection={onSearchSelection}
                 onOpenAiSettings={onOpenAiSettings}
                 onDelete={onDelete}
                 moving={moving}

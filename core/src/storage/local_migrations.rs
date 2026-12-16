@@ -26,15 +26,15 @@ pub(crate) struct LocalKey {
 pub(crate) const LOCAL_KEYS: &[LocalKey] = &[
     LocalKey {
         key: "local.mail_rules",
-        version: 67,
+        version: MIGRATIONS.len() as u32 + 1,
     },
     LocalKey {
         key: "local.address_book",
-        version: 68,
+        version: MIGRATIONS.len() as u32 + 2,
     },
     LocalKey {
         key: "local.contact_groups",
-        version: 69,
+        version: MIGRATIONS.len() as u32 + 3,
     },
 ];
 

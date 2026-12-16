@@ -43,6 +43,8 @@ const FORBIDDEN_DESKTOP_ONLY_HOST_PREFIXES = ["server/src/", "mobile-ffi/src/"];
 export const FORBIDDEN_DESKTOP_ONLY_RPC_COMMANDS = new Set([
   "autostart_get",
   "autostart_set",
+  "default_mail_get",
+  "default_mail_set",
   "window_get_chrome",
   "window_perform",
   "window_set_theme",
@@ -76,7 +78,7 @@ export const UID_VALIDITY_ALLOWED_PREFIXES = [
 const BARE_MAIL_BACKEND_IDENTIFIER = /\bmail_backend\b/g;
 
 const UNAMBIGUOUS_BACKEND_LITERAL_USAGE =
-  /(?:==|!=)\s*"(?:imapSmtp|ews|pop3)"|"(?:imapSmtp|ews|pop3)"\s*(?:==|!=|=>|\|)|\|\s*"(?:imapSmtp|ews|pop3)"|\bmatches!\s*\([^;]*?"(?:imapSmtp|ews|pop3)"/g;
+  /(?:==|!=)\s*"(?:imapSmtp|ews|pop3|graph)"|"(?:imapSmtp|ews|pop3|graph)"\s*(?:==|!=|=>|\|)|\|\s*"(?:imapSmtp|ews|pop3|graph)"|\bmatches!\s*\([^;]*?"(?:imapSmtp|ews|pop3|graph)"/g;
 
 const LOCAL_BACKEND_LITERAL_USAGE =
   /(?:==|!=)\s*"local"|"local"\s*(?:==|!=)|\b(?:match|matches!)\b[^;{]*(?:backend|protocol_kind)[^{;]*\{?[\s\S]{0,200}?"local"/g;
@@ -88,7 +90,7 @@ const LOCAL_BACKEND_LITERAL_USAGE =
  * so this pattern applies to that file too.
  */
 const BACKEND_SQL_LITERAL_COMPARISON =
-  /(?:mail_backend|protocol_kind)\s*=\s*'(?:imapSmtp|ews|pop3|local)'/g;
+  /(?:mail_backend|protocol_kind)\s*=\s*'(?:imapSmtp|ews|pop3|graph|local)'/g;
 
 const RUST_CMP_OP = "(?:==|!=|>=|<=|(?<![=<>-])>(?![=>])|(?<![<>])<(?![=<>-]))";
 

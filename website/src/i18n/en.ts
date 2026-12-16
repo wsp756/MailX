@@ -13,7 +13,7 @@ const strings: Strings = {
     platforms: 'For macOS, Windows and Linux · Free and open source',
     screenshotAlt: 'The MailX window: mailboxes on the left, the inbox in the middle, the AI assistant on the right',
     providersTitle: 'Your mailbox is probably supported',
-    providers: ['Gmail', 'iCloud Mail', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ Mail', '163 Mail', '126 Mail', 'Yeah Mail', '139 Mail', 'Sina Mail', 'Feishu Mail', 'Lark Mail'],
+    providers: ['Gmail', 'iCloud Mail', 'Outlook', 'Microsoft 365', 'Exchange', 'QQ Mail', '163 Mail', '126 Mail', 'Yeah Mail', '139 Mail', 'Sina Mail', 'Feishu Mail', 'Lark Mail', 'Alibaba Cloud Mail', 'Alibaba Mail'],
     providersNote: 'Not listed? Most other mailboxes can be added by entering their server details.',
     featuresTitle: 'Email, made a little simpler',
     features: [
@@ -59,7 +59,7 @@ const strings: Strings = {
     others: 'Other systems',
     macos: { name: 'macOS', note: 'Notarized by Apple, so it opens right away.', arm: 'Apple silicon (M series)', intel: 'Intel', which: 'Not sure which one? Open the Apple menu → About This Mac and look at “Chip” or “Processor”.', homebrew: 'Or install with Homebrew:', copy: 'Copy', copied: 'Copied' },
     windows: { name: 'Windows', note: 'For 64-bit Windows. If a blue warning appears the first time, choose “More info” → “Run anyway”.', x64: 'x64 (Intel / AMD)', arm64: 'ARM64 (Snapdragon and others)', which: 'Not sure which one? Open Settings → System → About and look at “System type”.' },
-    linux: { name: 'Linux', note: 'The AppImage updates itself from inside the app; deb and rpm need each new version installed by hand.', ubuntuMinimum: 'On Ubuntu, use 24.04 or later.', x64: 'x64 (Intel / AMD)', arm64: 'ARM64', appimage: 'AppImage', deb: 'deb (Debian / Ubuntu)', rpm: 'rpm (Fedora / openSUSE)' },
+    linux: { name: 'Linux', note: 'The AppImage updates itself from inside the app; deb and rpm need each new version installed by hand.', minimum: 'Supports Ubuntu 22.04, Debian 12, Deepin 23, openKylin 2.0, or newer.', x64: 'x64 (Intel / AMD)', arm64: 'ARM64', appimage: 'AppImage', deb: 'deb (Debian / Ubuntu / Deepin)', rpm: 'rpm (Fedora / openSUSE)' },
     fallback: 'The latest version could not be read right now. Download it from GitHub instead.',
     allReleases: 'All versions',
     checksums: 'Checksums (SHA-256)',

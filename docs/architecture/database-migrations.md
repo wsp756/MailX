@@ -262,6 +262,28 @@ frontend/src/features/startup/
 
 `0067_openpgp_keys.sql` 新建三张 STRICT 表：`openpgp_keys(fingerprint, public_key, secret_key, secret_ref, imported_at, updated_at)` 以大写十六进制指纹为主键，`CHECK` 保证 `secret_key` 与 `secret_ref` 同时为空或同时存在；`openpgp_key_addresses(address, fingerprint)` 与 `openpgp_sender_keys(address, fingerprint, encrypt_by_default, sign_by_default, updated_at)`（两个默认值列为 0 / 1，默认 0）以外键引用 `openpgp_keys` 并 `ON DELETE CASCADE`，各有按指纹的索引。私钥以 OpenPGP S2K 加密保存，口令在系统凭据库，见 [OpenPGP](openpgp.md)。不改动已有表与数据。
 
+### 历史默认直连路由升级为跟随应用默认
+
+`0068_account_route_inherit.sql` 将升级前（尚无应用级网络路由设置时由界面默认写入的）`network_routes` 中 `kind = 'direct'` 的行一次性更新为 `'inherit'`，并将 `e2ee_sync_state.config_json` 中 `$.route.kind = 'direct'` 的同步传输路由一并更新为 `'inherit'`，与 `settings.json` 对旧版翻译、AI 路由的升级策略对齐。已配置自定义代理（`custom` / `proxy`）的账号与同步后端保持不变，不推进 `accounts.revision` 或 `network_routes.revision`，也不访问系统凭据库；迁移完成后用户新保存的 `'direct'`（保持直连）不会被再次覆盖。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### Microsoft Graph 连接、远端邮件映射与增量游标
+
+`0069_microsoft_graph.sql` 为 `MailBackend::Graph`（`accounts.protocol_kind = 'graph'`，`accounts.mail_backend` 写 `'imapSmtp'` 占位）新增三张 `STRICT` 侧表及一个索引，不重建 `accounts` 与 `messages`：
+
+- `graph_connections(account_id, base_url, auth_profile_id)`：保存 Microsoft Graph REST 根地址与 OAuth `auth_profiles` 引用，删除账号时随外键级联清理，复合外键 `(account_id, auth_profile_id)` 指向 `auth_profiles(account_id, id)`。
+- `graph_items(account_id, mailbox_source_id, folder_id, item_id, change_key, uid)` 与索引 `idx_graph_items_account_folder_uid`：将每个文件夹内的 Graph 远端消息 ID 映射为由 `folder_seq` 在 `PROXY_GENERATION` 下单调铸造的本地 `uid`；删除邮件后保留映射以免本地 UID 复用。
+- `graph_folder_cursors(folder_id, account_id, mailbox_source_id, delta_link, next_link, backfill_cutoff, updated_at)`：保存每个文件夹的增量 `@odata.deltaLink`、未完页的 `@odata.nextLink` 与历史回填边界；遇到 `410 Gone` / `syncStateNotFound` 时仅清零 `delta_link` / `next_link` 而不删除 `graph_items`。
+
+旧版已保存的 Microsoft OAuth IMAP/SMTP 账号（`microsoft-personal-v1` / `microsoft-work-v1`）保持原样继续工作；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 局部正文缓存
+
+`0070_partial_message_bodies.sql` 为 `message_bodies` 增加 `is_partial INTEGER NOT NULL DEFAULT 0 CHECK (is_partial IN (0, 1))`、`upgraded_from_sha256 TEXT` 与 `upgraded_from_size INTEGER`。已有正文保留为完整缓存，按需下载的局部正文标记为 `1`。当局部正文原地透明升级为完整缓存且净化 HTML 与链接未变时，记录升级前的局部哈希与大小（并同步迁移匹配的 `message_translations.raw_sha256`），避免当前已打开的阅读器 `BodyBinding` 或译文缓存失效；后续显式重拉会清空该字段。读取大附件、解密签名校验或导出原文等操作需要完整缓存时，会按[正文同步规则](mail-sync.md#已实现按需正文)补齐原文。
+
+### 账号特殊文件夹角色手动映射
+
+`0071_folder_role_overrides.sql` 为 `folders` 增加可空列 `detected_role TEXT CHECK (detected_role IS NULL OR detected_role IN ('inbox', 'sent', 'drafts', 'archive', 'junk', 'trash', 'other'))`，用既有 `origin = 'remote'` 文件夹的 `role` 一次性回填 `detected_role`，并新建 STRICT 侧表 `account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)`（主键 `(account_id, mailbox_source_id, role)`，`role` 限定为 `archive` / `sent` / `drafts` / `junk` / `trash`，`UNIQUE(account_id, mailbox_source_id, folder_id)` 防止同一文件夹同时持有多个手动覆盖，外键引用 `accounts(id)` 与 `folders(id)` 均 `ON DELETE CASCADE`）。每次文件夹列表同步（`replace_folders`）或离线调整映射后均在事务内按 `detected_role` 与 `account_folder_role_overrides` 重算生效的 `folders.role`，使已有同步、删除、清空、归档与已发送查询自动遵循手动映射；若被指定的远端文件夹在服务器上被删除，级联删除该覆盖行并自动回退至服务器自动识别结果。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

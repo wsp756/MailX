@@ -59,7 +59,8 @@ type BodyState = "missing" | "fetching" | "ready" | "failed";
 - `accountIds` 为 null 或省略时查询所有本地账号，空数组返回空结果；数组元素必须为有效 UUID。当前只有受信本地 UI 入口，未来 HTTP / MCP 再与宿主授权账号范围取交集。
 - `folderId` 指定本地文件夹 UUID；`folderRole` 在选定账号间按角色匹配，`inbox` 即统一收件箱。二者不能同时给出，否则返回 `validation`。
 - `excludeFolderRoles` 可省略（默认空数组，不排除），列出的角色所在文件夹不出现在结果中；侧栏“星标”用 `{ starred: true, archive: 'include', excludeFolderRoles: ['junk', 'trash'] }`。它只缩小结果，显式的 `folderRole` 不受影响；MCP 工具在未指定文件夹时也用它排除垃圾邮件与已删除。
-- “全部未读”沿用当前分组的 `accountIds`，不指定文件夹或角色，设置 `unread: true`、`excludeFolderRoles: ['junk', 'trash', 'drafts', 'sent']`，并显式将 `archive`、`snooze`、`blocked` 设为 `exclude`。搜索预览、列表和全选沿用该范围。批量已读仅提交选中的邮件 ID，不调用账号级全部已读。
+- 侧栏“未读”沿用当前分组（或展开选中的单个账号）的 `accountIds`，不指定文件夹或角色，设置 `unread: true`、`excludeFolderRoles: ['junk', 'trash', 'drafts', 'sent']`，并显式将 `archive`、`snooze`、`blocked` 设为 `exclude`。搜索预览、列表和全选沿用该范围。批量已读仅提交选中的邮件 ID，不调用账号级全部已读。
+- 跨目录查询（未指定 `folderId` 与 `folderRole`，且非仅延后）对所有 IMAP 账号自动排除 `\Flagged` / `\Starred` / `\Important` 虚拟镜像目录（不阻塞 `coverage.headersComplete`，点击单目录打开时按需同步）；对启用 `uses_overlapping_label_folders` 兼容能力的标签型 IMAP 账号（如 Gmail），在分页、游标与全选之前按同账号、同来源与非空 `Message-ID` 合并跨标签副本为 1 条（优先级：`inbox` > 自定义目录 > `\All` > `sent`，同级取最小文件夹 ID；全文搜索同时纳入 `terms` 命中以保留单副本正文命中；待删除窗口内的同 `Message-ID` 副本统一隐藏），本地标已读/星标与删除落盘同步更新同源兄弟副本且只发单次远端写回。
 - `unread=true` 仅未读，false 仅已读，null 不限；`keepIds`（可省略，默认空数组，最多 500 个有效邮件 ID，否则返回 `validation`，字段 `keepIds`）中的邮件不受 `unread` 限制，其他条件照常生效，用于“未读”视图里已打开的邮件读后仍留在列表，直到视图改变；`hasAttachment` 同样按 true / false / null 筛选。`starred` 按 true / false / null 筛选星标，核心 SQL 在分页前处理，本机已发送副本不带星标；标记写回见后文。
 - `text` 为本地全文搜索（[存储与搜索 5.1](../architecture/storage-search.md#51-本地全文搜索第一批已实现尚未手测)）：按 Unicode 空白拆词，所有词都须命中，双引号括起的部分作为整体；最多 16 个词、256 个字符，超出返回 `validation`（字段 `text`）；空白文本视为不限。检索主题、人员（发件人、收件人、抄送的名字与地址）、预览、已缓存正文（每封最多 64 KiB）与附件名，全角 ASCII 与半角互相匹配；不少于 3 个字符的词用 FTS5 trigram，少于 3 个字符的词退回参数化 LIKE；用户文本不作为 SQL 或 FTS 表达式执行，不调用服务商搜索。`EmailSummary.matchSnippet` 为命中片段 `SnippetSegment[] | null`（`{ text, hit }` 纯文本分段，无 HTML，仅在正文或附件名命中时给出），`coverage.indexedBodies` 为作用域内已收进索引的正文数。
 - `fromAddress` 只列发件地址等于它的邮件，不区分大小写（ASCII 小写，与 SQLite `lower()` 一致）；去除首尾空白后须非空、不超过 320 个字符、含 `@` 且无控制字符，否则返回 `validation`（字段 `fromAddress`）。本机已发送副本按入队时冻结的信封发件地址匹配。只按完整地址匹配，不按域名，也不合并同一个人的多个地址。
@@ -86,7 +87,7 @@ type EmailPage = {
 };
 ```
 
-`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、hasAttachment、bodyState、previewState、offlineState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed；`offlineState` 为只读派生属性 `offlineReady | headersOnly | bodyUnavailable`（`bodyState=ready` 恒为 `offlineReady`，不受渲染截断 `EmailBody.truncated` 影响；远端仍关联且可按需拉取或重试为 `headersOnly`；永久失败 `tooLarge`/`corrupt`、代际失效 `stale` 或已脱离远端但未缓存正文为 `bodyUnavailable`，不再触发自动下载或展示重试按钮）；`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
+`EmailSummary` 包含 id、accountId、folderId、subject、from、preview、receivedAt、isRead、isStarred、hasAttachment、bodyState、previewState、offlineState、pendingChanges。`preview` 为纯文本前 200 个 Unicode 字符，尚无时为空；`previewState` 为 missing / ready / failed：ready 表示 `preview` 已就绪（来自正文下载或列表预览的部分抓取，完整正文的摘要总是覆盖部分抓取的结果），failed 表示已取到邮件开头但没有可显示文字，不再自动重试，missing 表示尚未取过（含临时失败）；`bodyState` 为 missing / fetching / ready / failed；`offlineState` 为只读派生属性 `offlineReady | headersOnly | bodyUnavailable`（`bodyState=ready` 且 `is_partial=0` 时为 `offlineReady`，不受渲染截断 `EmailBody.truncated` 影响；`bodyState=ready` 但 `is_partial=1` 的按需局部缓存在远端仍关联时为 `headersOnly`、已脱离远端时为 `bodyUnavailable`，待补齐完整原文后转为 `offlineReady`；未就绪但远端仍关联且可按需拉取或重试为 `headersOnly`；永久失败 `tooLarge`/`corrupt`、代际失效 `stale` 或已脱离远端但未缓存正文为 `bodyUnavailable`，不再触发自动下载或展示重试按钮）；`pendingChanges=false`，`isRead` / `isStarred` 来自服务器的 Seen / Flagged；附件标志来自 MIME 结构，不表示附件内容已缓存。缺主题保持空字符串，由 UI 显示“（无主题）”。
 
 已发送副本（发信设计第 9 节，已实现，macOS 用户手测通过）：`EmailSummary` 新增 `to`（`EmailRecipients { addresses, total }`，最多 3 个地址与总数；已发送角色文件夹的列表行据此显示“致：收件人”）与 `localOnly`（本机已发送副本为 true）。本机副本的 `id` 为 `local-sent:<outbox id>`，恒为已读、无星标、`bodyState=ready`、`pendingChanges=false`；`emails_get`、正文准备、附件保存、回复与转发按 ID 前缀改从快照读取；`emails_fetch_body` 直接返回已就绪，`emails_request_previews` 忽略本机副本，`emails_set_flag` 对其返回 `validation`。本机副本的收件人 `name` 为空。没有已发送角色文件夹的账号不返回本机副本。新增 `outbox_remove_local_copy { emailId }` → `ApiResult<null>`（仅主窗口）：写入 `deleted_locally_at` 并释放快照，不影响服务器，重复调用无副作用；ID 必须是 `local-sent:` 加小写标准 UUID，否则 `validation`（字段 `emailId`），不是可移除的本机副本时 `notFound`。移除成功后宿主向主窗口发出 `mailx://sent-copies` 事件（`SentCopiesChanged { accountId }`），显示已发送的列表据此重新获取。
 
@@ -111,7 +112,7 @@ type EmailPage = {
 
 | MailxClient 方法 | Tauri 命令与参数 | 成功结果 |
 | --- | --- | --- |
-| `fetchBody(emailId)` | `emails_fetch_body`，`{ emailId }` | 最新 `EmailDetail` |
+| `fetchBody(emailId, options?)` | `emails_fetch_body`，`{ emailId, force?: boolean }` | 最新 `EmailDetail`；`force: true` 时仅对支持按需正文的远端关联邮件（IMAP / EWS）重新向服务器拉取原文，若已有本机 `ready` 正文则重拉失败时保持本机正文不变，仅在本次返回 DTO 上附带瞬时 `bodyFailure` |
 | `requestPreviews(emailIds)` | `emails_request_previews`，`{ emailIds: string[] }`（仅 main 窗口） | null；立即返回，结果经 `mailx://email-previews` 推送 |
 | `onEmailPreviews(listener)` | `mailx://email-previews`，`{ items: [{ emailId, preview, previewState }] }` | 取消监听函数 |
 | `onInboxBodiesCached(listener)`（桌面可选） | `mailx://inbox-bodies-cached`，`string[]`（仅 main 窗口） | 取消监听函数；正文已写入本机缓存的邮件 ID，用于刷新列表和详情 |
@@ -122,7 +123,11 @@ type EmailPage = {
 | `imageStatus(emailId, documentToken)` | `emails_image_status`，`{ emailId, documentToken }` | `RemoteImageStatus[]`：`{ index, group, role, loading, error }`；仅含当前获准文档中已尝试的远程图片 |
 | `retryImages(emailId, documentToken)` | `emails_retry_images`，`{ emailId, documentToken }` | `{ documentToken }`，复用成功图片、清理失败状态、撤销旧令牌 |
 | `bodyLinks(emailId, documentToken)` | `emails_body_links`，`{ emailId, documentToken }` | `{ documentToken, links: [{ emailId, index, url }] }` |
-| `bodyImagePreview({ emailId, documentToken, source })`（桌面可选） | `emails_preview_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | 经过栅格解码校验的静态图像二进制响应（`ArrayBuffer`），`source` 为 `part` / `partIndex` / `remote`；远程图复核文档授权、远程图片策略与屏蔽状态 |
+| `bodyImagePreview({ emailId, documentToken, source })`（桌面可选） | `emails_preview_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | 经过栅格解码校验的静态图像二进制响应（`ArrayBuffer`），`source` 为 `part` / `partIndex` / `remote` / `data`；远程图复核文档授权、远程图片策略与屏蔽状态 |
+| `copyBodyImage({ emailId, documentToken, source })`（桌面可选） | `emails_copy_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | `null`；复核文档令牌与图片策略后解码受限 RGBA8 位图写入系统剪贴板 |
+| `saveBodyImage({ emailId, documentToken, source })`（桌面可选） | `emails_save_body_image`，`{ emailId, documentToken, source }`（仅 main 窗口） | `AttachmentSaveOutcome`；始终弹出系统原生保存对话框（预填推断文件名与校验后扩展名），原子写入并返回不透明 `revealToken` |
+| `copyBodyImageUrl({ emailId, documentToken, index })`（桌面可选） | `emails_copy_body_image_url`，`{ emailId, documentToken, index }`（仅 main 窗口） | `null`；仅从本地净化缓存解析指定远程图片槽位的原始 `http(s)` 地址并写入系统剪贴板，不发起网络请求（拦截占位块亦可用） |
+| `copyText(text)`（桌面可选） | `clipboard_write_text`，`{ text }`（仅 main 窗口） | `null`；将纯文本（非空且不超过 2 MiB）写入系统剪贴板 |
 | `attachmentImagePreview(emailId, attachmentId)`（桌面可选） | `attachments_preview_image`，`{ emailId, attachmentId }`（仅 main 窗口） | 经过栅格解码校验的静态 JPEG/PNG 图像二进制响应（`ArrayBuffer`），拒绝 SVG、HTML 与脚本伪装文件 |
 | `requestLink(identity)` | `links_request`，`{ emailId, index, documentToken }` | null；旧编号兼容入口，生产模式拒绝 |
 | `openLink(grant)` | `links_open`，`{ emailId, index, documentToken, requestId }` | null |
@@ -148,7 +153,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 草稿 HTML 由核心把已有受限格式转换为发信 HTML，再经过阅读端净化与资源绑定；正文在 opaque sandbox 内显示，不进入具有 IPC 权限的 DOM。预览保留标题、强调、列表、引用、对齐、固定色板和本地 `cid:` 图片，按正文主题设置显示；不加载远程图片。内嵌图片通过同一令牌下的图片资源读取，`inline_image_preview` 仍仅向写信窗口开放。普通附件在正文外只显示元数据，继续编辑和删除仍由主窗口工具栏提供；此读取流程不修改草稿或触发发送。
 
-`mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。右键正文链接（或对聚焦链接按上下文菜单键）时，正文静态宿主脚本阻止 WebView 原生菜单并通知主窗口在点击位置弹出“打开链接 / 复制链接”（存在文本选区时附带“复制”）；主窗口仅提交 `{ emailId, index, documentToken }` 给 `links_copy` 或 `links_open_context`，由宿主重新核验活跃绑定并限制 http / https / mailto 后写入系统剪贴板或交由系统打开，不把内部 `mailx-body` 地址与文档令牌写入剪贴板。右键命中 L1 识别高亮（`/action/`）时不提供链接操作。悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
+`mailx://link-request` 载荷为 `{ emailId, index, url, documentToken, requestId }`。点击正文原位置的链接时，原生导航回调先取消 WebView 跳转，再产生受控事件；WebView2 保留协议 204 后备路径。UI 只接受当前已加载、可见文档的事件，立即提交身份与一次性 requestId 给 links_open，不提交 URL，不再显示编号列表或逐次确认弹窗。右键正文任意位置（或按上下文菜单键）时，正文静态宿主脚本一律阻止 WebView 原生菜单，并向主窗口上报 `{ x, y, selection, link, image, blockedRemoteIndex }`（纯坐标、选区文本与槽位索引，绝不传递 `documentToken`、`emailId` 或外部图片 URL）；主窗口据此弹出统一的 `BodyContextMenu`（主窗口纯文本回退正文与 OpenPGP 解密纯文本亦经 `PlainBodySurface` 接入同一套菜单）：命中文本选区、链接、图片（支持 `<a><img></a>` 复合命中与受阻远程图片占位块）时对象操作置顶、底部精简保留回复/全部回复/转发，空白处展示阅读辅助（全选、加载远程图片、翻译、深色模式浅色原稿、重新获取正文）与常用邮件操作（不含发件人管理项；草稿预览仅展示文档与对象操作）。链接与图片操作均仅向宿主提交 `{ emailId, documentToken, ... }` 索引，由宿主复核活跃绑定后再写入系统剪贴板、交由系统打开或弹出原生另存为对话框，绝不向剪贴板泄露内部 `mailx-body` 地址与文档令牌。右键命中 L1 识别高亮（`/action/`）时不提供网页链接操作，可在对应条目就绪时提供“添加到日历或待办…”。点击“全选”时主窗口向 iframe 发送 `mailx:body-select-all` 并在正文容器内选中全部文本。悬停通过链接 title 显示真实地址。重复事件、切换邮件、隐藏或文档意外重载后的旧事件均被丢弃。旧编号接口保留内部兼容，生产模式返回空列表且拒绝 links_request。
 
 远程图片策略来自 `settings.security.remoteImages`：`ask`（默认）、`automatic`、`never`，配合同节下的 `trustedImageSenders`（小写精确邮箱数组，最多 500 项）与 `trustedImageDomains`（去前导 `@` 的小写域名数组，最多 500 项）。`ask` 下，若发件人未处于本机屏蔽且命中发件人或域名白名单则直接放行；否则在 HTML 正文上方显示单行提示，拆分按钮主操作「加载图片」只授权当前打开，下拉提供「始终信任该发件人 / 始终信任该域名」（须先成功保存设置再放行）；关闭仅隐藏本次提示，重新打开重新询问。`never` 与本机已屏蔽发件人始终拦截且不显示提示。CID 和已验证 data 图片不受策略影响。prepare 的 loadRemoteImages 默认 false，只有可信主窗口可提交；never 即使收到 true 仍不放行。图片协议每次检查当前策略和文档授权，仅当设置收紧（如切换为 `never`、由 `automatic` 收紧或移除白名单条目）时撤销已有授权。
 
@@ -165,6 +170,11 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `createAccount(request)` | `accounts_create`，`{ request: { requestId, config } }` | `AccountService::create` | `Account` |
 | `updateConnection(request)` | `accounts_update_connection`，`{ request: { accountId, expectedRevision, connection, confirmAuthoritativeDestroy?, localFolderSourcePolicy? } }` | `AccountService::update_connection` | `Account` |
 | `updateProfile(request)` | `accounts_update_profile`，`{ request: { accountId, profile } }` | `AccountService::update_profile` | `Account` |
+| `updateAccountRoute(request)` | `accounts_update_route`，`{ request: { accountId, expectedRevision, route } }` | `AccountService::update_route` | `Account`（适用于全部非本地账号，含 OAuth2、IMAP/SMTP、POP3、Exchange；推进 `revision` 与 `routeRevision` 并立即重启同步与发件任务） |
+| `networkProxyPassword()` | `network_proxy_password`，`{}` | `MailxCore::network_proxy_password` | `NetworkProxyPasswordState { configured }` |
+| `setNetworkProxyPassword(password)` | `network_set_proxy_password`，`{ password }` | `MailxCore::set_network_proxy_password` | `NetworkProxyPasswordState { configured }`（存入 `mailx/network/proxy-password`，递增 `defaultRouteRevision` 并重启继承默认路由的账号） |
+| `removeNetworkProxyPassword()` | `network_remove_proxy_password`，`{}` | `MailxCore::remove_network_proxy_password` | `NetworkProxyPasswordState { configured }` |
+| `testNetworkRoute(request)` | `network_test_route`，`{ request: NetworkRouteTestInput }` | `MailxCore::test_network_route` | `NetworkRouteTestResult`（向 `github.com:443` 分步探测系统静态代理或自定义 SOCKS5 / HTTP CONNECT 代理连通性，返回检测到的非敏感系统代理摘要、各阶段状态 / 耗时与分类错误，不回显凭据或代理原始响应头） |
 
 账号分两部分，各自一个修改请求，生命周期不同：
 
@@ -232,7 +242,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 | `attachments_add { request: { draftId, expectedRevision } }`、`attachments_remove { request: { draftId, attachmentId, expectedRevision } }` | 是（主窗口内写信） | 仅自己的草稿 | 见下一行说明 |
 | `attachments_add_dropped { request: { draftId, expectedRevision, dropId, placement } }` | 是（内嵌写信） | 仅自己的草稿 | 请求里没有本地路径：`attachments_add` 由宿主打开系统多选对话框（取消返回 `null`），`attachments_add_dropped` 认领宿主收到的系统文件拖放（见下方 `composer://files-dropped`）：`dropId` 必须是该窗口最近一次已松手的拖放，否则返回 `null`；`placement` 为 `attachment` 或 `inline`，返回 `{ draft, inserted, attachedInstead }`，`inline` 时正文拒收的图片（`unsupportedImage`）改为附件并计入 `attachedInstead`。`attachments_add` 返回最新 `Draft`；均已入队的草稿返回 `draftLocked`，revision 不符返回 `conflict`，超限返回 `attachmentTooLarge` / `tooManyAttachments` |
 | `attachments_policy { accountId }` | 是 | 是 | 返回 `AttachmentPolicy { maxTotalBytes, maxCount, serverLimitMb }`；`serverLimitMb` 只是提示，核心在添加与入队时仍然裁决 |
-| `drafts_create { request }`、`drafts_create_from { request }`、`drafts_list { accountId? }` | 是 | 否 | 创建在 main 完成；`drafts_create` 由宿主读取 `compose.defaultAccountId` 传给核心；`drafts_create_from` 由宿主读取当前 `effectiveLocale` 生成引用头 |
+| `drafts_create { request }`、`drafts_create_from { request }`、`drafts_list { accountId? }` | 是 | 否 | 创建在 main 完成；`drafts_create` 由宿主读取 `compose.defaultAccountId` 传给核心；`drafts_create_from` 由宿主读取当前 `effectiveLocale` 生成引用头；`CreateDraftFromRequest` 可选带 `quotedText`（仅 `reply` / `replyAll`、非空白且不超过 1 MB），传入时仅引用所选纯文本片段并纳入幂等指纹 |
 | `outbox_queue_send { draftId, expectedRevision, clientMutationId, scheduledAt? }` | 是（主窗口内写信，任意草稿） | 仅自己的草稿 | 宿主读取 `compose.undoSendSeconds`（携带 `scheduledAt` 时直接以该时间作为 `notBefore`，不叠加撤销窗口）；主体按窗口为 `MainWindow` 或 `Composer`，核心两者都接受 |
 | `outbox_list { accountId?, includeAll? }`、`outbox_get { id }`、`outbox_cancel { id }`、`outbox_retry_now { id }`、`outbox_send_now { id }` | 是 | 否 | `outbox_send_now` 仅作用于 `queued` 项：清除 `scheduledAt`、改写冻结快照 `Date` 头为当前时间并唤醒立即发送（`sending` 返回 `alreadySending`） |
 | `outbox_delete { id }` → `ApiResult<null>` | 是 | 否 | 删除未发出的 `queued` 或活跃 `failed` 项（含定时发送），连同草稿、快照及该草稿的其他 `failed` / `canceled` 项；已开始发送报 `alreadySending`，草稿已重新入队报 `draftLocked`，已被新发送取代的旧失败项或其他状态报 `conflict`，不存在报 `notFound` |
@@ -250,11 +260,11 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令 | 说明 |
 | --- | --- |
-| `inline_images_add { request: { draftId, expectedRevision } }` | 宿主打开只列 PNG / JPEG / GIF / WebP 的系统对话框（可多选），取消返回 `null`；成功返回 `{ draft, inserted: InlineImage[] }`，`InlineImage { attachmentId, contentId, fileName }` 按选择顺序排列，前端据此在光标处插入 `cid:` 图片。整批在一个事务内写入，任一文件不合格则整批不存 |
+| `inline_images_add { request: { draftId, expectedRevision } }` | 宿主打开只列 PNG / JPEG / GIF / WebP / AVIF / BMP / ICO 的系统对话框（可多选），取消返回 `null`；成功返回 `{ draft, inserted: InlineImage[] }`，`InlineImage { attachmentId, contentId, fileName }` 按选择顺序排列，前端据此在光标处插入 `cid:` 图片。整批在一个事务内写入，任一文件不合格则整批不存 |
 | `inline_images_add_bytes` | 粘贴用。请求体为一张图片的原始字节；请求头 `x-mailx-draft-id`、`x-mailx-expected-revision`（十进制）、`x-mailx-file-name`（百分号编码的 UTF-8）。返回同上（`inserted` 只有一项）；缺少或无效请求头、JSON 请求体返回 `validation`（字段 `request`） |
-| `inline_image_preview { draftId, attachmentId }` | 只读，直接返回原始字节响应（不走 `ApiResult` 包装）：核心校验并转码后的预览图（GIF / WebP 为静态 PNG），不返回发出用的原始字节；失败时以序列化的 `AppError` 拒绝，找不到或不是内嵌图片为 `notFound` |
+| `inline_image_preview { draftId, attachmentId }` | 只读，直接返回原始字节响应（不走 `ApiResult` 包装）：核心校验后的原生格式预览图，失败时以序列化的 `AppError` 拒绝，找不到或不是内嵌图片为 `notFound` |
 
-- 只接受 PNG、JPEG、GIF、WebP（按文件头判断），其余格式、APNG、边长超过 8192 像素与解码失败返回 `unsupportedImage`；修订号、锁定与超限沿用 `conflict`、`draftLocked`、`attachmentTooLarge` / `tooManyAttachments`。
+- 接受 PNG（含 APNG）、JPEG、GIF、WebP、AVIF、BMP、ICO（按文件头判断），其余格式（如 SVG、TIFF）、单边超过 32,768 像素或总像素超过 3,600 万以及结构损坏返回 `unsupportedImage`；修订号、锁定与超限沿用 `conflict`、`draftLocked`、`attachmentTooLarge` / `tooManyAttachments`。
 - `DraftAttachmentSummary` 增加 `inline: boolean` 与 `contentId: string | null`（内嵌图片的 Content-ID，不带尖括号；普通附件为 `false` / `null`）；附件栏只列 `inline: false` 的项，合计大小仍包含内嵌图片。
 - 新增附件或内嵌图片时，核心在同一事务里删除已保存正文未引用的内嵌图片；前端在每次新增前先保存正文。
 - 草稿 `bodyHtml` 白名单放行 `<img src="cid:…" alt width height>`，`src` 只认 `<32 位小写十六进制>@<域名>` 的 Content-ID 格式，其他图片仍被去掉。
@@ -270,7 +280,7 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 - `signatures_list` 返回 `SignaturesState`；`Signature` 包含 `id`、`name`、`bodyHtml`（已清洗的 HTML fragment）、`bodyText`（只读派生的纯文本）、`editorMode`（始终返回，`"visual"` 或 `"source"`）、`images`（`SignatureImage[]`）、`isDefault`、`createdAt`、`updatedAt`。
 - `signatures_save { request: SaveSignatureRequest }` 创建（`id` 为 `null`）或更新签名。`SaveSignatureRequest` 包含 `id`（可选）、`name`、`bodyHtml`、`editorMode`（可选，省略时更新保留原值、新建 `visual`，避免旧客户端降级源码签名）、`stagedImages`（`StagedSignatureImage[]`）。核心按 `editorMode` 应用对应 profile（`visual` 用写信白名单，`source` 用签名 profile），只保留 `bodyHtml` 引用的图片。签名内容不超过 256 KiB，最多 10 张内嵌图片、总计 5 MiB，全局最多 50 个签名。错误字段：`signature.id`、`signature.name`、`signature.bodyHtml`、`signatures.limit`；超过图片数量返回 `tooManyAttachments`，超过单张或总大小返回 `attachmentTooLarge`。
-- `signatures_add_image` 打开系统文件选择（可多选，取消返回 `null`），返回 `StagedSignatureImage[]`；`signatures_add_image_bytes` 接收粘贴字节（请求头 `x-mailx-file-name`，百分号编码的 UTF-8），返回单个 `StagedSignatureImage { id, fileName, mediaType, size, contentId, blobHash }`。只接受 PNG / JPEG / GIF / WebP，单张不超过 5 MiB，边长不超过 8192 像素；校验失败返回 `unsupportedImage`、`attachmentTooLarge`。
+- `signatures_add_image` 打开系统文件选择（可多选，取消返回 `null`），返回 `StagedSignatureImage[]`；`signatures_add_image_bytes` 接收粘贴字节（请求头 `x-mailx-file-name`，百分号编码的 UTF-8），返回单个 `StagedSignatureImage { id, fileName, mediaType, size, contentId, blobHash }`。接受 PNG（含 APNG）/ JPEG / GIF / WebP / AVIF / BMP / ICO，单张不超过 5 MiB，单边不超过 32,768 像素且总像素不超过 3,600 万；文件超过 5 MiB 返回 `attachmentTooLarge`，格式不受支持、尺寸超限或结构损坏返回 `unsupportedImage`。
 - `drafts_apply_signature` 把草稿签名块替换为指定签名（`null` 移除签名），同一事务更新正文与 revision；`conflict` / `draftLocked` 与模板切换相同。
 - 草稿 `bodyHtml` 中签名块格式为 `<div data-mailx-signature="UUID" data-mailx-signature-mode="source|visual">...</div>`；`mode` 属性告知前端与核心该块用哪套 profile。可视化签名块可编辑，源码签名块在写信区只读、整块可删除。保存草稿时，核心对源码块 inner HTML 应用签名 profile（表格、受控内联样式），对块外严格；发出时剥离 `data-mailx-*` 并给源码块包装 `white-space:normal`。签名块删除后，存储的 `editorMode` 兜底使旧草稿保留表格。
 
@@ -290,7 +300,13 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 
 | 命令与参数 | 结果 |
 | --- | --- |
-| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_list`，`{ accountId }` | `Folder[]`：该账号当前服务器身份（`mailboxSourceId`）下的文件夹，含 `parentId` 层级、生效角色、`origin`（`remote` 服务器文件夹 / `local` 本地文件夹）、`selectable`（`false` 对应 IMAP `\Noselect` 分组）、可选 `noInferiors`（不可创建子文件夹）、`systemProtected`（如 Gmail `[Gmail]` 命名空间等受保护系统分组）、`virtualSummary`（`\All` / `\Flagged` / `\Important` 等虚拟汇总目录，不显示目录未读数且不计入父目录与账号总未读数）、`onDemandSync`（`\Flagged` / `\Important` 等纯镜像目录，跳过后台自动轮询并在直接打开时按需同步）、`roleOverridden`（是否由用户手动指定特殊文件夹角色）、`countsKnown` 与未读 / 总数；countsKnown=false 时计数未知 |
+| `folders_create`，`{ accountId, name, parentId? }` | `Folder`：在本地容器或远端账号（IMAP / Exchange EWS / Microsoft Graph）下新建文件夹，可选嵌套在 `parentId` 下；本地文件夹离线即时完成，IMAP 走 RFC 3501 modified UTF-7 `CREATE`（遇 `INBOX.` 个人前缀按需回退）并尽力 `SUBSCRIBE`，EWS 走 `CreateFolder`（`IPF.Note`），Microsoft Graph 走 `POST /me/mailFolders`（或 `/childFolders`）并初始化 `folder_seq`。POP3、`noInferiors` 或受保护命名空间返回 `unsupported`，重名返回 `folderAlreadyExists`，非法名称或含分隔符返回 `validation`（`folder.name` / `folder.delimiter`） |
+| `folders_rename`，`{ folderId, name }` | `Folder`：就地重命名用户创建的本机或远端（IMAP / EWS / Microsoft Graph）文件夹，保留 `folders.id`、正文缓存、同步游标、标签、翻译、摘要与待写回记录，并同步改写子树的 IMAP `remote_name` 前缀（Graph 走 `PATCH /me/mailFolders/{id}`）；系统角色文件夹、`INBOX` 与受保护命名空间返回 `unsupported`，重名返回 `folderAlreadyExists` |
+| `folders_delete`，`{ folderId, strategy }` | `FolderDeletion { folderId, deletedFolderIds, movedMessages, trashFolderId }`：按 `strategy`（`moveToTrash` / `permanent`）删除用户创建的本机或远端（IMAP / EWS / Microsoft Graph）文件夹子树（最深子目录优先）。`moveToTrash` 下标准 IMAP 会经 `UID SEARCH ALL` 将全量服务器邮件（含超过 30 天未缓存的历史邮件）移入 `Trash` 后再 `DELETE`，Graph 会先将子树全部服务器邮件按 20 条分批 `$batch` `POST /me/messages/{id}/move` 移入 `deleteditems` 再执行 `DELETE /me/mailFolders/{id}`，Gmail 则按兼容层仅删除标签而不误删“所有邮件”；系统角色文件夹、受保护命名空间或存在正在执行的写回任务时拒绝 |
+| `folders_empty`，`{ folderId }` | `FolderEmptyOutcome { folderId, deletedCount }`：永久清空本机废纸篓（含本机容器与 POP3 本机废纸篓）或远端（IMAP / EWS / Microsoft Graph）废纸篓 / 垃圾邮件文件夹，并回收本机正文 blob 与搜索索引。IMAP 要求服务器声明 `UIDPLUS`（经 `UID SEARCH ALL` 分批 `UID STORE +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE`，绝不使用裸 `EXPUNGE` 或 `CLOSE`），EWS 走 `EmptyFolder`（`HardDelete`，保留 `ews_items` 映射避免重用本地 UID），Graph 走分页枚举 + 20 条分批 `/$batch` `DELETE /me/messages/{id}`（含 `429`/`503` 重试与逐条回退，清空 `graph_folder_cursors` 游标并保留 `graph_items`）；非废纸篓 / 垃圾邮件文件夹或无 `UIDPLUS` 返回 `unsupported` |
+| `folders_role_overrides_get`，`{ accountId }` | `AccountFolderRoles { accountId, roles: FolderRoleEntry[] }`：读取该账号 5 个可手动映射角色（`archive` / `sent` / `drafts` / `junk` / `trash`）的当前生效、自动识别与手动覆盖文件夹 ID；POP3 与本机容器返回 `unsupported` |
+| `folders_role_overrides_set`，`{ accountId, role, folderId? }` | `AccountFolderRoles`：离线保存或清除（`folderId = null`）指定特殊角色的文件夹映射，在同一事务内按 `detected_role` 与覆盖表重算 `folders.role`（覆盖时将原自动识别持有者降级为 `other`）并刷新未读角标；拒绝 `inbox`/`other`、不可选文件夹、收件箱、虚拟镜像目录与非远端文件夹（`unsupported`） |
 | `folders_create_local`，`{ name, parentId? }` | `Folder`：在本机容器中新建文件夹，首次调用会创建容器（不写凭证、连接或路由）。`parentId` 须为同容器内可选的本机文件夹；同父级重名（不区分大小写）、空名或名称过长返回 `validation`，父级不存在返回 `notFound` |
 | `folders_rename_local`，`{ folderId, name }` | `Folder`：重命名用户创建的本机文件夹；结构性「已删除」返回 `unsupported`，名称规则与新建相同 |
 | `folders_delete_local`，`{ folderId }` | `LocalFolderDeletion`：删除本机文件夹及其子文件夹，邮件在同一事务内移入本机「已删除」，保持 `messages.id` 不变并从目标 `folder_seq` 重铸 `uid`；只有清空「已删除」才永久删除。结构性「已删除」、没有可用「已删除」或对远端文件夹调用时返回 `unsupported`；删除或移动已在进行时返回 `alreadyDeleting` / `alreadyMoving` |
@@ -329,6 +345,17 @@ HTML、原始 MIME、凭证及文件路径不经 IPC 返回。
 `general.downloadDirectory`（默认 `null`）与 `general.askDownloadLocation`（默认 `true`）控制附件保存位置：`downloadDirectory` 仅能由主窗口通过宿主原生目录选择器命令 `settings_pick_download_directory` / `settings_clear_download_directory` 修改，常规 `settings_update` 补丁携带的该字段会被核心忽略；首次设定目录时自动将 `askDownloadLocation` 置为 `false`，替换目录保留原偏好，清除目录则恢复 `true`。旧文件缺少或类型非法时独立恢复为默认值。这是设置文件扩展，无邮件数据库迁移。
 
 `general.silentStart` 默认 false，属于已有设置快照与事件协议。关闭自启动后保留该偏好但不生效；手动打开显示窗口。静默仅适用于收到固定登录启动标记、系统启动项启用且后台恢复入口可用的本次启动。平台机制、外部系统限制与路径变化见[桌面生命周期](../architecture/desktop-lifecycle.md#登录自动启动与静默启动)。
+
+### 桌面默认邮件应用（`mailto:`）
+
+| MailxClient | Tauri IPC | 返回 |
+| --- | --- | --- |
+| `getDefaultMailClient()` | `default_mail_get`，无参数 | `{ isDefault: boolean, available: boolean, opensSystemSettings: boolean }` |
+| `setDefaultMailClient()` | `default_mail_set`，无参数 | 同形快照（Windows 侧打开系统默认应用设置页后重读） |
+
+仅本地可信 main 窗口可调用，composer / 正文 / MCP 均不可访问；不要求邮件核心 Ready。输入拒绝额外字段，不接受调用方传入路径或命令。开发构建、浏览器预览和 `MAILX_DATA_DIR` 隔离配置返回 `available=false, isDefault=false`，调用修改返回 `unsupported`。读取或修改失败统一返回受控错误 `storageUnavailable`、`field: "defaultMail"`，不暴露原生错误或本机路径。
+
+外部系统唤起的 `mailto:` URL 在桌面宿主入口（冷启动 argv、单实例二次唤起、macOS `RunEvent::Opened`）统一过滤与限量缓存，并按 RFC 6068 规则（`mailx_core::parse_mailto_url`，与前端 `mailto.ts` 共享测试向量，忽略 `attach` 等危险参数）预填草稿；当 `compose.openMode` 为 `window` 时直接创建草稿并打开独立写信窗口而不拉起后台主窗口，发件账号仅从可发信账号（`Account::can_send()`）中按默认账号 / 最近发信 / 首个可发信顺序解析；无可用发信账号或链接非法时回退唤醒主窗口并提示用户。
 
 ### 应用偏好设置
 
@@ -626,7 +653,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 - **先显示、后执行。** 调用成功时邮件已出现在目标文件夹（列表、计数、详情中的 `folderId` 都是目标），`emailId` 不变；服务器移动在 `undoUntil`（调用后 5 秒）之后由写回任务执行。
 - **目标。** 同一账号、同一邮箱来源中可选的文件夹，不能是草稿角色，也不能是邮件当前所在的文件夹；否则 `validation`，目标不存在为 `notFound`。
-- **服务器文件夹与本地文件夹。** 目标是服务器文件夹时，账号必须能移动服务器邮件，Exchange 账号返回 `unsupported`。目标是本账号自己的本地文件夹（本机容器的文件夹，或 POP3 账号的本地「已发送」「已删除」）时立即移动，不排队：在同一事务内从目标 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`，把 `sync_link_state` 置为 `detached`，更新两个文件夹的计数，并按需写入 `pop3_uidl_state.deleted_locally_at`。此时返回 `undoable = false`，`undoUntil` 为执行时刻，前端不显示撤销。IMAP / Exchange 账号的本地文件夹（若有残留）返回 `unsupported`。
+- **服务器文件夹与本地文件夹。** 目标是服务器文件夹时，账号必须支持服务器移动（IMAP、Exchange EWS、Microsoft Graph）。目标是本账号自己的本地文件夹（本机容器的文件夹，或 POP3 账号的本地「已发送」「已删除」）时立即移动，不排队：在同一事务内从目标 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`，把 `sync_link_state` 置为 `detached`，更新两个文件夹的计数，并按需写入 `pop3_uidl_state.deleted_locally_at`。此时返回 `undoable = false`，`undoUntil` 为执行时刻，前端不显示撤销。IMAP / Exchange / Graph 账号的本地文件夹（若有残留）返回 `unsupported`。
 - **POP3 移回收件箱。** POP3 账号没有服务器文件夹，唯一的服务器文件夹是远端 Inbox；目标为该账号远端 Inbox 时走专门的恢复路径，立即完成、不排队：从 Inbox 的 `folder_seq` 重铸 `uid`（`uid_validity = 1`），保持 `messages.id`、正文、会话与搜索索引，重算两个文件夹的计数。`pop3_uidl_state` 中该邮件的行处于 `seen` / `fetched` / `body_skipped` 时清空 `deleted_locally_at` 并恢复 `linked`（下一轮与后续同步不重复拉取）；`delete_pending` 回退为 `fetched` 并恢复 `linked`；`delete_issued` / `deleted` / `gone` 或无账本行时保持 `detached`，邮件只在本地，`serverCopiesGone` 计入这些邮件的数量。POP3 的其它远端目标返回 `unsupported`。本机容器没有收件箱，不提供该动作。
 - **输入。** `emailIds` 去重后 1 到 500 个，否则 `validation`；任一邮件不可见、正在删除或移动时整批 `notFound`（非 partial）；邮件不属于目标的账号为 `validation`。partial 语义同删除。服务器移动还会拒绝来自旧 `uid_validity` 世代的邮件；本地移动不依赖游标。
 - **撤销。** `undoable = true` 时，执行开始前可整批撤销；开始后返回 `alreadyMoving`；已完成或已退回返回 `notFound`。服务器执行后不能撤销（后续规划）。本地移动没有撤销窗口。
@@ -641,7 +668,7 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 - **正文完整。** 源正文未缓存时先抓齐整封 RFC 5322 MIME 再复制；抓取失败整批返回错误且不落库。目标必须是可选的本机文件夹（不能是「已删除」），否则 `validation`；源已在同一本机容器时为 `unsupported`，应改用「移动到…」。
 - **可选删除原信。** `deleteOriginal: true` 时复制成功后按删除流程把原邮件移入各自账号的「已删除」，返回的 `deletion` 带 `batchId`、`undoUntil` 与 `permanent`，撤销窗口内可用 `emails_undo_delete`；原邮件已在「已删除」时整批返回 `confirmationRequired`（那是永久删除，需要单独确认），复制也不会发生。
 - **两个独立入口。** 右键菜单、阅读区工具栏与多选工具栏分别列出「移动到…」与「保存到本地文件夹…」，本机容器内的邮件只提供移动。
-- **Web 宿主 HTTP 端点。** `folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
+- **Web 宿主 HTTP 端点。** `folders_create`、`folders_rename`、`folders_delete`、`folders_empty`、`folders_role_overrides_get`、`folders_role_overrides_set`、`folders_create_local`、`folders_rename_local`、`folders_delete_local`、`emails_save_to_local` 与 `local_import_undo` 经 `/api/v1/rpc/{command}` 走共享 `mailx-host-rpc`；文件导入导出由 `mailx-server` 的 3 个专用端点承担（需已登录会话，写接口校验 `Origin` 与 `X-CSRF-Token`，跨租户与不存在资源统一返回 HTTP 404）：
 
 | 端点 | 方法与输入 | 成功响应与边界 |
 | --- | --- | --- |
@@ -655,7 +682,8 @@ MailxClient 额外表达 `hostUnavailable`（普通浏览器无桌面宿主）�
 
 - **范围。** 只有收件箱角色（`inbox`）文件夹中的可见邮件可归档；已删除、垃圾邮件、已发送、草稿、其他文件夹和本机已发送副本（`localOnly`）不可归档。服务器上角色为 `archive` 的文件夹是普通文件夹，与本机归档无关。
 - **输入。** `emailIds` 去重后为 1 到 500 个，否则 `validation`；任一邮件不是可归档的可见收件箱邮件（含不存在、已删除墓碑、来自旧 UID 世代），整批返回 `notFound` 且不改任何状态。重复归档已归档的邮件不报错。
-- **列表。** `EmailListQuery.archive`：`exclude` 隐藏已归档，`only` 只列已归档，`include` 两者都列；缺省时除全文搜索外等同 `exclude`，搜索缺省为 `include`。因此收件箱视图和“全部收件箱”不含已归档邮件，侧栏“更多 → 归档”（标题“全部已归档”）用 `{ folderRole: 'inbox', archive: 'only' }`，单个账号（顶部展开后的子行或账号下的“已归档”）再加 `accountIds`。`EmailSummary.archived` 标记已归档邮件；按 id 打开详情不受影响。
+- **列表。** `EmailListQuery.archive`：`exclude` 隐藏已归档，`only` 只列已归档，`include` 两者都列；缺省时除全文搜索外等同 `exclude`，搜索缺省为 `include`。因此收件箱视图不含已归档邮件，侧栏“更多 → 归档”默认打开本机视图，用 `{ folderRole: 'inbox', archive: 'only' }`，单个账号（顶部展开后的子行或账号下的“已归档”）再加 `accountIds`。`EmailSummary.archived` 标记已归档邮件；按 id 打开详情不受影响。
+- **服务器归档视图。** 当前分组与所选账号范围内有远端账号（IMAP 或 EWS）的可选远端 `archive` 文件夹时提供本机 / 服务器切换（列表标题保持“已归档”不变）。服务器视图使用 `folderRole: 'archive'`，`accountIds` 只列有上述文件夹的远端账号，空集不扩大为全部账号。列表、搜索预览、分页和全选沿用普通文件夹的 `archive` 过滤规则，不传 `only`。目录成功刷新后若不再有符合条件的文件夹，回到本机视图。侧栏归档入口的未读数和全部标为已读仍只针对本机归档。
 - **未读数。** `Folder.unreadCount` 对收件箱是服务器未读数减去本机已归档的未读邮件（不低于 0），在读取文件夹时计算，库中仍保存服务器原值，同步更新不会丢掉这个扣减。`Folder.archivedCount` / `archivedUnreadCount` 是该收件箱已归档邮件总数 / 未读数，供“已归档”视图使用；非收件箱为 0。
 - **身份。** 归档按账号、邮箱来源和 `Message-ID` 头记录，UIDVALIDITY 重置后重建的邮件仍是已归档；没有 `Message-ID` 的邮件按本地 id 记录，重置后会回到收件箱。账号换了邮箱来源时不继承旧记录。共用同一 `Message-ID` 的两封收件箱邮件会一起视为已归档；邮件被别处移出收件箱后不再归入任何收件箱视图，若之后带同一 `Message-ID` 回到收件箱，会显示为已归档。
 - 前端归档立即生效，Toast 提供“撤销”（即取消归档）；见[邮件同步](../architecture/mail-sync.md#已实现本地归档仅本机自动测试覆盖经-macos-用户手测)。
@@ -904,7 +932,7 @@ type AiCatalogProvider = { id: string; name: string; protocol: AiProtocol; baseU
 type AiProviderIcon = { mimeType: "image/svg+xml"; data: string }; // data 为 SVG 文本的 base64
 ```
 
-- 翻译与 AI 共用代理路由类型 `ServiceRoute`（原名 `TranslationRoute`，JSON 形状不变）。
+- 翻译、AI 与同步与备份共用 `ServiceRoute`（`{ kind: "inherit" } | { kind: "direct" } | { kind: "proxy", proxyKind, host, port, username }`，默认 `inherit` 跟随 `AppSettings.network.route`）。应用默认网络路由为 `AppSettings.network`（`{ route: { kind: "system" } | { kind: "direct" } | { kind: "custom", proxyKind, host, port, username, imageProxyDns } }`），经 `settings_update` 修改后立即生效；E2EE 同步类别新增默认关闭的 `E2eeSyncCategories.networkRoutes`。
 - 密钥必须是可打印 ASCII，最长 4096 字节，可以为空（本机 Ollama、LM Studio、Magpie 不需要）；接口地址只接受带主机的 `http` / `https`，不带账号、查询参数或片段；名称 1–64 字符。校验失败返回 `validation`，错误中不含密钥原值。密钥存入 `SecretStore` 的 `mailx/ai/<connectionId>/api-key`，代理密码为 `mailx/ai/proxy-password`。
 - 图标 `data` 只能作为 CSS 遮罩使用，不能插入为标记。
 - 服务商返回的原文不传给界面，只返回固定错误码：`aiNotConfigured`（连接不存在）、`aiKeyRejected`（401 / 403）、`aiQuotaExceeded`（402）、`aiModelNotFound`（测试调用 404）、`aiRateLimited`（429）、`aiRequestRejected`（其他 3xx / 4xx，含不跟随的重定向）、`aiUnavailable`（5xx）、`aiNetwork`、`aiProxy`（代理失败，不回退直连）、`aiTimeout`、`aiInvalidResponse`。
@@ -1188,7 +1216,7 @@ Linux 使用 Tauri / tao 的 Unity LauncherEntry 实现：需要系统能加载 
 
 ### 收发连接诊断与服务商帮助
 
-`sina`、`feishu`、`lark` 是使用既有 `password/shared` 的 IMAP/SMTP 预设，不是新的认证或连接类型。新浪免费邮在新建时按 `sina.com` / `sina.cn` 选择各自明确登记的端点；飞书中国版（`feishu`）和国际版 Lark（`lark`）由用户显式选择，分别连接 `imap.feishu.cn` / `smtp.feishu.cn` 和 `imap.larksuite.com` / `smtp.larksuite.com`，不从企业邮箱地址推导服务商，也不跨服务重试。端口均为 993 / 465 隐式 TLS。各地址和凭证要求见[接入评估](../reference/mail-provider-preset-candidates.md)。验证和保存使用同一份表单配置；重开已保存账号不会重新套用预设。
+`sina`、`feishu`、`lark`、`aliyun`、`aliyun-qiye` 均是使用既有 `password/shared` 的 IMAP/SMTP 预设，不是新的认证或连接类型。新浪免费邮在新建时按 `sina.com` / `sina.cn` 选择各自明确登记的端点；飞书中国版（`feishu`）和国际版 Lark（`lark`）由用户显式选择，分别连接 `imap.feishu.cn` / `smtp.feishu.cn` 和 `imap.larksuite.com` / `smtp.larksuite.com`，不从企业邮箱地址推导服务商，也不跨服务重试；阿里云邮箱（`aliyun`）精确匹配 `@aliyun.com` 并预填 `imap.aliyun.com` / `smtp.aliyun.com`，阿里企业邮箱（`aliyun-qiye`）接受企业自定义域名并默认预填 `imap.qiye.aliyun.com` / `smtp.qiye.aliyun.com`（允许用户在高级设置修改为区域或旧版节点）。端口均为 993 / 465 隐式 TLS。各地址和凭证要求见[接入评估](../reference/mail-provider-preset-candidates.md)。验证和保存使用同一份表单配置；重开已保存账号不会重新套用预设。
 
 QQ / Foxmail 使用 `providerId=qq`，网易 163 / 126 / yeah.net 分别使用 `netease163` / `netease126` / `neteaseYeah`，均复用既有 `password/shared` 认证。预设只为新账号填充端点：QQ 为 `imap.qq.com:993`、`smtp.qq.com:465`；网易分别为 `imap.163.com:993` / `smtp.163.com:465`、`imap.126.com:993` / `smtp.126.com:465`、`imap.yeah.net:993` / `smtp.yeah.net:465`，均为隐式 TLS。默认登录名为本次完整邮箱地址，授权码作为密码类秘密处理。已保存的端点、独立用户名、路由与凭证不会被预设覆盖；`providerId` 不授予新端点信任。原通用配置账号不自动迁移，VIP、企业及其他网易域名不套用这三个免费邮箱预设。
 

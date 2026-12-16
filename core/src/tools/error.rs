@@ -33,7 +33,7 @@ pub enum ToolErrorCode {
     AlreadySending,
     AttachmentTooLarge,
     TooManyAttachments,
-    /// Not a still PNG, JPEG, GIF or WebP image.
+    /// Not a supported inline image format (`PNG`, `JPEG`, `GIF`, `WebP`, `AVIF`, `BMP`, `ICO`).
     UnsupportedImage,
     FileUnavailable,
     FileWriteFailed,
@@ -65,7 +65,9 @@ impl ToolErrorCode {
             Self::AlreadySending => "Sending has already started and cannot be canceled.",
             Self::AttachmentTooLarge => "The attachments exceed the allowed size.",
             Self::TooManyAttachments => "The draft has too many attachments.",
-            Self::UnsupportedImage => "Only still PNG, JPEG, GIF and WebP images can be used here.",
+            Self::UnsupportedImage => {
+                "Only PNG/APNG, JPEG, GIF, WebP, AVIF, BMP and ICO images can be used here."
+            }
             Self::FileUnavailable => "The attachment file could not be read.",
             Self::FileWriteFailed => "The attachment could not be exported.",
             Self::Unavailable => "MailX is temporarily unavailable. Try again later.",
@@ -115,7 +117,12 @@ impl From<AppError> for ToolError {
     /// carry text that is not meant for a model.
     fn from(error: AppError) -> Self {
         match error.code {
-            ErrorCode::Conflict => Self::new(ToolErrorCode::Conflict),
+            ErrorCode::Conflict | ErrorCode::FolderAlreadyExists => {
+                Self::new(ToolErrorCode::Conflict)
+            }
+            ErrorCode::Unsupported | ErrorCode::FolderRejected => {
+                Self::new(ToolErrorCode::InvalidInput)
+            }
             ErrorCode::DraftLocked => Self::new(ToolErrorCode::DraftLocked),
             ErrorCode::SenderUnavailable => Self::invalid(
                 "senderAddress",
@@ -135,13 +142,26 @@ impl From<AppError> for ToolError {
             }
             ErrorCode::NotFound => Self::new(ToolErrorCode::NotFound),
             ErrorCode::BodyNotCached => Self::new(ToolErrorCode::BodyNotCached),
+            ErrorCode::BodyFetchFailed => Self::new(ToolErrorCode::DownloadFailed),
             ErrorCode::Forbidden => Self::new(ToolErrorCode::NotPermitted),
             ErrorCode::StorageUnavailable
             | ErrorCode::StorageIncompatible
             | ErrorCode::CoreNotReady
             | ErrorCode::AlreadyOpen
             | ErrorCode::SecretStoreLocked
-            | ErrorCode::SecretStoreUnavailable => Self::new(ToolErrorCode::Unavailable),
+            | ErrorCode::SecretStoreUnavailable
+            | ErrorCode::Network
+            | ErrorCode::Proxy
+            | ErrorCode::Tls
+            | ErrorCode::Certificate
+            | ErrorCode::Timeout
+            | ErrorCode::Authentication
+            | ErrorCode::SignInRequired
+            | ErrorCode::ProviderPolicy
+            | ErrorCode::CredentialUntrusted
+            | ErrorCode::CredentialMissing
+            | ErrorCode::Protocol
+            | ErrorCode::FolderUnavailable => Self::new(ToolErrorCode::Unavailable),
             _ => Self::new(ToolErrorCode::Internal),
         }
     }

@@ -8,11 +8,18 @@ use super::{AccountService, validate_uuid};
 use crate::error::{AppError, ErrorCode};
 use crate::imap::{ImapLogin, ProtocolCredential};
 use crate::mail::render::Rendered;
-use crate::mail::{Folder, LocalFolderDeletion};
+use crate::mail::{
+    AccountFolderRoles, DeleteFolderStrategy, Folder, FolderDeletion, FolderEmptyOutcome,
+    FolderRole, LocalFolderDeletion,
+};
 use crate::net::{NetRoute, ProxyRoute};
 use crate::secrets::SecretStoreError;
 use crate::smtp::{SmtpLogin, SmtpPlan};
 use crate::storage::bodies::StoredBlob;
+use crate::storage::folders::{
+    FolderLocation, RemoteFolderCreatePlan, RemoteFolderDeletePlan, RemoteFolderEmptyPlan,
+    RemoteFolderRenamePlan,
+};
 use crate::storage::import_export::{LocalExportRow, LocalImportOutcome};
 use crate::storage::proxy_endpoint;
 use crate::sync::folders::FolderRecord;
@@ -39,6 +46,18 @@ impl SyncIdentity {
     pub(crate) fn is_pop3(&self) -> bool {
         self.backend == super::backend::MailBackend::Pop3
     }
+
+    pub(crate) fn is_graph(&self) -> bool {
+        self.backend == super::backend::MailBackend::Graph
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct GraphPlan {
+    pub mailbox_source_id: String,
+    pub base_url: url::Url,
+    pub credential: ProtocolCredential,
+    pub route: NetRoute,
 }
 
 #[derive(Debug)]
@@ -65,6 +84,9 @@ pub(crate) enum SubmitPlan {
     Ews {
         plan: EwsPlan,
         saved_folder: Option<String>,
+    },
+    Graph {
+        plan: GraphPlan,
     },
 }
 
@@ -177,6 +199,37 @@ impl AccountService {
         }))
     }
 
+    pub(crate) fn graph_plan(&self, account_id: &str) -> Result<Option<GraphPlan>, PlanError> {
+        let snapshot = self.storage.load(account_id)?;
+        let account = &snapshot.account;
+        if !account.connection.is_graph() {
+            return Ok(None);
+        }
+        let base_url_str = snapshot
+            .graph_base_url
+            .as_deref()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        let base_url = url::Url::parse(base_url_str)
+            .map_err(|_| AppError::new(ErrorCode::StorageIncompatible))?;
+        let endpoint = TrustEndpoint::graph(&base_url, &account.email_address);
+        let profile = snapshot
+            .profile(&account.authentication.receive().id)
+            .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
+        if profile.trust(&endpoint) != CredentialTrust::Trusted {
+            return Err(PlanError::CredentialUntrusted);
+        }
+        let credential =
+            self.protocol_credential_with_graph(profile, account, Some(base_url_str))?;
+        let mut route = self.image_route(account_id)?;
+        route.image_proxy_dns = false;
+        Ok(Some(GraphPlan {
+            mailbox_source_id: account.mailbox_source_id.clone(),
+            base_url,
+            credential,
+            route,
+        }))
+    }
+
     pub(crate) fn submit_plan(
         &self,
         account_id: &str,
@@ -196,6 +249,8 @@ impl AccountService {
         } else if let Some(plan) = self.ews_plan(account_id)? {
             let saved_folder = self.storage.ews_saved_folder(account_id, item_id)?;
             Ok(SubmitPlan::Ews { plan, saved_folder })
+        } else if let Some(plan) = self.graph_plan(account_id)? {
+            Ok(SubmitPlan::Graph { plan })
         } else {
             Ok(SubmitPlan::Smtp {
                 plan: self.smtp_plan(account_id)?,
@@ -301,8 +356,8 @@ impl AccountService {
         let snapshot = self.storage.load(account_id)?;
         let account = &snapshot.account;
         let route = match &account.route {
-            // The application default route is direct until a default proxy setting exists.
-            RouteConfig::Direct | RouteConfig::Inherit => NetRoute::default(),
+            RouteConfig::Direct => NetRoute::default(),
+            RouteConfig::Inherit => self.resolve_default_net_route(true)?,
             RouteConfig::Custom {
                 proxy_kind,
                 host,
@@ -338,6 +393,7 @@ impl AccountService {
                         port: *port,
                         auth,
                     }),
+                    ..NetRoute::default()
                 }
             }
         };
@@ -401,6 +457,146 @@ impl AccountService {
     ) -> Result<LocalFolderDeletion, AppError> {
         validate_uuid(folder_id, "folderId")?;
         self.storage.delete_local_folder(folder_id)
+    }
+
+    pub(crate) fn folder_location(&self, folder_id: &str) -> Result<FolderLocation, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.folder_location(folder_id)
+    }
+
+    pub(crate) fn delete_local_folder_with_strategy(
+        &mut self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<FolderDeletion, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .delete_local_folder_with_strategy(folder_id, strategy)
+    }
+
+    pub(crate) fn empty_local_folder(
+        &mut self,
+        folder_id: &str,
+    ) -> Result<(String, FolderEmptyOutcome), AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.empty_local_folder(folder_id)
+    }
+
+    pub(crate) fn prepare_remote_folder_create(
+        &self,
+        account_id: &str,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<RemoteFolderCreatePlan, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage
+            .prepare_remote_folder_create(account_id, name, parent_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_created_remote_folder(
+        &mut self,
+        account_id: &str,
+        mailbox_source_id: &str,
+        parent_id: Option<&str>,
+        remote_name: &str,
+        display_name: &str,
+        delimiter: Option<&str>,
+        backend: super::backend::MailBackend,
+    ) -> Result<Folder, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(parent_id) = parent_id {
+            validate_uuid(parent_id, "parentId")?;
+        }
+        self.storage.commit_created_remote_folder(
+            account_id,
+            mailbox_source_id,
+            parent_id,
+            remote_name,
+            display_name,
+            delimiter,
+            backend,
+        )
+    }
+
+    pub(crate) fn prepare_remote_folder_rename(
+        &self,
+        folder_id: &str,
+        new_name: &str,
+    ) -> Result<RemoteFolderRenamePlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .prepare_remote_folder_rename(folder_id, new_name)
+    }
+
+    pub(crate) fn commit_renamed_remote_folder(
+        &mut self,
+        plan: &RemoteFolderRenamePlan,
+        observed_uid_validity: Option<u32>,
+    ) -> Result<Folder, AppError> {
+        self.storage
+            .commit_renamed_remote_folder(plan, observed_uid_validity)
+    }
+
+    pub(crate) fn prepare_remote_folder_delete(
+        &self,
+        folder_id: &str,
+        strategy: DeleteFolderStrategy,
+    ) -> Result<RemoteFolderDeletePlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage
+            .prepare_remote_folder_delete(folder_id, strategy)
+    }
+
+    pub(crate) fn commit_deleted_remote_folder_subtree(
+        &mut self,
+        plan: &RemoteFolderDeletePlan,
+        moved_messages: u32,
+    ) -> Result<FolderDeletion, AppError> {
+        self.storage
+            .commit_deleted_remote_folder_subtree(plan, moved_messages)
+    }
+
+    pub(crate) fn prepare_remote_folder_empty(
+        &self,
+        folder_id: &str,
+    ) -> Result<RemoteFolderEmptyPlan, AppError> {
+        validate_uuid(folder_id, "folderId")?;
+        self.storage.prepare_remote_folder_empty(folder_id)
+    }
+
+    pub(crate) fn commit_emptied_remote_folder(
+        &mut self,
+        plan: &RemoteFolderEmptyPlan,
+        server_deleted_count: u32,
+    ) -> Result<FolderEmptyOutcome, AppError> {
+        self.storage
+            .commit_emptied_remote_folder(plan, server_deleted_count)
+    }
+
+    pub(crate) fn folder_role_overrides(
+        &self,
+        account_id: &str,
+    ) -> Result<AccountFolderRoles, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        self.storage.folder_role_overrides(account_id)
+    }
+
+    pub(crate) fn set_folder_role_override(
+        &mut self,
+        account_id: &str,
+        role: FolderRole,
+        folder_id: Option<&str>,
+    ) -> Result<AccountFolderRoles, AppError> {
+        validate_uuid(account_id, "accountId")?;
+        if let Some(folder_id) = folder_id {
+            validate_uuid(folder_id, "folderId")?;
+        }
+        self.storage
+            .set_folder_role_override(account_id, role, folder_id)
     }
 
     /// Copies messages into a local folder; bodies must already be cached.

@@ -28,7 +28,11 @@ Both sign in through your browser, so MailX never sees your password:
 - Choose **Outlook** for a personal `@outlook.com`, `@hotmail.com` or `@live.com` address.
 - Choose **Microsoft 365** for a work or school address.
 
-Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. If MailX cannot open the mailbox, check that personal Outlook has client access turned on, or ask your organization's administrator whether third-party mail apps are allowed.
+Click **Sign in in browser**, finish signing in on Microsoft's page, then return to MailX, give the mailbox a name and click **Done**. You do not need to enable extra client toggles in Outlook web settings, and personal vs. work/school accounts are recognized automatically; new accounts follow MailX's application default network setting (including your system proxy). If MailX cannot open the mailbox:
+
+- For a personal Outlook account, make sure the Microsoft account has an active Outlook mailbox and check `account.live.com/activity` in case a recent sign-in needs confirmation.
+- If you use a proxy or VPN, make sure your network can reach Microsoft's sign-in and mail services.
+- For a work or school account, ask your organization's administrator to approve MailX's mail access.
 
 </details>
 
@@ -80,6 +84,17 @@ If Feishu or Lark hosts your company mailbox, choose **Feishu Mail (China)** or 
 1. Ask your administrator to allow third-party mail clients.
 2. In the Feishu or Lark desktop app, open **Settings → Mail → Third-party email client login** and generate a device-specific password.
 3. Enter your full member email address and that password in MailX.
+
+</details>
+
+<details>
+<summary><strong>Alibaba Cloud Mail / Alibaba Mail (Enterprise)</strong></summary>
+
+Choose **Alibaba Cloud Mail** for an `@aliyun.com` address, or **Alibaba Mail (Enterprise)** for a custom organization domain hosted by Alibaba Mail:
+
+1. Sign in to webmail (`mail.aliyun.com` or `qiye.aliyun.com`) and make sure client access is enabled (for enterprise accounts, your administrator must allow third-party mail clients).
+2. If **third-party client security password** is turned on or enforced, open **Settings → Account & Security → Account Security** in webmail and generate a 16-character security password.
+3. Enter your full email address and password in MailX (use the 16-character security password when enabled). If your enterprise tenant uses Hong Kong, Singapore, or legacy `mxhichina.com` servers, update the hosts in **Advanced settings**.
 
 </details>
 

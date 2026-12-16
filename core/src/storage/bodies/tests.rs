@@ -143,9 +143,15 @@ fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
         .root
         .join(&reference.sha256[..2])
         .join(&reference.sha256);
-    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    let modified = SystemTime::now() - std::time::Duration::from_secs(600);
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
     assert_eq!(blobs.clone().put(raw).unwrap(), reference);
-    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    assert!(fs::metadata(&path).unwrap().modified().unwrap() > modified);
     assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
 
     fs::write(&path, b"changed").unwrap();
@@ -286,6 +292,40 @@ fn commit_is_atomic_and_preview_counts_unicode_characters() {
             .sanitizer_version,
         SANITIZER_VERSION
     );
+}
+
+#[test]
+fn partial_body_marker_defaults_off_and_full_replacement_clears_it() {
+    let (_directory, mut store, identity) = fixture();
+    let partial = store.blobs.put(b"synthetic partial MIME").unwrap();
+    assert!(store.body_begin(&identity).unwrap());
+    assert!(
+        store
+            .body_commit_download(&identity, &partial, &rendered("partial"), true)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(cached.is_partial);
+    assert!(store.body_is_partial(&identity).unwrap());
+
+    let complete = store.blobs.put(b"synthetic complete MIME").unwrap();
+    assert!(
+        store
+            .body_commit_download(&identity, &complete, &rendered("complete"), false)
+            .unwrap()
+    );
+    let cached = store.body_cache(&identity).unwrap().unwrap();
+    assert!(!cached.is_partial);
+    assert!(!store.body_is_partial(&identity).unwrap());
+    let retired: i64 = store
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM blob_retirements WHERE raw_sha256 = ?1",
+            [&partial.sha256],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(retired, 1);
 }
 
 #[test]

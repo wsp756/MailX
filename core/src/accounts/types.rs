@@ -173,6 +173,13 @@ pub enum Pop3Backend {
     Pop3,
 }
 
+/// Microsoft Graph REST API (HTTPS + OAuth2) has no synthetic mail ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub enum GraphBackend {
+    #[serde(rename = "graph")]
+    Graph,
+}
+
 /// The local container has no server, credentials or proxy of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub enum LocalBackend {
@@ -181,13 +188,17 @@ pub enum LocalBackend {
 }
 
 /// The legacy IMAP/SMTP wire shape stays unchanged, including in recovery
-/// journals. Exchange has an explicit discriminator and no synthetic mail ports.
+/// journals. Exchange and Microsoft Graph have explicit discriminators and no
+/// synthetic mail ports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum MailConnection {
     Ews {
         backend: EwsBackend,
         ews: EwsConnectionConfig,
+    },
+    Graph {
+        backend: GraphBackend,
     },
     Local {
         backend: LocalBackend,
@@ -220,7 +231,7 @@ impl MailConnection {
             Self::Pop3 { smtp, .. } => smtp
                 .as_ref()
                 .ok_or_else(|| crate::AppError::new(crate::ErrorCode::Unsupported)),
-            Self::Ews { .. } | Self::Local { .. } => {
+            Self::Ews { .. } | Self::Graph { .. } | Self::Local { .. } => {
                 Err(crate::AppError::new(crate::ErrorCode::Unsupported))
             }
         }
@@ -229,28 +240,32 @@ impl MailConnection {
     pub fn imap_smtp_mut(&mut self) -> Option<(&mut ConnectionConfig, &mut ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
+            Self::Ews { .. } | Self::Graph { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
         }
     }
 
     pub fn imap_smtp(&self) -> Option<(&ConnectionConfig, &ConnectionConfig)> {
         match self {
             Self::ImapSmtp { imap, smtp } => Some((imap, smtp)),
-            Self::Ews { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
+            Self::Ews { .. } | Self::Graph { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
         }
     }
 
     pub fn ews(&self) -> Option<&EwsConnectionConfig> {
         match self {
             Self::Ews { ews, .. } => Some(ews),
-            Self::ImapSmtp { .. } | Self::Local { .. } | Self::Pop3 { .. } => None,
+            Self::ImapSmtp { .. } | Self::Graph { .. } | Self::Local { .. } | Self::Pop3 { .. } => {
+                None
+            }
         }
     }
 
     pub fn pop3(&self) -> Option<&Pop3Connection> {
         match self {
             Self::Pop3 { pop3, .. } => Some(pop3),
-            Self::Ews { .. } | Self::Local { .. } | Self::ImapSmtp { .. } => None,
+            Self::Ews { .. } | Self::Graph { .. } | Self::Local { .. } | Self::ImapSmtp { .. } => {
+                None
+            }
         }
     }
 
@@ -258,9 +273,14 @@ impl MailConnection {
         self.backend() == MailBackend::Ews
     }
 
+    pub fn is_graph(&self) -> bool {
+        self.backend() == MailBackend::Graph
+    }
+
     pub fn backend(&self) -> MailBackend {
         match self {
             Self::Ews { .. } => MailBackend::Ews,
+            Self::Graph { .. } => MailBackend::Graph,
             Self::Local { .. } => MailBackend::Local,
             Self::Pop3 { .. } => MailBackend::Pop3,
             Self::ImapSmtp { .. } => MailBackend::ImapSmtp,
@@ -536,6 +556,18 @@ pub struct UpdateProfileRequest {
     pub profile: AccountProfileInput,
 }
 
+/// Replaces only the network route of an existing non-local account without
+/// modifying mail credentials or server endpoints. Advances `revision` and
+/// `route_revision`, and works uniformly for OAuth2, IMAP/SMTP, POP3 and EWS.
+#[derive(Clone, Debug, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateAccountRouteRequest {
+    pub account_id: String,
+    #[ts(type = "number")]
+    pub expected_revision: u32,
+    pub route: RouteInput,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CredentialTrust {
@@ -744,6 +776,7 @@ pub(crate) struct AccountIdentity {
     pub id: String,
     pub display_name: String,
     pub email_address: String,
+    pub can_send: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -789,7 +822,9 @@ impl Account {
     /// receive-only unless the user configured an SMTP server beside them.
     pub fn can_send(&self) -> bool {
         match &self.connection {
-            MailConnection::ImapSmtp { .. } | MailConnection::Ews { .. } => true,
+            MailConnection::ImapSmtp { .. }
+            | MailConnection::Ews { .. }
+            | MailConnection::Graph { .. } => true,
             MailConnection::Pop3 { smtp, .. } => smtp.is_some(),
             MailConnection::Local { .. } => false,
         }

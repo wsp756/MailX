@@ -12,7 +12,7 @@
 <br />
 [![QQ 群: 1138217299](https://img.shields.io/badge/QQ%20%E7%BE%A4-1138217299-EB1923?style=flat-square&labelColor=1f1f22&logo=qq&logoColor=white)](https://qm.qq.com/cgi-bin/qm/qr?k=JfCPgFID_a8pNhHt0PzKquApQippCvja&jump_from=webapi&authKey=KOzWMJX8g6iKKoSgEgH45G/JN0qgKW7bV8xAlxIugNcCjFHvV9oYyBrDXG09Wa2n)
 [![Discord: Join](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&labelColor=1f1f22&logo=discord&logoColor=white)](https://discord.gg/QqDvZ4yDGV)
-[![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do)
+[![LINUX DO: Community](https://img.shields.io/badge/LINUX%20DO-Community-1C7ED6?style=flat-square&labelColor=1f1f22)](https://linux.do/t/topic/3360423/1)
 <br />
 [![AtomGit](https://atomgit.com/GuqierMcl/MailX/star/new_badge.svg)](https://atomgit.com/GuqierMcl/MailX)
 
@@ -73,10 +73,10 @@
 
 ## 支持的邮箱
 
-以下邮箱服务已通过兼容性与收发测试，服务器配置会自动填好：
+MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动填好：
 
 - **浏览器登录（OAuth）：** Outlook、Microsoft 365
-- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱
+- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -92,9 +92,10 @@
   <img src="frontend/src/assets/providers/sina-mail.png" alt="新浪免费邮箱" height="28">
   <img src="frontend/src/assets/providers/feishu.png" alt="飞书邮箱" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark 邮箱" height="28">
+  <img src="frontend/src/assets/providers/alimail.png" alt="阿里邮箱" height="28">
 </p>
 
-Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱
+Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱
 
 不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 
@@ -113,7 +114,7 @@ Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器
 | Linux（x64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-x64`） |
 | Linux（ARM64） | `.AppImage`、`.deb` 或 `.rpm`（`linux-arm64`） |
 
-Windows ARM64 与 Linux 安装包以各版本的发布文件为准。从提供 ARM64 安装包的版本起，Ubuntu 上两种架构均请使用 24.04 或更新版本。
+Windows ARM64 与 Linux 安装包以各版本的发布文件为准。Linux x64 与 ARM64 安装包需 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本（`glibc 2.35+`）。
 
 macOS 安装包已使用 Developer ID 签名并公证，下载后可以直接打开。Windows 与 Linux 安装包尚未做代码签名，系统可能拦截首次启动，各版本发布说明里的安装说明介绍了打开方法。macOS、Windows 和 AppImage 版本可以在应用内自动更新。这些构建尚未在每个平台上逐一验证。
 
@@ -156,7 +157,7 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 | --- | --- | --- |
 | 邮件、草稿与附件 | 本地数据库与文件（缓存本身未加密） | 无 MailX 账号、云端中转或遥测收集 |
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
-| 邮箱连接与更新检查 | 你的邮件服务器（同步、发信、按需阅读与桌面端可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源） | 支持单账号 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
+| 邮箱连接与更新检查 | 你的邮件服务器（含 Outlook / Microsoft 365 浏览器登录直连的微软登录 `login.microsoftonline.com` 与 Microsoft Graph `graph.microsoft.com` HTTPS 接口，以及同步、发信、按需阅读与桌面端可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源；以及在网络或同步与备份设置手动点击连通性测试时向 GitHub 发起握手检查） | 支持应用默认与单账号 / 单功能 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
 | 远程图片与发件人头像 | 对应图片服务 | 远程图片默认先询问；头像查询默认关闭 |
 | 在线查找 OpenPGP 公钥 | 该地址所属的邮件域名与 keys.openpgp.org（发送所查地址） | 仅在你搜索时；使用所选账号的代理 |
 | 邮件翻译 | 你选择的翻译服务（仅主题与正文文本） | 仅在你同意后发送；已保存译文留在本机 |
@@ -188,6 +189,14 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 ## 参与贡献
 
 欢迎参与贡献。请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（[简体中文](CONTRIBUTING.zh-CN.md)），并遵守[行为准则](CODE_OF_CONDUCT.md)（[简体中文](CODE_OF_CONDUCT.zh-CN.md)）。报告安全问题时请按 [SECURITY.md](SECURITY.md) 私下提交。
+
+## 贡献者
+
+感谢所有为 MailX 做出贡献的朋友！
+
+<a href="https://github.com/GuqierMcl/MailX/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=GuqierMcl/MailX" alt="MailX 贡献者" />
+</a>
 
 ## 许可证
 

@@ -39,6 +39,23 @@ describe('desktop client boundary', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, 'autostart_set', { enabled: true })
   })
 
+  it('manages default email client registration through host commands with no caller-supplied arguments', async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      ok: true,
+      data: { isDefault: false, available: true, opensSystemSettings: true },
+      requestId: 'request',
+    })
+    const client = createDesktopClient()
+    await expect(client.getDefaultMailClient()).resolves.toEqual({
+      isDefault: false,
+      available: true,
+      opensSystemSettings: true,
+    })
+    await client.setDefaultMailClient()
+    expect(invoke).toHaveBeenNthCalledWith(1, 'default_mail_get', undefined)
+    expect(invoke).toHaveBeenNthCalledWith(2, 'default_mail_set', undefined)
+  })
+
   it('undoes only the archive receipt issued by the host', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'request' })
     await createDesktopClient().undoArchive('receipt-1')
@@ -159,6 +176,7 @@ describe('desktop client boundary', () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'response' })
     const client = createDesktopClient()
     await client.fetchBody('email')
+    await client.fetchBody('email', { force: true })
     await client.requestPreviews(['email', 'other'])
     await client.prepareBody('email')
     await client.bodyDelivered('email', 'document')
@@ -171,8 +189,13 @@ describe('desktop client boundary', () => {
     await client.copyLink?.(request)
     await client.openContextLink?.(request)
     await client.linkKind?.(request)
+    await client.copyBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } })
+    await client.saveBodyImage?.({ emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } })
+    await client.copyBodyImageUrl?.({ emailId: 'email', documentToken: 'document', index: 2 })
+    await client.copyText?.('selected')
     expect(vi.mocked(invoke).mock.calls).toEqual([
       ['emails_fetch_body', { emailId: 'email' }],
+      ['emails_fetch_body', { emailId: 'email', force: true }],
       ['emails_request_previews', { emailIds: ['email', 'other'] }],
       ['emails_prepare_body', { emailId: 'email', loadRemoteImages: false }],
       ['emails_body_delivered', { emailId: 'email', documentToken: 'document' }],
@@ -184,6 +207,10 @@ describe('desktop client boundary', () => {
       ['links_copy', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_open_context', { emailId: 'email', index: 3, documentToken: 'document' }],
       ['links_kind', { emailId: 'email', index: 3, documentToken: 'document' }],
+      ['emails_copy_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'data', index: 1 } }],
+      ['emails_save_body_image', { emailId: 'email', documentToken: 'document', source: { kind: 'remote', index: 2 } }],
+      ['emails_copy_body_image_url', { emailId: 'email', documentToken: 'document', index: 2 }],
+      ['clipboard_write_text', { text: 'selected' }],
     ])
   })
 })
@@ -307,7 +334,7 @@ describe('desktop provider help', () => {
   it('forwards only the provider ID to the fixed-help command', async () => {
     vi.mocked(invoke).mockResolvedValue({ ok: true, data: null, requestId: 'help' })
     const client = createDesktopClient()
-    const providers = ['qq', '139', 'sina', 'feishu', 'lark']
+    const providers = ['qq', '139', 'sina', 'feishu', 'lark', 'aliyun', 'aliyun-qiye']
     for (const providerId of providers) await client.openProviderHelp(providerId)
     expect(vi.mocked(invoke).mock.calls).toEqual(providers.map((providerId) => [
       'accounts_open_provider_help', { providerId },
