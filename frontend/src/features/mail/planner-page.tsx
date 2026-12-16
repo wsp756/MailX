@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { usePanelRef } from 'react-resizable-panels'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -13,6 +14,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -308,6 +310,25 @@ function PlannerDetail({
 }
 
 /** Full-pane planner: a calendar for events, a selectable list + detail for to-dos. */
+const DETAIL_WIDTH_KEY_EVENT = 'mailx.planner.detailWidth.event'
+const DETAIL_WIDTH_KEY_TASK = 'mailx.planner.detailWidth.task'
+const DETAIL_WIDTH_DEFAULT_EVENT = 28
+const DETAIL_WIDTH_DEFAULT_TASK = 24
+
+function readDetailWidth(key: string, fallback: number): number {
+  if (typeof window === 'undefined') return fallback
+  try {
+    const raw = window.localStorage.getItem(key)
+    if (raw === null) return fallback
+    const value = Number(raw)
+    return Number.isFinite(value) && value >= 15 && value <= 60 ? value : fallback
+  } catch {
+    return fallback
+  }
+}
+
+type LayoutMeta = { isUserInteraction?: boolean } | undefined
+
 export function PlannerPage({
   client,
   tab,
@@ -338,6 +359,20 @@ export function PlannerPage({
   const [creatingAt, setCreatingAt] = useState<string | null>(null)
   const [selectedDate, setSelectedDate] = useState(() => localDay(new Date()))
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
+  const [eventDetailWidth, setEventDetailWidth] = useState(() => readDetailWidth(DETAIL_WIDTH_KEY_EVENT, DETAIL_WIDTH_DEFAULT_EVENT))
+  const [taskDetailWidth, setTaskDetailWidth] = useState(() => readDetailWidth(DETAIL_WIDTH_KEY_TASK, DETAIL_WIDTH_DEFAULT_TASK))
+  const eventDetailPanel = usePanelRef()
+  const taskDetailPanel = usePanelRef()
+
+  const saveDetailWidth = (key: string, panel: typeof eventDetailPanel, setter: (value: number) => void) => (_layout: unknown, meta: LayoutMeta) => {
+    // Only persist widths that came from an actual drag; ignore the initial layout event.
+    if (!meta?.isUserInteraction) return
+    const detail = panel.current?.getSize().asPercentage
+    if (detail === undefined || !Number.isFinite(detail)) return
+    const clamped = Math.min(60, Math.max(15, detail))
+    setter(clamped)
+    try { window.localStorage.setItem(key, String(clamped)) } catch { /* storage unavailable: keep in-memory only */ }
+  }
 
   const kind: PlannerKind = tab
   const selectedTask = useMemo(
@@ -430,8 +465,12 @@ export function PlannerPage({
       </div>
 
       {kind === 'event' ? (
-        <div className="flex min-h-0 flex-1 flex-row">
-          <div className="min-h-0 min-w-0 flex-1">
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1"
+          onLayoutChanged={saveDetailWidth(DETAIL_WIDTH_KEY_EVENT, eventDetailPanel, setEventDetailWidth)}
+        >
+          <ResizablePanel defaultSize={100 - eventDetailWidth} minSize={35} className="min-h-0 min-w-0">
             <PlannerCalendar
               items={planner.items}
               selectedDate={selectedDate}
@@ -439,18 +478,24 @@ export function PlannerPage({
               onCreateAt={(date) => setCreatingAt(date)}
               onEditItem={setEditing}
             />
-          </div>
-          <div className="flex w-96 shrink-0 flex-col border-l border-border/60">
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel panelRef={eventDetailPanel} defaultSize={eventDetailWidth} minSize={15} maxSize={60} className="flex min-h-0 flex-col border-l border-border/60">
             <div className="border-b border-border/60 px-3 py-2 text-xs font-semibold text-muted-foreground">
               {new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date(`${selectedDate}T00:00:00`))}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">{list}</div>
-          </div>
-        </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-row">
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">{list}</div>
-          <div className="flex w-80 shrink-0 flex-col border-l border-border/60">
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1"
+          onLayoutChanged={saveDetailWidth(DETAIL_WIDTH_KEY_TASK, taskDetailPanel, setTaskDetailWidth)}
+        >
+          <ResizablePanel defaultSize={100 - taskDetailWidth} minSize={35} className="min-h-0 min-w-0 overflow-y-auto">{list}</ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel panelRef={taskDetailPanel} defaultSize={taskDetailWidth} minSize={15} maxSize={60} className="flex min-h-0 flex-col border-l border-border/60">
             <PlannerDetail
               item={selectedTask}
               kind="task"
@@ -459,8 +504,8 @@ export function PlannerPage({
               onToggle={() => { if (selectedTask) void planner.toggleDone(selectedTask) }}
               onOpenMail={() => { if (selectedTask) openMail(selectedTask) }}
             />
-          </div>
-        </div>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       )}
 
       {(creating || editing || creatingAt) && (

@@ -121,6 +121,20 @@ describe('PlannerPage', () => {
     expect(detail.textContent).toContain('详细说明'.repeat(20))
   })
 
+  it('offers a draggable divider between the list/calendar and the detail pane in both tabs', async () => {
+    const client = testClient()
+    client.listPlannerItems.mockResolvedValue([])
+
+    const tasks = render(<PlannerPage client={client} tab="task" />)
+    await screen.findByText(/这里还没有事项|Nothing here yet/)
+    expect(document.querySelectorAll('[data-slot="resizable-handle"]').length).toBe(1)
+    tasks.unmount()
+
+    render(<PlannerPage client={client} tab="event" />)
+    await screen.findByText(/这里还没有事项|Nothing here yet/)
+    expect(document.querySelectorAll('[data-slot="resizable-handle"]').length).toBe(1)
+  })
+
   it('prefills the selected day when creating an event from the calendar', async () => {
     const client = testClient()
     client.listPlannerItems.mockResolvedValue([])
