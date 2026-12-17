@@ -32,6 +32,10 @@ type Options = {
   saveMany?: (items: SelectedEmail[]) => void
   /** Whether at least one picked message can be copied locally. */
   canSaveMany?: (items: SelectedEmail[]) => boolean
+  /** Downloads every non-inline attachment of the picked messages. */
+  downloadAttachmentsMany?: (items: SelectedEmail[]) => void
+  /** Exports each picked message as an `.eml` file. */
+  exportEmailsMany?: (items: SelectedEmail[]) => void
   archiveMany: (items: SelectedEmail[], archive: boolean, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   snoozeMany?: (items: SelectedEmail[], until: Date, applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
   unsnoozeMany?: (items: SelectedEmail[], applicable: (item: SelectedEmail) => boolean, settle: BatchSettle) => Promise<void>
@@ -48,7 +52,7 @@ type Options = {
  * snooze and flag hooks. After an action the finished messages leave the
  * selection and the ones that could not be changed stay picked; the mode stays on.
  */
-export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany, tags, tagBusy, tagMany, createAndTagMany }: Options): SelectionActions {
+export function useSelectionActions({ client, selection, listQuery, folders, archivedView, snoozedView = false, deleteMany, moveMany, canMoveMany, restoreMany, canRestoreMany, saveMany, canSaveMany, downloadAttachmentsMany, exportEmailsMany, archiveMany, snoozeMany, unsnoozeMany, weekStartsOn, flagMany, tags, tagBusy, tagMany, createAndTagMany }: Options): SelectionActions {
   const [busy, setBusy] = useState(false)
   const canArchiveItem = (item: SelectedEmail) => archivedView
     ? item.archived && !item.localOnly
@@ -97,6 +101,14 @@ export function useSelectionActions({ client, selection, listQuery, folders, arc
     canRestorePicked: Boolean(canRestoreMany?.(selection.items)),
     onSaveToLocal: saveMany ? () => saveMany(selection.items) : undefined,
     canSavePicked: Boolean(canSaveMany?.(selection.items)),
+    onDownloadAttachments: downloadAttachmentsMany ? () => {
+      if (busy || selection.items.length === 0) return
+      downloadAttachmentsMany(selection.items)
+    } : undefined,
+    onExportEmails: exportEmailsMany ? () => {
+      if (busy || selection.items.length === 0) return
+      exportEmailsMany(selection.items)
+    } : undefined,
     tags,
     tagBusy,
     onBatchToggleTag: tagMany
