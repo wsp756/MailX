@@ -13,7 +13,7 @@ import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { addressBookKeys, composeKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
+import { addressBookKeys, composeKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -445,6 +445,15 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Undoing a send reopens the draft where the setting says.
     onReopen: (draftId) => composeActions.current ? composeActions.current.openDraft(draftId) : client.openComposer(draftId),
   })
+  // The agent can add planner items from any page (e.g. "extract a to-do" while
+  // reading an email), while usePlanner only subscribes while PlannerPage is
+  // mounted. Keep a window-level listener so those writes invalidate the cached
+  // list regardless of the current view; otherwise staleTime: Infinity leaves
+  // the new item invisible until a restart. The duplicate invalidation when the
+  // planner page is open is harmless.
+  useEffect(() => client.onPlannerChanged(() => {
+    void queryClient.invalidateQueries({ queryKey: plannerKeys.all })
+  }), [client, queryClient])
   useEffect(() => client.onSentCopiesChanged(() => {
     refetchSentLists()
     void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
