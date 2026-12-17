@@ -131,6 +131,43 @@ fn blob_cache_evicts_least_recently_used_instead_of_clearing_all() {
 }
 
 #[test]
+fn reusing_a_cached_blob_refreshes_mtime_for_retirement_cleaner() {
+    // Regression: put() reuses an existing hash to publish a new DB reference.
+    // When the bytes come from the in-memory cache, the write path must still
+    // refresh the on-disk mtime, otherwise the retirement cleaner (which keys
+    // off mtime) can unlink a blob that is about to be referenced.
+    let directory = TempDir::new().unwrap();
+    let blobs = BlobStore::open(directory.path()).unwrap();
+    let raw = b"Content-Type: text/plain\r\n\r\ncached reuse";
+    let reference = blobs.put(raw).unwrap();
+    // Populate the cache with a read so the second put is served from memory.
+    assert_eq!(blobs.read(&reference).unwrap(), raw);
+    let path = blobs
+        .root
+        .join(&reference.sha256[..2])
+        .join(&reference.sha256);
+    let stale = SystemTime::now() - std::time::Duration::from_secs(3600);
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stale)
+        .unwrap();
+    assert!(
+        fs::metadata(&path).unwrap().modified().unwrap()
+            <= stale + std::time::Duration::from_secs(1)
+    );
+
+    // Reuse must hit the cache yet still touch the file's mtime to now.
+    assert_eq!(blobs.put(raw).unwrap(), reference);
+    assert!(
+        fs::metadata(&path).unwrap().modified().unwrap()
+            > stale + std::time::Duration::from_secs(1),
+        "cache-hit reuse must refresh mtime so retirement cleanup does not delete a newly referenced blob"
+    );
+}
+
+#[test]
 fn blobs_are_hashed_reused_bounded_and_not_referenced_by_partial_writes() {
     let directory = TempDir::new().unwrap();
     let blobs = BlobStore::open(directory.path()).unwrap();

@@ -141,6 +141,7 @@ impl BlobCache {
         }
     }
 
+    #[cfg(test)]
     fn clear(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
@@ -335,7 +336,26 @@ impl BlobStore {
         // Check in-memory cache first — a hit means the data was already
         // verified when first read, so SHA-256 recomputation is unnecessary.
         // A hit also refreshes recency for LRU eviction.
-        if let Some(cached) = self.cache.lock().unwrap().get(&reference.sha256) {
+        // Bind to a local first so the cache mutex guard is released before any
+        // disk I/O below (get() returns an owned clone).
+        let cached = self.cache.lock().unwrap().get(&reference.sha256);
+        if let Some(cached) = cached {
+            // put() reuses this hash to publish a new DB reference even when the
+            // bytes are still cached. Refresh the on-disk mtime here too: the
+            // retirement cleaner keys off mtime, and skipping this lets it
+            // unlink a blob that is about to be referenced (see put()/read_checked
+            // reuse path). The files mutex is already held by put(), so this
+            // touch cannot race with remove_retired().
+            if reuse {
+                let shard = self.root.join(&reference.sha256[..2]);
+                let path = shard.join(&reference.sha256);
+                let file = OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .map_err(|_| storage_error())?;
+                file.set_modified(SystemTime::now())
+                    .map_err(|_| storage_error())?;
+            }
             return Ok(cached);
         }
         check_directory(&self.root)?;
