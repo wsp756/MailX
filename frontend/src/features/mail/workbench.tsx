@@ -1041,21 +1041,17 @@ export function Workbench({ client }: { client: MailxClient }) {
     else toast.success(t('mail:batchAttachmentsDone', { n: saved }))
   }, [client])
 
-  // Batch export: one .eml per message. The host saves each through its dialog,
-  // so this hands off N saves and summarizes how many completed.
+  // Batch export: one host directory picker, then every selected message is
+  // written there as its own .eml silently (no per-message dialog).
   const exportEmailsMany = useCallback(async (items: import('@/generated/accounts').SelectedEmail[]) => {
-    let saved = 0
-    let failed = 0
-    for (const item of items) {
-      try {
-        if (await client.exportLocalMessage(item.id) === 'saved') saved += 1
-        else failed += 1
-      } catch {
-        failed += 1
-      }
+    try {
+      const report = await client.exportLocalMessages(items.map((item) => item.id))
+      if (!report) return
+      if (report.failed > 0) toast.error(t('mail:batchExportPartial', { n: report.saved, failed: report.failed }))
+      else toast.success(t('mail:batchExportDone', { n: report.saved }))
+    } catch {
+      toast.error(t('mail:batchExportFailed'))
     }
-    if (failed > 0) toast.error(t('mail:batchExportPartial', { n: saved, failed }))
-    else toast.success(t('mail:batchExportDone', { n: saved }))
   }, [client])
 
   // Mail already in the local container moves between its folders; copying it

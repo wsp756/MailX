@@ -446,6 +446,7 @@ fn main() {
             commands::local_import,
             commands::local_import_undo,
             commands::local_export_message,
+            commands::local_export_messages,
             commands::local_export_folder,
             commands::emails_list,
             commands::emails_save_to_local,

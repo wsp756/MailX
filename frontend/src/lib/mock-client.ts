@@ -1833,6 +1833,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async importLocalMessages() { return null },
     async undoLocalImport() { return 0 },
     async exportLocalMessage() { return 'cancelled' as const },
+    async exportLocalMessages() { return null },
     async exportLocalFolder() { return 'cancelled' as const },
     listSyncStates: async () =>
       accounts.map((account) => ({

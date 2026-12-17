@@ -91,6 +91,7 @@
     "allow-local-import",
     "allow-local-import-undo",
     "allow-local-export-message",
+    "allow-local-export-messages",
     "allow-local-export-folder",
     "allow-contacts-list-aggregations",
     "allow-contacts-set-aggregation",

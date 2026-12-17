@@ -243,6 +243,12 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
 
+/** Result of exporting several messages into one host-chosen directory. */
+export interface BatchExportReport {
+  saved: number
+  failed: number
+}
+
 /** Current-user OS login registration, managed only by the desktop host. */
 export interface AutostartSnapshot {
   enabled: boolean
@@ -374,6 +380,11 @@ export interface MailxClient {
   undoLocalImport(batchId: string): Promise<number>
   /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
   exportLocalMessage(emailId: string): Promise<LocalSaveOutcome>
+  /**
+   * Saves several messages as individual `.eml` files into one directory chosen
+   * once through the host picker. `null` means the picker was cancelled.
+   */
+  exportLocalMessages(emailIds: string[]): Promise<BatchExportReport | null>
   /** Saves a local folder as one mboxrd file through the host dialog. */
   exportLocalFolder(folderId: string): Promise<LocalSaveOutcome>
   listSyncStates(): Promise<AccountSyncState[]>
@@ -1079,6 +1090,7 @@ export function createDesktopClient(): MailxClient {
     // --- Local Import/Export & Attachments (OS dialogs) ---
     importLocalMessages: (folderId, source) => call<LocalImportReport | null>('local_import', { folderId, source: source ?? 'files' }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
+    exportLocalMessages: (emailIds) => call<BatchExportReport | null>('local_export_messages', { emailIds }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),

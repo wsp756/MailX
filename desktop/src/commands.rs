@@ -27,6 +27,21 @@ struct EmailGetArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmailBatchArgs {
+    email_ids: Vec<String>,
+}
+
+/// Result of a batch `.eml` export: how many messages were written into the
+/// chosen directory and how many could not be exported.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BatchExportReport {
+    saved: usize,
+    failed: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkOpenArgs {
     email_id: String,
     index: usize,
@@ -599,6 +614,91 @@ pub(crate) async fn local_export_message(
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
         Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Exports several messages as individual `.eml` files into one directory
+/// chosen once up front. Filenames come from the core (never the webview);
+/// collisions get numeric suffixes so nothing is overwritten. A cancelled
+/// picker returns `None` and writes nothing. Per-message failures are counted
+/// rather than aborting the batch.
+#[tauri::command]
+pub(crate) async fn local_export_messages(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<BatchExportReport>>, ()> {
+    use crate::attachment_save::write_unique_in_dir;
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_messages")
+        .and_then(|_| parse::<EmailBatchArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        if args.email_ids.is_empty() {
+            return Ok(None);
+        }
+        // Ask for the destination directory once, before doing any export work.
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_can_create_directories(true)
+            .pick_folder(move |folder| {
+                let _ = reply.send(folder);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let directory = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        if !tokio::task::spawn_blocking({
+            let check = directory.clone();
+            move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+        {
+            return Err(AppError::new(ErrorCode::StorageUnavailable));
+        }
+
+        // Export bytes on the core side (the webview never sees a path), then
+        // write each file into the chosen directory without overwriting.
+        let mut exported: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut failed = 0usize;
+        for email_id in &args.email_ids {
+            match state.core() {
+                Ok(core) => match core.export_local_message(email_id) {
+                    Ok(pair) => exported.push(pair),
+                    Err(_) => failed += 1,
+                },
+                Err(_) => failed += 1,
+            }
+        }
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            let mut written = 0usize;
+            let mut lost = 0usize;
+            for (name, bytes) in exported {
+                if write_unique_in_dir(&directory, &name, &bytes).is_ok() {
+                    written += 1;
+                } else {
+                    lost += 1;
+                }
+            }
+            (written, lost)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(Some(BatchExportReport {
+            saved: saved.0,
+            failed: failed + saved.1,
+        }))
     }
     .await;
     Ok(respond(result))

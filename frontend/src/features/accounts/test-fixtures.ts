@@ -151,6 +151,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     importLocalMessages: vi.fn<MailxClient['importLocalMessages']>().mockResolvedValue(null),
     undoLocalImport: vi.fn<MailxClient['undoLocalImport']>().mockResolvedValue(0),
     exportLocalMessage: vi.fn<MailxClient['exportLocalMessage']>().mockResolvedValue('cancelled'),
+    exportLocalMessages: vi.fn<MailxClient['exportLocalMessages']>().mockResolvedValue(null),
     exportLocalFolder: vi.fn<MailxClient['exportLocalFolder']>().mockResolvedValue('cancelled'),
     listSyncStates: vi.fn<MailxClient['listSyncStates']>().mockResolvedValue(rows.map((account) => exampleSyncState({ accountId: account.id, mailboxSourceId: account.mailboxSourceId }))),
     setFlag: vi.fn<MailxClient['setFlag']>().mockResolvedValue('queued'),
