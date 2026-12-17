@@ -669,16 +669,23 @@ pub(crate) fn normalize_with_source_ids(
     }
     let document = Html::parse_fragment(html);
     let nodes = top_level_nodes(&document);
+    // Both signature modes are partition boundaries. A source block keeps the
+    // relaxed layout profile; a visual block keeps the strict one. Crucially,
+    // an authored table in the surrounding body is its own run, so it keeps
+    // its table profile instead of being stripped just because a signature
+    // block also happens to be present in the body.
     let partitioned = nodes.iter().any(|node| {
-        ElementRef::wrap(*node)
-            .and_then(|el| source_signature_block(el, Some(source_signature_ids)))
-            .is_some()
+        ElementRef::wrap(*node).is_some_and(|el| {
+            source_signature_block(el, Some(source_signature_ids)).is_some()
+                || signature_block_id(el).is_some()
+        })
     });
     let html = if partitioned {
         let mut out = String::new();
         let mut run = String::new();
         for node in &nodes {
-            if let Some(element) = ElementRef::wrap(*node)
+            let element = ElementRef::wrap(*node);
+            if let Some(element) = element
                 && let Some(id) = source_signature_block(element, Some(source_signature_ids))
             {
                 if !run.is_empty() {
@@ -686,9 +693,22 @@ pub(crate) fn normalize_with_source_ids(
                     run.clear();
                 }
                 out.push_str(&serialize_source_block(*node, &id, Mode::Draft, None));
-            } else {
-                run.push_str(&serialize_subtree(*node));
+                continue;
             }
+            if let Some(element) = element
+                && signature_block_id(element).is_some()
+            {
+                // A visual signature crosses the strict profile on its own:
+                // tables inside it are still reduced to text, but it no longer
+                // drags the authored body around it down to the strict profile.
+                if !run.is_empty() {
+                    out.push_str(&normalize_run(&run));
+                    run.clear();
+                }
+                out.push_str(&normalize_visual_block(&serialize_subtree(*node)));
+                continue;
+            }
+            run.push_str(&serialize_subtree(*node));
         }
         if !run.is_empty() {
             out.push_str(&normalize_run(&run));
@@ -712,6 +732,14 @@ pub(crate) fn normalize_with_source_ids(
 /// The strict pass over a run of ordinary top-level nodes.
 fn normalize_run(raw: &str) -> String {
     let clean = sanitize(raw);
+    let document = Html::parse_fragment(&clean);
+    serialize(&document, Mode::Draft, None, usize::MAX, None, None)
+}
+
+/// The strict pass over one visual signature block: keep the block marker and
+/// attributes, but do not let tables or layout styles out of this boundary.
+fn normalize_visual_block(raw: &str) -> String {
+    let clean = sanitize_with_signature(raw, true, false);
     let document = Html::parse_fragment(&clean);
     serialize(&document, Mode::Draft, None, usize::MAX, None, None)
 }
@@ -853,7 +881,7 @@ pub(crate) fn normalize_signature(
 ) -> Result<NormalizedBody, AppError> {
     match mode {
         SignatureEditorMode::Visual => {
-            normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml")
+            normalize_fragment(html, MAX_SIGNATURE_HTML_BYTES, "signature.bodyHtml", false)
         }
         SignatureEditorMode::Source => {
             if html.len() > MAX_SIGNATURE_HTML_BYTES || html.contains('\0') {
@@ -871,20 +899,23 @@ pub(crate) fn normalize_signature(
     }
 }
 
-/// A template body: the composer whitelist without signature blocks.
+/// A template body: the composer whitelist without signature blocks. Templates
+/// are authored in the same rich-text editor as drafts, so they keep tables
+/// just like authored bodies do; only signature blocks are disallowed here.
 pub(crate) fn normalize_template(html: &str) -> Result<NormalizedBody, AppError> {
-    normalize_fragment(html, MAX_TEMPLATE_HTML_BYTES, "template.bodyHtml")
+    normalize_fragment(html, MAX_TEMPLATE_HTML_BYTES, "template.bodyHtml", true)
 }
 
 fn normalize_fragment(
     html: &str,
     max_bytes: usize,
     field: &'static str,
+    allow_tables: bool,
 ) -> Result<NormalizedBody, AppError> {
     if html.len() > max_bytes || html.contains('\0') {
         return Err(AppError::validation(field));
     }
-    let clean = sanitize_with_signature(html, false, false);
+    let clean = sanitize_with_signature(html, false, allow_tables);
     let document = Html::parse_fragment(&clean);
     let html = serialize(&document, Mode::Draft, None, usize::MAX, None, None);
     if html.len() > max_bytes {
@@ -2430,6 +2461,45 @@ mod tests {
         let html = email_document(&body.html);
         assert!(html.contains("border-collapse:collapse"));
         assert!(html.contains("border:1px solid #d1d5db"));
+    }
+
+    #[test]
+    fn authored_table_survives_alongside_a_visual_signature() {
+        // A draft written in the rich editor can carry an authored table above
+        // a visual signature block. The signature keeps its strict profile but
+        // must not strip the table from the authored part of the body.
+        let visual = format!(
+            "<div data-mailx-signature=\"{SIG_ID}\" data-mailx-signature-mode=\"visual\"><p>签名</p></div>"
+        );
+        let html = format!(
+            "<p>会议安排</p><table><tbody><tr><td>甲</td><td>乙</td></tr></tbody></table>{visual}"
+        );
+        let body = normalize(&html).unwrap();
+        assert!(body.html.contains("<table"), "{}", body.html);
+        assert!(body.html.contains("<td>甲</td>"), "{}", body.html);
+        assert!(body.html.contains("data-mailx-signature"), "{}", body.html);
+    }
+
+    #[test]
+    fn templates_keep_tables_when_saved_and_reapplied() {
+        // A template is authored in the same rich-text editor as a draft, so
+        // saving a table into it and applying it back must not strip the table.
+        let source = "<p>会议安排</p><table border='1' cellpadding='6'><thead><tr><th>时间</th><th>事项</th></tr></thead><tbody><tr><td>周一</td><td>例会</td></tr><tr><td>周二</td><td><p>评审</p><p>复盘</p></td></tr></tbody></table><p>结束</p>";
+        let template = normalize_template(source).unwrap();
+        assert!(template.html.contains("<table"), "{}", template.html);
+        assert!(template.html.contains("<th>时间</th>"), "{}", template.html);
+        assert!(template.html.contains("<td>周一</td>"), "{}", template.html);
+        // Cells may hold several paragraphs and all of their text survives.
+        assert!(
+            template.html.contains("评审") && template.html.contains("复盘"),
+            "{}",
+            template.html
+        );
+        assert!(template.text.contains("时间") && template.text.contains("周一"));
+        // Re-normalizing (what a re-save does) is stable.
+        assert_eq!(normalize_template(&template.html).unwrap(), template);
+        let email = email_document(&template.html);
+        assert!(email.contains("<table"), "{}", email);
     }
 
     #[test]
