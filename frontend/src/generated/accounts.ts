@@ -1233,7 +1233,12 @@ priorityOnly?: boolean,
 /**
  * Scope of new-mail notifications (`all`, `mainList`, `priorityOnly`).
  */
-scope?: NotificationScope, };
+scope?: NotificationScope,
+/**
+ * How long the in-app new-mail bubble stays open, in seconds. Optional so
+ * saved settings without it keep the 10s default.
+ */
+toastDurationSeconds?: number, };
 
 export type BadgeSettings = { enabled: boolean,
 /**

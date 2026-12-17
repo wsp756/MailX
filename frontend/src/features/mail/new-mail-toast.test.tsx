@@ -107,4 +107,33 @@ describe('new mail toast', () => {
     expect(screen.getByText('周报')).toBeTruthy()
     expect(screen.queryByText('周会纪要')).toBeNull()
   })
+
+  it('closes the bubble with its close button', async () => {
+    const { emit } = setup()
+    await waitFor(() => expect(screen.queryByText('周报')).toBeNull())
+    emit(arrival([message('e1', '林', '周报')]))
+    expect(await screen.findByText('周报')).toBeTruthy()
+
+    await userEvent.click(screen.getByRole('button', { name: '关闭提醒' }))
+    expect(screen.queryByText('周报')).toBeNull()
+  })
+
+  it('keeps the bubble for 10s by default, not the old 9s', async () => {
+    vi.useFakeTimers()
+    try {
+      const { client, emit } = setup()
+      await vi.waitFor(() => expect(client.onNewMail).toHaveBeenCalled())
+      emit(arrival([message('d1', '杜', '停留测试')]))
+      expect(screen.getByText('停留测试')).toBeTruthy()
+
+      act(() => vi.advanceTimersByTime(9500))
+      // Still visible past the old 9s hardcode, thanks to the 10s default.
+      expect(screen.getByText('停留测试')).toBeTruthy()
+
+      act(() => vi.advanceTimersByTime(1000))
+      expect(screen.queryByText('停留测试')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

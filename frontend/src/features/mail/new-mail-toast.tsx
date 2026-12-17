@@ -22,7 +22,10 @@ const MAX_BUBBLES = 3
 // NetEase-style digest: show up to three arrivals in full, then offer one tap
 // to the whole unread list instead of piling rows on screen.
 const MAX_PER_BUBBLE = 3
-const DISMISS_AFTER_MS = 9000
+// Users can tune this in Settings → Notifications; 10s unless they changed it.
+const DEFAULT_DISMISS_SECONDS = 10
+const MIN_DISMISS_SECONDS = 2
+const MAX_DISMISS_SECONDS = 120
 
 /** Short in-app new-mail digest. A failure here never touches reading or sync. */
 export function NewMailToasts({ client }: { client: MailxClient }) {
@@ -33,6 +36,9 @@ export function NewMailToasts({ client }: { client: MailxClient }) {
   const notificationsRef = useRef(notifications)
   const [items, setItems] = useState<Bubble[]>([])
   const nextId = useRef(1)
+
+  const configuredSeconds = notifications?.toastDurationSeconds ?? DEFAULT_DISMISS_SECONDS
+  const dismissMs = Math.min(MAX_DISMISS_SECONDS, Math.max(MIN_DISMISS_SECONDS, configuredSeconds)) * 1000
 
   useEffect(() => {
     notificationsRef.current = notifications
@@ -59,9 +65,9 @@ export function NewMailToasts({ client }: { client: MailxClient }) {
     if (items.length === 0) return
     const timers = items.map((item) => window.setTimeout(() => {
       setItems((current) => current.filter((entry) => entry.id !== item.id))
-    }, DISMISS_AFTER_MS))
+    }, dismissMs))
     return () => timers.forEach((timer) => window.clearTimeout(timer))
-  }, [items])
+  }, [items, dismissMs])
 
   const dismiss = (id: number) => {
     setItems((current) => current.filter((entry) => entry.id !== id))

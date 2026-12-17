@@ -496,6 +496,12 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<NotificationScope>", optional)]
     pub scope: NotificationScope,
+    /// How long the in-app new-mail bubble stays open, in seconds. Optional so
+    /// saved settings without it keep the 10s default. The host still controls
+    /// how long OS notifications last.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub toast_duration_seconds: u32,
 }
 
 impl Default for NotificationSettings {
@@ -510,9 +516,13 @@ impl Default for NotificationSettings {
             tray_flash: false,
             priority_only: false,
             scope: NotificationScope::default(),
+            toast_duration_seconds: DEFAULT_TOAST_DURATION_SECONDS,
         }
     }
 }
+
+/// Default time the in-app new-mail bubble stays open, in seconds.
+pub const DEFAULT_TOAST_DURATION_SECONDS: u32 = 10;
 
 impl NotificationSettings {
     /// Resolves the effective notification scope while honoring legacy

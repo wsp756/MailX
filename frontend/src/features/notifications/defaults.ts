@@ -20,6 +20,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   trayFlash: false,
   priorityOnly: false,
   scope: 'all',
+  toastDurationSeconds: 10,
 }
 
 /** Same as the core's defaults: the app icon counts every account. */
