@@ -85,8 +85,12 @@ const codeActions: FormatAction[] = [
   { get label() { return t('composer:toolbar.inlineCode') }, shortcut: 'E', icon: CodeIcon, mark: 'code', execute: (editor) => editor.commands.toggleCode() },
   { get label() { return t('composer:toolbar.codeBlock') }, icon: SourceCodeIcon, mark: 'codeBlock', execute: (editor) => editor.commands.toggleCodeBlock() },
   { get label() { return t('composer:toolbar.horizontalRule') }, icon: MinusSignIcon, execute: (editor) => editor.commands.setHorizontalRule() },
-  { get label() { return t('composer:toolbar.insertTable') }, icon: TableIcon, execute: (editor) => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
 ]
+
+/** Grid picker bounds, mirroring familiar mail clients (see the insert-table reference). */
+const TABLE_GRID_MAX_ROWS = 8
+const TABLE_GRID_MAX_COLS = 10
+const TABLE_CUSTOM_MAX = 50
 
 const clearAction: FormatAction = {
   get label() { return t('composer:toolbar.clearFormatting') },
@@ -138,6 +142,11 @@ export function MailFormatToolbar({
   const [linkError, setLinkError] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
+  const [tableOpen, setTableOpen] = useState(false)
+  const [tableCellsOpen, setTableCellsOpen] = useState(false)
+  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 3, cols: 3 })
+  const [customRows, setCustomRows] = useState(3)
+  const [customCols, setCustomCols] = useState(3)
   const toolbarEl = useRef<HTMLDivElement>(null)
   const leadingSlotEl = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
@@ -151,6 +160,8 @@ export function MailFormatToolbar({
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(null)
+    setTableOpen(false)
+    setTableCellsOpen(false)
   }
 
   const state = useEditorState({
@@ -163,6 +174,7 @@ export function MailFormatToolbar({
           .filter((action) => action.mark && current.isActive(action.mark))
           .map((action) => action.mark),
         link: current.isActive('link'),
+        inTable: current.isActive('table'),
         heading: ([1, 2, 3] as const).find((level) => current.isActive('heading', { level })) ?? 0,
         align: current.isActive({ textAlign: 'center' }) ? 'center' : current.isActive({ textAlign: 'right' }) ? 'right' : 'left',
         color: selectionMarkState(current, 'mailColor', 'color'),
@@ -198,6 +210,8 @@ export function MailFormatToolbar({
       setLinkPopup(null)
       setMoreOpen(false)
       setFormatPopup(null)
+      setTableOpen(false)
+      setTableCellsOpen(false)
     }
   }
 
@@ -223,7 +237,7 @@ export function MailFormatToolbar({
     hasPopup: () => Boolean(popup.current),
   }))
 
-  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen)
+  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen || tableOpen || tableCellsOpen)
   useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
@@ -235,6 +249,8 @@ export function MailFormatToolbar({
         setLinkPopup(null)
         setMoreOpen(false)
         setFormatPopup(null)
+        setTableOpen(false)
+        setTableCellsOpen(false)
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -260,6 +276,24 @@ export function MailFormatToolbar({
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(formatPopup?.kind === kind ? null : { kind, from, to })
+  }
+
+  function openTablePicker() {
+    if (!editor?.isEditable) return
+    setLinkPopup(null)
+    setFormatPopup(null)
+    setMoreOpen(false)
+    setTableCellsOpen(false)
+    setTableHover({ rows: 3, cols: 3 })
+    setTableOpen(!tableOpen)
+  }
+
+  function insertTable(rows: number, cols: number) {
+    if (!editor?.isEditable) return
+    const safeRows = Math.min(TABLE_CUSTOM_MAX, Math.max(1, Math.trunc(rows)))
+    const safeCols = Math.min(TABLE_CUSTOM_MAX, Math.max(1, Math.trunc(cols)))
+    dismissPopups()
+    editor.chain().focus().insertTable({ rows: safeRows, cols: safeCols, withHeaderRow: true }).run()
   }
 
   function applyFormat(value: string) {
@@ -342,6 +376,55 @@ export function MailFormatToolbar({
       }}
     ><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
   )
+
+  const tableButton = (inMenu = false) => (
+    <IconButton
+      key="insert-table"
+      label={t('composer:toolbar.insertTable')}
+      size="icon-sm"
+      disabled={readOnly || !editor}
+      aria-haspopup="dialog"
+      aria-expanded={tableOpen}
+      role={inMenu ? 'menuitem' : undefined}
+      className="mail-format-button"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={openTablePicker}
+    ><HugeiconsIcon icon={TableIcon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
+  )
+
+  const tableCellActions = [
+    { get label() { return t('composer:toolbar.table.addRowBefore') }, run: (e: Editor) => e.chain().focus().addRowBefore().run() },
+    { get label() { return t('composer:toolbar.table.addRowAfter') }, run: (e: Editor) => e.chain().focus().addRowAfter().run() },
+    { get label() { return t('composer:toolbar.table.addColumnBefore') }, run: (e: Editor) => e.chain().focus().addColumnBefore().run() },
+    { get label() { return t('composer:toolbar.table.addColumnAfter') }, run: (e: Editor) => e.chain().focus().addColumnAfter().run() },
+    { get label() { return t('composer:toolbar.table.deleteRow') }, run: (e: Editor) => e.chain().focus().deleteRow().run() },
+    { get label() { return t('composer:toolbar.table.deleteColumn') }, run: (e: Editor) => e.chain().focus().deleteColumn().run() },
+    { get label() { return t('composer:toolbar.table.deleteTable') }, run: (e: Editor) => e.chain().focus().deleteTable().run() },
+  ]
+
+  // Row/column editing only makes sense with the caret inside a table. In the
+  // compact "more" menu it is a stack of labelled rows; on the full toolbar a
+  // single button opens the same list as a popup.
+  const tableCellsButtons = (inMenu = false) => {
+    if (!state?.inTable) return null
+    if (inMenu) {
+      return tableCellActions.map((action) => (
+        <Button key={action.label} type="button" variant="ghost" size="sm" role="menuitem"
+          className="w-full justify-start" onMouseDown={(event) => event.preventDefault()}
+          onClick={() => { if (editor?.isEditable) { editor.view.focus(); action.run(editor) } }}>
+          {action.label}
+        </Button>
+      ))
+    }
+    return (
+      <IconButton key="table-cells" label={t('composer:toolbar.table.edit')} size="icon-sm"
+        disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={tableCellsOpen}
+        className="mail-format-button" onMouseDown={(event) => event.preventDefault()}
+        onClick={() => { setLinkPopup(null); setFormatPopup(null); setMoreOpen(false); setTableOpen(false); setTableCellsOpen(!tableCellsOpen) }}>
+        <HugeiconsIcon icon={TableIcon} strokeWidth={1.8} aria-hidden="true" />
+      </IconButton>
+    )
+  }
 
   const formatPainterButton = (inMenu = false) => (
     <IconButton
@@ -604,7 +687,7 @@ export function MailFormatToolbar({
             {indentButtons()}
           </div>
         )}
-        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}</div>}
+        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}{tableButton()}{tableCellsButtons()}</div>}
         <div className="mail-format-group mail-format-tertiary">{formatPainterButton()}{actionButton(clearAction)}</div>
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
@@ -642,7 +725,7 @@ export function MailFormatToolbar({
           <div className="mail-format-group mail-menu-typography">{typographyButtons(true)}</div>
           <div className="mail-format-group mail-menu-colors">{colorButtons(true)}</div>
           <div className="mail-format-group">{alignButtons(true)}</div>
-          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}{codeActions.map((action) => actionButton(action, true))}</div>}
+          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}{codeActions.map((action) => actionButton(action, true))}{tableButton(true)}{tableCellsButtons(true)}</div>}
           <div className="mail-format-group">{historyButtons(true)}</div>
           <div className="mail-format-group mail-menu-tertiary">
             {showBlocks && listActions.map((action) => actionButton(action, true))}
@@ -673,6 +756,54 @@ export function MailFormatToolbar({
               </IconButton>
             )
           })}
+        </div>
+      )}
+      {!readOnly && tableOpen && (
+        <div ref={popup} role="dialog" aria-label={t('composer:toolbar.table.insertDialog')} className="mail-editor-popup mail-table-picker"
+          onKeyDownCapture={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); event.nativeEvent.stopPropagation(); closePopup() } }}>
+          <div className="mail-table-grid" role="grid" aria-label={t('composer:toolbar.table.gridLabel')}
+            onMouseLeave={() => setTableHover({ rows: 3, cols: 3 })}>
+            {Array.from({ length: TABLE_GRID_MAX_ROWS }, (_, row) => (
+              <div className="mail-table-grid-row" role="row" key={row}>
+                {Array.from({ length: TABLE_GRID_MAX_COLS }, (_, col) => {
+                  const rows = row + 1
+                  const cols = col + 1
+                  const active = rows <= tableHover.rows && cols <= tableHover.cols
+                  return (
+                    <button key={col} type="button" role="gridcell"
+                      aria-label={t('composer:toolbar.table.size', { rows, cols })}
+                      data-active={active}
+                      className="mail-table-grid-cell"
+                      onMouseEnter={() => setTableHover({ rows, cols })}
+                      onFocus={() => setTableHover({ rows, cols })}
+                      onClick={() => insertTable(rows, cols)} />
+                  )
+                })}
+              </div>
+            ))}
+          </div>
+          <p className="mail-table-picker-label" aria-live="polite">{t('composer:toolbar.table.size', { rows: tableHover.rows, cols: tableHover.cols })}</p>
+          <div className="mail-table-custom">
+            <label htmlFor={`${linkInputId}-rows`}>{t('composer:toolbar.table.rows')}</label>
+            <Input id={`${linkInputId}-rows`} type="number" min={1} max={TABLE_CUSTOM_MAX} value={customRows}
+              onChange={(event) => setCustomRows(Number(event.target.value))} className="w-16" />
+            <label htmlFor={`${linkInputId}-cols`}>{t('composer:toolbar.table.cols')}</label>
+            <Input id={`${linkInputId}-cols`} type="number" min={1} max={TABLE_CUSTOM_MAX} value={customCols}
+              onChange={(event) => setCustomCols(Number(event.target.value))} className="w-16" />
+            <Button type="button" size="sm" onClick={() => insertTable(customRows, customCols)}>{t('composer:toolbar.table.insert')}</Button>
+          </div>
+        </div>
+      )}
+      {!readOnly && tableCellsOpen && state?.inTable && (
+        <div ref={popup} role="menu" aria-label={t('composer:toolbar.table.edit')} className="mail-editor-popup mail-table-cells-menu"
+          onKeyDownCapture={(event) => menuKeyDown(event)}>
+          {tableCellActions.map((action) => (
+            <Button key={action.label} type="button" variant="ghost" size="sm" role="menuitem"
+              className="w-full justify-start" onMouseDown={(event) => event.preventDefault()}
+              onClick={() => { if (editor?.isEditable) { editor.view.focus(); action.run(editor) } }}>
+              {action.label}
+            </Button>
+          ))}
         </div>
       )}
     </>

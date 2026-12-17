@@ -158,6 +158,22 @@
   "toolbar": {
     "insertImage": "Insert image",
     "insertTable": "Insert table",
+    "table": {
+      "insertDialog": "Insert table",
+      "gridLabel": "Choose table size",
+      "size": "{{rows}} rows × {{cols}} columns",
+      "rows": "Rows",
+      "cols": "Columns",
+      "insert": "Insert",
+      "edit": "Table tools",
+      "addRowBefore": "Insert row above",
+      "addRowAfter": "Insert row below",
+      "addColumnBefore": "Insert column left",
+      "addColumnAfter": "Insert column right",
+      "deleteRow": "Delete current row",
+      "deleteColumn": "Delete current column",
+      "deleteTable": "Delete whole table"
+    },
     "alignLeft": "Align left",
     "alignCenter": "Align center",
     "alignRight": "Align right",

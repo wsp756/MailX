@@ -53,6 +53,19 @@ describe('mail editor schema and clipboard', () => {
     expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'codeBlock', 'doc', 'hardBreak', 'heading', 'horizontalRule', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'table', 'tableCell', 'tableHeader', 'tableRow', 'templateVariable', 'text'].sort())
   })
 
+  it('keeps the structure of a pasted HTML table', () => {
+    const editor = engine()
+    editor.view.pasteHTML('<table border="1"><thead><tr><th>Name</th><th>Qty</th></tr></thead><tbody><tr><td>Alice</td><td>3</td></tr><tr><td>Bob</td><td>5</td></tr></tbody></table>', new Event('paste') as ClipboardEvent)
+    const html = editor.getHTML()
+    expect(html).toContain('<table')
+    expect(html).toContain('Alice')
+    expect(html).toContain('Bob')
+    expect(editor.state.doc.childCount).toBe(1)
+    let rows = 0
+    editor.state.doc.descendants((node) => { if (node.type.name === 'tableRow') rows += 1 })
+    expect(rows).toBe(3)
+  })
+
   it('explicitly pastes as plain text with separate paragraphs and no Markdown formatting', () => {
     const editor = engine()
     editor.view.pasteText('first\r\n\r\n**bold**\n_italic_\n- item\n> quote', new Event('paste') as ClipboardEvent)
@@ -620,12 +633,53 @@ describe('MailBodyEditor', () => {
     view.unmount()
   })
 
-  it('inserts a three-by-three table from the toolbar', async () => {
+  it('opens a grid picker and inserts the chosen table size', async () => {
     renderEditor('<p>Body</p>')
     await userEvent.click(await screen.findByRole('button', { name: '插入表格' }))
+    const dialog = await screen.findByRole('dialog', { name: '插入表格' })
+    // Hovering a cell previews that exact size and clicking inserts it.
+    const cells = within(dialog).getAllByRole('gridcell')
+    const cell = cells[4 * 10 + 5] // row 5, col 6
+    fireEvent.mouseEnter(cell)
+    expect(within(dialog).getByText('5 行 × 6 列')).toBeTruthy()
+    await userEvent.click(cell)
+
     const body = await screen.findByRole('textbox', { name: '正文' })
     expect(body.querySelector('table')).not.toBeNull()
-    expect(body.querySelectorAll('tr')).toHaveLength(3)
+    expect(body.querySelectorAll('tr')).toHaveLength(5)
+    expect(body.querySelectorAll('tr')[0].children).toHaveLength(6)
+  })
+
+  it('inserts a custom-sized table from the numeric inputs', async () => {
+    renderEditor('<p>Body</p>')
+    await userEvent.click(await screen.findByRole('button', { name: '插入表格' }))
+    const dialog = await screen.findByRole('dialog', { name: '插入表格' })
+    const rows = within(dialog).getByLabelText('行数')
+    const cols = within(dialog).getByLabelText('列数')
+    fireEvent.change(rows, { target: { value: '7' } })
+    fireEvent.change(cols, { target: { value: '4' } })
+    await userEvent.click(within(dialog).getByRole('button', { name: '插入' }))
+
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    expect(body.querySelectorAll('tr')).toHaveLength(7)
+    expect(body.querySelectorAll('tr')[0].children).toHaveLength(4)
+  })
+
+  it('offers row and column editing while the caret is inside a table', async () => {
+    renderEditor('<table><tbody><tr><td><p>A</p></td><td><p>B</p></td></tr></tbody></table><p>After</p>')
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    const editor = (body as HTMLElement & { editor: Editor }).editor
+    act(() => {
+      let firstText = -1
+      editor.state.doc.descendants((node, pos) => { if (node.isText && firstText < 0) firstText = pos })
+      editor.commands.setTextSelection(firstText)
+    })
+    await userEvent.click(await screen.findByRole('button', { name: '表格工具' }))
+    expect(await screen.findByRole('menu', { name: '表格工具' })).toBeTruthy()
+    const before = editor.getHTML()
+    await userEvent.click(screen.getByRole('menuitem', { name: '在下方插入行' }))
+    expect(editor.getHTML()).not.toBe(before)
+    expect(editor.state.doc.childCount).toBeGreaterThan(0)
   })
 
   it('leaves Tab inside a table to the table extension for cell navigation', async () => {

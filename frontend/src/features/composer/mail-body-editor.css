@@ -250,6 +250,20 @@
 .mail-font-menu { display: flex; flex-direction: column; width: 176px; }
 .mail-size-menu { display: flex; flex-direction: column; width: 112px; }
 .mail-palette-menu { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; width: 280px; }
+
+/* Insert-table grid picker: hover a cell to preview rows × columns. */
+.mail-table-picker { left: var(--mail-popup-inset, 20px); width: max-content; display: flex; flex-direction: column; gap: 8px; }
+.mail-table-grid { display: flex; flex-direction: column; gap: 3px; }
+.mail-table-grid-row { display: flex; gap: 3px; }
+.mail-table-grid-cell {
+  width: 20px; height: 20px; padding: 0; border: 1px solid var(--border);
+  border-radius: 2px; background: var(--background); cursor: pointer;
+}
+.mail-table-grid-cell[data-active="true"] { background: var(--accent); border-color: var(--accent-foreground); }
+.mail-table-picker-label { font-size: 0.75rem; color: var(--muted-foreground); text-align: center; min-height: 1.25rem; }
+.mail-table-custom { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; }
+.mail-table-custom label { font-size: 0.75rem; color: var(--muted-foreground); }
+.mail-table-cells-menu { left: var(--mail-popup-inset, 20px); display: flex; flex-direction: column; min-width: 160px; }
 .mail-choice-button { width: 100%; justify-content: flex-start; gap: 6px; padding: 0 6px; font-size: 12px; }
 .mail-choice-button[aria-checked="true"] { background: var(--accent); color: var(--accent-foreground); }
 .mail-choice-button > svg:last-child { margin-left: auto; width: 12px; }
