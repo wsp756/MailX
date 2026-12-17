@@ -10,6 +10,8 @@ import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 export const CONFIRM_GUARD_MS = 200
 /** The confirm state falls back to "发送" after this long without a second press. */
 export const CONFIRM_TIMEOUT_MS = 4000
+/** If the pre-send check never resolves, withdraw it so the button is usable again. */
+export const CHECK_TIMEOUT_MS = 10_000
 
 type Stage = 'idle' | 'checking' | 'confirm' | 'sending'
 
@@ -49,12 +51,15 @@ type SendButtonProps = {
 export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepare, onConfirm, resetToken, controlRef }: SendButtonProps) {
   const { i18n } = useTranslation('composer')
   const [stage, setStage] = useState<Stage>('idle')
+  const [checkFailed, setCheckFailed] = useState(false)
   const reducedMotion = usePrefersReducedMotion()
   const revision = useRef(0)
   const guardUntil = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const stageRef = useRef<Stage>('idle')
   const alive = useRef(true)
+  const checkSeq = useRef(0)
+  const checkTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const button = useRef<HTMLButtonElement>(null)
 
   const move = useCallback((next: Stage) => {
@@ -64,7 +69,11 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
 
   const revert = useCallback(() => {
     clearTimeout(timer.current)
-    if (stageRef.current === 'confirm') move('idle')
+    // Bump the sequence so an in-flight check that finishes later cannot
+    // promote a withdrawn state back into confirm.
+    checkSeq.current += 1
+    setCheckFailed(false)
+    if (stageRef.current === 'confirm' || stageRef.current === 'checking') move('idle')
   }, [move])
 
   useEffect(() => {
@@ -72,6 +81,7 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
     return () => {
       alive.current = false
       clearTimeout(timer.current)
+      clearTimeout(checkTimer.current)
     }
   }, [])
 
@@ -96,10 +106,25 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
     const current = stageRef.current
     if (disabled || current === 'checking' || current === 'sending') return
     if (current === 'idle') {
+      const seq = ++checkSeq.current
+      setCheckFailed(false)
       move('checking')
-      const saved = await prepare().catch(() => null)
+      let expired = false
+      let expireResolve: (value: null) => void = () => {}
+      const expiredPromise = new Promise<null>((resolve) => { expireResolve = resolve })
+      const checkTimerCurrent = setTimeout(() => { expired = true; expireResolve(null) }, CHECK_TIMEOUT_MS)
+      checkTimer.current = checkTimerCurrent
+      const saved = await Promise.race([
+        prepare().catch(() => null),
+        expiredPromise,
+      ])
+      clearTimeout(checkTimerCurrent)
       if (!alive.current) return
+      // A late prepare() result must not advance a stage that was already
+      // withdrawn (edit, Esc, blur, resetToken change) or timed out.
+      if (seq !== checkSeq.current) return
       if (saved === null) {
+        if (expired) setCheckFailed(true)
         move('idle')
         return
       }
@@ -144,15 +169,18 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
   const confirming = stage === 'confirm' || stage === 'sending'
   const label = stage === 'sending'
     ? t(scheduled ? 'composer:send.scheduling' : 'composer:send.sending')
-    : confirming
-      ? t(
-          scheduled
-            ? (subjectEmpty ? 'composer:send.confirmScheduleEmptySubject' : 'composer:send.confirmSchedule')
-            : (subjectEmpty ? 'composer:send.confirmEmptySubject' : 'composer:send.confirm'),
-        )
-      : t(scheduled ? 'composer:send.schedule' : 'composer:send.send')
+    : stage === 'checking'
+      ? t('composer:send.checking')
+      : confirming
+        ? t(
+            scheduled
+              ? (subjectEmpty ? 'composer:send.confirmScheduleEmptySubject' : 'composer:send.confirmSchedule')
+              : (subjectEmpty ? 'composer:send.confirmEmptySubject' : 'composer:send.confirm'),
+          )
+        : t(scheduled ? 'composer:send.schedule' : 'composer:send.send')
   const isEn = i18n.resolvedLanguage === 'en'
-  const widthClass = confirming
+  const expanded = stage === 'checking' || confirming
+  const widthClass = expanded
     ? scheduled
       ? (isEn ? (subjectEmpty ? 'w-64' : 'w-44') : (subjectEmpty ? 'w-44' : 'w-32'))
       : (isEn ? (subjectEmpty ? 'w-60' : 'w-36') : (subjectEmpty ? 'w-36' : 'w-24'))
@@ -189,7 +217,13 @@ export function SendButton({ subjectEmpty, scheduled = false, disabled, onPrepar
         {label}
       </Button>
       <span role="status" aria-live="polite" className="sr-only">
-        {stage === 'confirm' ? t(scheduled ? 'composer:send.confirmScheduleAnnouncement' : 'composer:send.confirmAnnouncement') : ''}
+        {checkFailed
+          ? t('composer:send.checkFailed')
+          : stage === 'checking'
+            ? t('composer:send.checking')
+            : stage === 'confirm'
+              ? t(scheduled ? 'composer:send.confirmScheduleAnnouncement' : 'composer:send.confirmAnnouncement')
+              : ''}
       </span>
     </>
   )

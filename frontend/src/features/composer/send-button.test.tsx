@@ -3,7 +3,7 @@ import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 import { createRef } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CONFIRM_GUARD_MS, CONFIRM_TIMEOUT_MS, SendButton, type SendButtonHandle } from './send-button'
+import { CHECK_TIMEOUT_MS, CONFIRM_GUARD_MS, CONFIRM_TIMEOUT_MS, SendButton, type SendButtonHandle } from './send-button'
 
 const matchMedia = window.matchMedia
 
@@ -61,6 +61,35 @@ describe('two-step send button', () => {
     await press()
     expect(button).toHaveAttribute('data-stage', 'idle')
     expect(onConfirm).not.toHaveBeenCalled()
+  })
+
+  it('shows the checking label while the pre-send check is pending', async () => {
+    let resolveCheck: (revision: number | null) => void = () => {}
+    const onPrepare = vi.fn(() => new Promise<number | null>((resolve) => { resolveCheck = resolve }))
+    const { button, press, pressKey, onConfirm } = setup({ onPrepare })
+    await press()
+    expect(button).toHaveAttribute('data-stage', 'checking')
+    expect(button).toHaveTextContent('检查中…')
+    await pressKey()
+    await press()
+    expect(onConfirm).not.toHaveBeenCalled()
+    await act(async () => { resolveCheck(7) })
+    expect(button).toHaveAttribute('data-stage', 'confirm')
+  })
+
+  it('recovers to idle when the pre-send check times out', async () => {
+    const onPrepare = vi.fn(() => new Promise<number | null>(() => { /* never resolves */ }))
+    const { button, press, onConfirm } = setup({ onPrepare })
+    await press()
+    expect(button).toHaveAttribute('data-stage', 'checking')
+    await act(async () => { vi.advanceTimersByTime(CHECK_TIMEOUT_MS + 1) })
+    expect(button).toHaveAttribute('data-stage', 'idle')
+    expect(button).toHaveTextContent('发送')
+    expect(screen.getByRole('status')).toHaveTextContent('检查超时，请重试')
+    expect(onConfirm).not.toHaveBeenCalled()
+    // A late resolution from the abandoned check must not advance the button.
+    await act(async () => {})
+    expect(button).toHaveAttribute('data-stage', 'idle')
   })
 
   it('ignores a click inside the guard interval', async () => {

@@ -125,6 +125,8 @@
   "send": {
     "sending": "正在发送…",
     "scheduling": "正在安排…",
+    "checking": "检查中…",
+    "checkFailed": "检查超时，请重试",
     "confirmEmptySubject": "无主题，确认发送",
     "confirm": "确认发送",
     "send": "发送",

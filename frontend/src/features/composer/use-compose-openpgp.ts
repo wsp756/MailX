@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { OpenPgpComposeStatus, OpenPgpSendOptions } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { openPgpKeys } from '@/lib/query-client'
@@ -19,6 +19,9 @@ export type ComposeOpenPgp = {
   check: () => Promise<{ status: OpenPgpComposeStatus; options: OpenPgpSendOptions | undefined } | null>
 }
 
+/** A hung compose-status IPC must never leave the send button waiting forever. */
+export const COMPOSE_STATUS_TIMEOUT_MS = 5_000
+
 function protection(encrypt: boolean, sign: boolean): OpenPgpSendOptions | undefined {
   return encrypt || sign ? { encrypt, sign } : undefined
 }
@@ -30,9 +33,11 @@ function protection(encrypt: boolean, sign: boolean): OpenPgpSendOptions | undef
  * check can never quietly turn encryption off; the send check decides.
  */
 export function useComposeOpenPgp(client: MailxClient, accountId: string, senderAddress: string | null, recipients: string[]): ComposeOpenPgp {
+  const queryClient = useQueryClient()
   const sorted = [...new Set(recipients.map((address) => address.trim().toLowerCase()).filter(Boolean))].sort()
+  const queryKey = openPgpKeys.compose(accountId, senderAddress, sorted)
   const query = useQuery({
-    queryKey: openPgpKeys.compose(accountId, senderAddress, sorted),
+    queryKey,
     queryFn: () => client.openPgpComposeStatus({ accountId, senderAddress, recipients: sorted }),
     enabled: Boolean(accountId),
     placeholderData: (previous) => previous,
@@ -55,7 +60,22 @@ export function useComposeOpenPgp(client: MailxClient, accountId: string, sender
     setSign,
     missing: (status?.recipients ?? []).filter((recipient) => recipient.fingerprint === null).map((recipient) => recipient.address),
     check: async () => {
-      const fresh = await query.refetch()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<null>((resolveTimeout) => {
+        timer = setTimeout(() => resolveTimeout(null), COMPOSE_STATUS_TIMEOUT_MS)
+      })
+      let fresh
+      try {
+        fresh = await Promise.race([query.refetch(), timeout])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
+      if (fresh === null) {
+        // The status IPC hung. Cancel the in-flight query so a retry issues a
+        // fresh request instead of joining the same stuck promise.
+        void queryClient.cancelQueries({ queryKey })
+        return null
+      }
       if (!fresh.data || fresh.isError) return null
       const chosen = resolve(fresh.data)
       return { status: fresh.data, options: protection(chosen.encrypt, chosen.sign) }

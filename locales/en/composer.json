@@ -129,6 +129,8 @@
   "send": {
     "sending": "Sending…",
     "scheduling": "Scheduling…",
+    "checking": "Checking…",
+    "checkFailed": "Check timed out, please try again",
     "confirmEmptySubject": "No subject — confirm send",
     "confirm": "Confirm send",
     "send": "Send",
