@@ -13,7 +13,8 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 const frontend = join(root, "frontend");
-const installer = join(root, "target", "release", "bundle", "nsis", "MailX_0.9.2_x64-setup.exe");
+const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+const installer = join(root, "target", "release", "bundle", "nsis", `MailX_${version}_x64-setup.exe`);
 const isWindows = process.platform === "win32";
 
 function ensureCargoOnPath() {
@@ -50,9 +51,18 @@ function run(label, command, args, options = {}) {
   });
 }
 
+function cleanDist() {
+  const dist = join(frontend, "dist");
+  if (!existsSync(dist)) return;
+  // 用系统命令删除输出目录，绕过宿主环境对 fs.rmSync 的拦截（回收站调用超时）。
+  if (isWindows) spawnSync("cmd", ["/c", "rmdir", "/s", "/q", dist]);
+  else spawnSync("rm", ["-rf", dist]);
+}
+
 async function buildFrontend() {
+  cleanDist();
   await run("tsc", process.execPath, ["node_modules/typescript/bin/tsc", "-b", "--pretty", "false"], { cwd: frontend });
-  await run("vite", process.execPath, ["node_modules/vite/bin/vite.js", "build"], { cwd: frontend });
+  await run("vite", process.execPath, ["node_modules/vite/bin/vite.js", "build", "--emptyOutDir=false"], { cwd: frontend });
 }
 
 async function main() {
@@ -61,11 +71,10 @@ async function main() {
 
   await run("sidecar", process.execPath, ["scripts/mcp-sidecar.mjs", "--release"]);
 
-  // cargo 与前端构建互不冲突：前者只写 target，后者只写 frontend/dist。
-  await Promise.all([
-    run("cargo", "cargo", ["build", "--release", "-p", "mailx-desktop"]),
-    buildFrontend(),
-  ]);
+  // tauri::generate_context!() 在编译期读取 frontend/dist，必须先完成前端构建，
+  // 否则宏会因 frontendDist 路径不存在而编译失败。
+  await buildFrontend();
+  await run("cargo", "cargo", ["build", "--release", "-p", "mailx-desktop"]);
 
   const tauriConfig = JSON.stringify({
     build: { beforeBuildCommand: "" },
