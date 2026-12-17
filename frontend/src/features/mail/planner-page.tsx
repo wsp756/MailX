@@ -470,7 +470,7 @@ export function PlannerPage({
           className="min-h-0 flex-1"
           onLayoutChanged={saveDetailWidth(DETAIL_WIDTH_KEY_EVENT, eventDetailPanel, setEventDetailWidth)}
         >
-          <ResizablePanel defaultSize={100 - eventDetailWidth} minSize={35} className="min-h-0 min-w-0">
+          <ResizablePanel defaultSize={`${100 - eventDetailWidth}%`} minSize="35%" className="min-h-0 min-w-0">
             <PlannerCalendar
               items={planner.items}
               selectedDate={selectedDate}
@@ -480,7 +480,7 @@ export function PlannerPage({
             />
           </ResizablePanel>
           <ResizableHandle withHandle />
-          <ResizablePanel panelRef={eventDetailPanel} defaultSize={eventDetailWidth} minSize={15} maxSize={60} className="flex min-h-0 flex-col border-l border-border/60">
+          <ResizablePanel panelRef={eventDetailPanel} defaultSize={`${eventDetailWidth}%`} minSize="15%" maxSize="60%" className="flex min-h-0 flex-col border-l border-border/60">
             <div className="border-b border-border/60 px-3 py-2 text-xs font-semibold text-muted-foreground">
               {new Intl.DateTimeFormat(undefined, { month: 'long', day: 'numeric', weekday: 'short' }).format(new Date(`${selectedDate}T00:00:00`))}
             </div>
@@ -493,9 +493,9 @@ export function PlannerPage({
           className="min-h-0 flex-1"
           onLayoutChanged={saveDetailWidth(DETAIL_WIDTH_KEY_TASK, taskDetailPanel, setTaskDetailWidth)}
         >
-          <ResizablePanel defaultSize={100 - taskDetailWidth} minSize={35} className="min-h-0 min-w-0 overflow-y-auto">{list}</ResizablePanel>
+          <ResizablePanel defaultSize={`${100 - taskDetailWidth}%`} minSize="35%" className="min-h-0 min-w-0 overflow-y-auto">{list}</ResizablePanel>
           <ResizableHandle withHandle />
-          <ResizablePanel panelRef={taskDetailPanel} defaultSize={taskDetailWidth} minSize={15} maxSize={60} className="flex min-h-0 flex-col border-l border-border/60">
+          <ResizablePanel panelRef={taskDetailPanel} defaultSize={`${taskDetailWidth}%`} minSize="15%" maxSize="60%" className="flex min-h-0 flex-col border-l border-border/60">
             <PlannerDetail
               item={selectedTask}
               kind="task"
