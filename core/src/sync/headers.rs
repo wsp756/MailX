@@ -1,6 +1,8 @@
 //! Best-effort decoding of metadata fetched without message bodies.
 
+use base64::Engine;
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone, Utc};
+use mail_parser::decoders::charsets::map::charset_decoder;
 use mail_parser::{Address, MessageParser};
 
 use crate::imap::RemoteHeader;
@@ -57,11 +59,31 @@ pub(crate) fn parse_header(
         .map(|date| date.with_timezone(&Utc))
         .or(sent_at)
         .unwrap_or(sync_time);
-    let subject = parsed
+    // mail-parser decodes each RFC 2047 encoded-word independently. Some
+    // senders (notably JavaMail-based OA systems) split a single multi-byte
+    // UTF-8 character across adjacent words; decoding them separately turns
+    // each fragment into U+FFFD. Decode from the raw header with adjacent-word
+    // byte coalescing, and fall back to mail-parser for anything unusual.
+    let coalesced = decode_subject(&remote.header);
+    let parser_subject = parsed
         .as_ref()
         .and_then(|message| message.subject())
-        .unwrap_or_default()
-        .to_owned();
+        .map(str::to_owned);
+    // Prefer whichever decoding has fewer replacement characters: coalescing
+    // repairs split multi-byte words but must never make a subject worse than
+    // the library's own best effort.
+    let subject = match (coalesced, parser_subject) {
+        (Some(a), Some(b)) => {
+            if a.matches('\u{fffd}').count() <= b.matches('\u{fffd}').count() {
+                a
+            } else {
+                b
+            }
+        }
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => String::new(),
+    };
     let from_name = from.as_ref().and_then(|address| address.name.clone());
     let from_address = from.map(|address| address.address).unwrap_or_default();
     let in_reply_to = parsed
@@ -149,6 +171,204 @@ pub(crate) fn parse_header(
         is_code_candidate,
         list_unsubscribe: list_unsubscribe_stored,
     }
+}
+
+/// Decode a `Subject` header from its raw bytes, coalescing adjacent RFC 2047
+/// encoded-words before charset decoding. RFC 2047 allows a multi-byte character
+/// to be split across consecutive words; decoding each word on its own (as
+/// mail-parser does) replaces every fragment with U+FFFD. Senders that fold a
+/// long UTF-8 subject mid-character otherwise produce `◆◆◆` in the UI.
+fn decode_subject(raw: &[u8]) -> Option<String> {
+    let value = raw_header_value(raw, b"Subject")?;
+
+    #[derive(Clone)]
+    enum Piece<'a> {
+        Encoded { charset: &'a [u8], bytes: Vec<u8> },
+        Literal(&'a [u8]),
+    }
+
+    fn decode_bytes(charset: &[u8], bytes: &[u8]) -> String {
+        if let Some(decoder) = charset_decoder(charset) {
+            decoder(bytes)
+        } else {
+            // mail-parser has no decoder for utf-8; decode it directly so a
+            // coalesced multi-byte sequence becomes one character, not several
+            // replacement characters.
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    }
+
+    fn decode_qp(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(data.len());
+        let mut i = 0;
+        while i < data.len() {
+            match data[i] {
+                b'=' if i + 2 < data.len() => {
+                    let hex = |c: u8| -> Option<u8> {
+                        match c {
+                            b'0'..=b'9' => Some(c - b'0'),
+                            b'A'..=b'F' => Some(c - b'A' + 10),
+                            b'a'..=b'f' => Some(c - b'a' + 10),
+                            _ => None,
+                        }
+                    };
+                    if let (Some(hi), Some(lo)) = (hex(data[i + 1]), hex(data[i + 2])) {
+                        out.push(hi << 4 | lo);
+                        i += 3;
+                    } else {
+                        out.push(data[i]);
+                        i += 1;
+                    }
+                }
+                b'_' => {
+                    out.push(b' ');
+                    i += 1;
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    // Scan the header value into encoded-words and literal runs.
+    let mut pieces: Vec<Piece<'_>> = Vec::new();
+    let mut literal_start = 0usize;
+    let mut i = 0usize;
+    while i + 1 < value.len() {
+        if value[i] == b'=' && value[i + 1] == b'?' {
+            if let Some((end, charset, encoding, data)) = parse_encoded_word(&value, i) {
+                if literal_start < i {
+                    let run = &value[literal_start..i];
+                    if !run.iter().all(|b| b.is_ascii_whitespace()) {
+                        pieces.push(Piece::Literal(run));
+                    }
+                }
+                let bytes = match encoding {
+                    b'B' | b'b' => {
+                        // RFC 2047 words may be folded inside their payload;
+                        // strip whitespace before base64 decoding.
+                        let compact: Vec<u8> = data
+                            .iter()
+                            .copied()
+                            .filter(|b| !b.is_ascii_whitespace())
+                            .collect();
+                        base64::engine::general_purpose::STANDARD
+                            .decode(compact)
+                            .unwrap_or_default()
+                    }
+                    b'Q' | b'q' => decode_qp(data),
+                    _ => Vec::new(),
+                };
+                pieces.push(Piece::Encoded { charset, bytes });
+                i = end;
+                literal_start = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if literal_start < value.len() {
+        let run = &value[literal_start..];
+        if !run.iter().all(|b| b.is_ascii_whitespace()) {
+            pieces.push(Piece::Literal(run));
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+
+    // Coalesce consecutive Encoded pieces that share a charset: concatenate
+    // their decoded bytes, then run the charset decoder exactly once.
+    let mut out = String::new();
+    let mut idx = 0;
+    while idx < pieces.len() {
+        match &pieces[idx] {
+            Piece::Literal(bytes) => {
+                out.push_str(&String::from_utf8_lossy(bytes));
+                idx += 1;
+            }
+            Piece::Encoded { charset, .. } => {
+                let charset = *charset;
+                let mut merged = Vec::new();
+                while idx < pieces.len() {
+                    match &pieces[idx] {
+                        Piece::Encoded { charset: c, bytes } if *c == charset => {
+                            merged.extend_from_slice(bytes);
+                            idx += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                out.push_str(&decode_bytes(charset, &merged));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Return the (unfolded) raw value bytes of a header field.
+fn raw_header_value(raw: &[u8], name: &[u8]) -> Option<Vec<u8>> {
+    let mut collected: Option<Vec<u8>> = None;
+    for line in raw.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            break;
+        }
+        if line.first() == Some(&b' ') || line.first() == Some(&b'\t') {
+            if let Some(value) = collected.as_mut() {
+                value.push(b' ');
+                value.extend_from_slice(line);
+            }
+            continue;
+        }
+        let mut parts = line.splitn(2, |b| *b == b':');
+        let field = parts.next().unwrap_or_default();
+        if field.eq_ignore_ascii_case(name) {
+            let value = parts
+                .next()
+                .map(|value| value.strip_prefix(b" ").unwrap_or(value))
+                .unwrap_or_default();
+            collected = Some(value.to_vec());
+        } else if collected.is_some() {
+            break;
+        }
+    }
+    collected.filter(|value| !value.is_empty())
+}
+
+/// Parse one RFC 2047 encoded-word starting at `start`. Returns the index just
+/// past its closing `?=`, plus charset, encoding and payload slices.
+fn parse_encoded_word(value: &[u8], start: usize) -> Option<(usize, &[u8], u8, &[u8])> {
+    let mut i = start + 2; // skip "=?"
+    let charset_start = i;
+    while i < value.len() && value[i] != b'?' {
+        i += 1;
+    }
+    if i >= value.len() || i == charset_start {
+        return None;
+    }
+    let charset = &value[charset_start..i];
+    i += 1;
+    let encoding = *value.get(i)?;
+    if !matches!(encoding, b'B' | b'b' | b'Q' | b'q') {
+        return None;
+    }
+    i += 1;
+    if value.get(i) != Some(&b'?') {
+        return None;
+    }
+    i += 1;
+    let data_start = i;
+    while i + 1 < value.len() {
+        if value[i] == b'?' && value[i + 1] == b'=' {
+            return Some((i + 2, charset, encoding, &value[data_start..i]));
+        }
+        i += 1;
+    }
+    None
 }
 
 fn header_text(message: &mail_parser::Message<'_>, name: &str) -> Option<String> {
@@ -324,6 +544,65 @@ mod tests {
         assert_eq!((none.in_reply_to, none.references_header), (None, None));
         let long = format!("In-Reply-To: <{}@x.test>\r\n\r\n", "a".repeat(1000));
         assert_eq!(parse_header(&remote(long), sync_time()).in_reply_to, None);
+    }
+
+    #[test]
+    fn coalesces_utf8_character_split_across_encoded_words() {
+        use base64::Engine;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        // JavaMail-based senders can split one UTF-8 character across several
+        // adjacent encoded-words. "吴生朴": 吴=E5 90 B4, 生=E7 94 9F, 朴=E6 9C B4.
+        // Put each byte of 生 into its own word; mail-parser renders ◆◆◆.
+        let subject = format!(
+            "=?UTF-8?B?{}?= =?UTF-8?B?{}?= =?UTF-8?B?{}?= =?UTF-8?B?{}?= =?UTF-8?B?{}?=",
+            b64(&[0xE5, 0x90, 0xB4]),
+            b64(&[0xE7]),
+            b64(&[0x94]),
+            b64(&[0x9F]),
+            b64(&[0xE6, 0x9C, 0xB4]),
+        );
+        let record = parse_header(&remote(format!("Subject: {subject}\r\n\r\n")), sync_time());
+        assert_eq!(
+            record.subject, "吴生朴",
+            "split UTF-8 bytes must coalesce into one character"
+        );
+        assert!(!record.subject.contains('\u{fffd}'));
+
+        // The folding variant seen in real OA mail: the split words are on a
+        // folded continuation line.
+        let folded = format!(
+            "Subject: =?UTF-8?B?{}?=\r\n =?UTF-8?B?{}?= =?UTF-8?B?{}?= =?UTF-8?B?{}?=\r\n =?UTF-8?B?{}?=\r\n\r\n",
+            b64(&[0xE5, 0x90, 0xB4]),
+            b64(&[0xE7]),
+            b64(&[0x94]),
+            b64(&[0x9F]),
+            b64(&[0xE6, 0x9C, 0xB4]),
+        );
+        let record = parse_header(&remote(folded), sync_time());
+        assert_eq!(record.subject, "吴生朴");
+    }
+
+    #[test]
+    fn decodes_long_split_folded_oa_subject() {
+        use base64::Engine;
+        let full = "[会议主题:网络安全讨论],已成功预定,在海西#12楼会议室一【12#】,请准时与会.";
+        let bytes = full.as_bytes();
+        // Simulate an OA sender that base64-encodes the subject in fixed 4-byte
+        // chunks (cutting through multi-byte characters) and folds every word
+        // onto its own line — exactly the shape found in synced mail.
+        let words: Vec<String> = bytes
+            .chunks(4)
+            .map(|chunk| {
+                format!(
+                    "=?UTF-8?B?{}?=",
+                    base64::engine::general_purpose::STANDARD.encode(chunk)
+                )
+            })
+            .collect();
+        let folded = format!("Subject: {}\r\n\r\n", words.join("\r\n "));
+        let record = parse_header(&remote(folded), sync_time());
+        assert_eq!(record.subject, full);
+        assert!(!record.subject.contains('\u{fffd}'));
     }
 
     #[test]
