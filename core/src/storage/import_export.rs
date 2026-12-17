@@ -105,13 +105,19 @@ impl Storage {
             [folder_id],
             |row| row.get(0),
         )?;
+        // Deduplicate within the *target folder* only. Local folders and a
+        // remote account's Sent share the account's mailbox source, so keying
+        // on account + source alone would treat a message already in INBOX as
+        // a duplicate of an import into a local folder (or Sent) and silently
+        // drop it. The same bytes legitimately belong in several folders;
+        // re-importing into the same folder must still be a no-op.
         let duplicate: bool = tx.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM message_bodies b
                 JOIN messages m ON m.id = b.message_id
-                WHERE b.raw_sha256 = ?1 AND m.account_id = ?2 AND m.mailbox_source_id = ?3
+                WHERE b.raw_sha256 = ?1 AND m.folder_id = ?2
             )",
-            params![blob.sha256, account_id, source_id],
+            params![blob.sha256, folder_id],
             |row| row.get(0),
         )?;
         if duplicate {

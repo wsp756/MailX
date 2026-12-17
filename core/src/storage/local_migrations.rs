@@ -91,7 +91,7 @@ mod tests {
             let at = &all[(entry.version - 1) as usize];
             assert_eq!(
                 at.description,
-                LOCAL[(entry.version as usize - MIGRATIONS.len() - 1)].description,
+                LOCAL[entry.version as usize - MIGRATIONS.len() - 1].description,
                 "local migration {} drifted from its stable key",
                 entry.key
             );

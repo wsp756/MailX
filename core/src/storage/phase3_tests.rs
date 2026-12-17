@@ -710,6 +710,74 @@ fn importing_an_eml_stores_the_whole_mime_and_undo_removes_it() {
 }
 
 #[test]
+fn importing_same_bytes_into_different_local_folders_is_not_a_duplicate() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    let first = storage.create_local_folder("First", None).unwrap();
+    let second = storage.create_local_folder("Second", None).unwrap();
+    let raw = b"From: Alice <alice@example.test>\r\nTo: bob@example.test\r\nSubject: Shared\r\nDate: Wed, 01 Oct 2025 10:00:00 +0000\r\nMessage-ID: <shared@example.test>\r\n\r\nbody";
+
+    let blob = storage.put_blob(raw).unwrap();
+    let record = parse_file_header(raw, chrono::Utc::now());
+
+    let (batch1, _, _) = storage.start_local_import(&first.id).unwrap();
+    let id1 = Uuid::new_v4().to_string();
+    let rendered1 = render(raw, &id1).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch1, &first.id, &blob, &id1, &record, &rendered1)
+            .unwrap(),
+        LocalImportOutcome::Imported
+    );
+    storage.finish_local_import(&batch1, 1, 1, 0, 0).unwrap();
+
+    // Both local folders share the account + mailbox source with INBOX.
+    // Importing the exact same bytes into another folder must succeed; the
+    // old account+source dedup key reported this as a duplicate and left the
+    // target folder empty even though the message was "already in folders".
+    let (batch2, _, _) = storage.start_local_import(&second.id).unwrap();
+    let id2 = Uuid::new_v4().to_string();
+    let rendered2 = render(raw, &id2).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch2, &second.id, &blob, &id2, &record, &rendered2)
+            .unwrap(),
+        LocalImportOutcome::Imported
+    );
+    storage.finish_local_import(&batch2, 1, 1, 0, 0).unwrap();
+
+    let first_total: u32 = storage
+        .db
+        .query_row(
+            "SELECT total_count FROM folders WHERE id = ?1",
+            [&first.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let second_total: u32 = storage
+        .db
+        .query_row(
+            "SELECT total_count FROM folders WHERE id = ?1",
+            [&second.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(first_total, 1);
+    assert_eq!(second_total, 1);
+
+    // Re-importing into the very same folder is still a no-op duplicate.
+    let (batch3, _, _) = storage.start_local_import(&second.id).unwrap();
+    let id3 = Uuid::new_v4().to_string();
+    let rendered3 = render(raw, &id3).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch3, &second.id, &blob, &id3, &record, &rendered3)
+            .unwrap(),
+        LocalImportOutcome::Duplicate
+    );
+}
+
+#[test]
 fn importing_an_eml_into_a_remote_sent_folder_keeps_the_account_source_and_is_visible() {
     let directory = TempDir::new().unwrap();
     let mut storage = Storage::open(directory.path()).unwrap();
