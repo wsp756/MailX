@@ -123,9 +123,10 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
-  // Sent import: the unified Sent row opens an account picker, then imports
-  // external eml/mbox mail straight into that account's Sent folder.
+  // Folder import: the unified Sent / Inbox rows open an account picker, then
+  // import external eml/mbox mail straight into that account's folder.
   const [sentImportOpen, setSentImportOpen] = useState(false)
+  const [inboxImportOpen, setInboxImportOpen] = useState(false)
   const [creatingTag, setCreatingTag] = useState(false)
   const [editingTag, setEditingTag] = useState<MailTag | null>(null)
   const [removingTag, setRemovingTag] = useState<MailTag | null>(null)
@@ -514,7 +515,12 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
+              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false), (
+                <ContextMenuItem onClick={() => setInboxImportOpen(true)}>
+                  <HugeiconsIcon icon={MailUpload01Icon} />
+                  {t('mail:inboxImport.menuLabel')}
+                </ContextMenuItem>
+              ))}
               <TopRow
                 icon={Mail01Icon}
                 label={t('mail:allUnread')}
@@ -1041,6 +1047,19 @@ export function MailSidebar({ profileScopeKey, accounts, folders, loading, syncS
           client={client}
           refresh={onFoldersChanged ?? (() => {})}
           onClose={() => setSentImportOpen(false)}
+        />
+      )}
+      {inboxImportOpen && (
+        <SentImportDialog
+          open
+          kind="inbox"
+          targets={remoteAccounts.flatMap((account) => {
+            const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === 'inbox')
+            return folder ? [{ account, folder }] : []
+          })}
+          client={client}
+          refresh={onFoldersChanged ?? (() => {})}
+          onClose={() => setInboxImportOpen(false)}
         />
       )}
       {client && creatingLocalFolder && (

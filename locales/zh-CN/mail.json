@@ -823,6 +823,14 @@
     "fromFiles": "选择邮件文件…",
     "fromFolder": "选择文件夹…"
   },
+  "inboxImport": {
+    "menuLabel": "导入邮件到收件箱…",
+    "title": "导入邮件到收件箱",
+    "description": "选择一个邮箱账号，再把本机 .eml / mbox 邮件或文件夹导入到它的收件箱中。导入的邮件仅保存在本机，不会上传到服务器。",
+    "account": "选择账号",
+    "fromFiles": "选择邮件文件…",
+    "fromFolder": "选择文件夹…"
+  },
   "folderRoleAssigned": "已将「{{folder}}」设为{{role}}",
   "folderRoleReset": "已恢复「{{folder}}」的自动识别",
   "folderRoleUpdateFailed": "无法更新特殊文件夹映射",

@@ -1,3 +1,4 @@
+import './lib/boot-error-guard'
 import { StrictMode } from 'react'
 import { CSPProvider } from '@base-ui/react/csp-provider'
 import { createRoot } from 'react-dom/client'

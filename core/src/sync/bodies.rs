@@ -1314,7 +1314,8 @@ async fn run(
         };
         let committed = store(&shared, &token, move |service, identity| {
             if service.body_commit_download(identity, &updated.0, &updated.1, is_partial)? {
-                Ok(())
+                let applied = service.reapply_incoming_rules_for_message(&identity.message_id)?;
+                Ok(applied)
             } else {
                 Err(stale())
             }
@@ -1322,7 +1323,21 @@ async fn run(
         .await;
         metrics.process = process_started.elapsed();
         return match committed {
-            Ok(()) => {
+            Ok(applied) => {
+                if applied > 0
+                    && let Some(events) = &shared.events
+                {
+                    events.emit(&CoreEvent::MailStateChanged(
+                        crate::events::MailStateChanged {
+                            account_ids: Vec::new(),
+                            email_ids: vec![token.identity.message_id.clone()],
+                            source: crate::events::MailChangeSource::User,
+                            kind: crate::events::MailStateChangeKind::Tags,
+                            changed_count: applied,
+                            undo_token: None,
+                        },
+                    ));
+                }
                 metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
                 FlightOutcome::Ready
             }
@@ -1489,14 +1504,31 @@ async fn run(
     match prepared {
         Ok((blob, rendered)) => match store(&shared, &token, move |service, identity| {
             if service.body_commit_download(identity, &blob, &rendered, is_partial)? {
-                Ok(())
+                // The body is now cached, so incoming rules with body
+                // conditions can finally be evaluated for this message.
+                let applied = service.reapply_incoming_rules_for_message(&identity.message_id)?;
+                Ok(applied)
             } else {
                 Err(stale())
             }
         })
         .await
         {
-            Ok(()) => {
+            Ok(applied) => {
+                if applied > 0
+                    && let Some(events) = &shared.events
+                {
+                    events.emit(&CoreEvent::MailStateChanged(
+                        crate::events::MailStateChanged {
+                            account_ids: Vec::new(),
+                            email_ids: vec![token.identity.message_id.clone()],
+                            source: crate::events::MailChangeSource::User,
+                            kind: crate::events::MailStateChangeKind::Tags,
+                            changed_count: applied,
+                            undo_token: None,
+                        },
+                    ));
+                }
                 metrics.process = process_started.elapsed();
                 progress.finish(
                     body.bytes_received,

@@ -14,20 +14,23 @@ import type { MailxClient } from '@/lib/mailx-client'
 export type SentImportTarget = { account: Account; folder: Folder }
 
 /**
- * Imports external `.eml` / mbox mail into an account's Sent folder. The user
- * first picks the account, then picks files or a folder of files; the host's
- * native picker is the only source of paths. The whole batch is undoable.
+ * Imports external `.eml` / mbox mail into one of an account's folders. The
+ * user first picks the account, then picks files or a folder of files; the
+ * host's native picker is the only source of paths. The whole batch is undoable.
+ * `kind` selects the wording (Sent vs Inbox); both share the same flow.
  */
-export function SentImportDialog({ open, targets, client, refresh, onClose }: {
+export function SentImportDialog({ open, targets, client, refresh, onClose, kind = 'sent' }: {
   open: boolean
   targets: SentImportTarget[]
   client?: MailxClient
   refresh: () => void | Promise<unknown>
   onClose: () => void
+  kind?: 'sent' | 'inbox'
 }) {
   useTranslation()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const ns = kind === 'inbox' ? 'inboxImport' : 'sentImport'
 
   const selected = targets.find((item) => item.account.id === selectedId) ?? null
 
@@ -48,10 +51,10 @@ export function SentImportDialog({ open, targets, client, refresh, onClose }: {
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose() }}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{t('mail:sentImport.title')}</DialogTitle>
-          <DialogDescription>{t('mail:sentImport.description')}</DialogDescription>
+          <DialogTitle>{t(`mail:${ns}.title`)}</DialogTitle>
+          <DialogDescription>{t(`mail:${ns}.description`)}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-1" role="radiogroup" aria-label={t('mail:sentImport.account')}>
+        <div className="flex flex-col gap-1" role="radiogroup" aria-label={t(`mail:${ns}.account`)}>
           {targets.map(({ account }) => (
             <button
               key={account.id}
@@ -72,8 +75,8 @@ export function SentImportDialog({ open, targets, client, refresh, onClose }: {
         </div>
         <DialogFooter>
           <Button type="button" variant="ghost" onClick={onClose} disabled={busy}>{t('mail:cancel')}</Button>
-          <Button type="button" disabled={busy || !selected} onClick={() => void run('files')}>{t('mail:sentImport.fromFiles')}</Button>
-          <Button type="button" disabled={busy || !selected} onClick={() => void run('folder')}>{t('mail:sentImport.fromFolder')}</Button>
+          <Button type="button" disabled={busy || !selected} onClick={() => void run('files')}>{t(`mail:${ns}.fromFiles`)}</Button>
+          <Button type="button" disabled={busy || !selected} onClick={() => void run('folder')}>{t(`mail:${ns}.fromFolder`)}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

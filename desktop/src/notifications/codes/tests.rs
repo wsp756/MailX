@@ -212,6 +212,33 @@ fn a_late_settings_read_cannot_restore_revoked_notification_content() {
 }
 
 #[test]
+fn ordinary_mail_goes_native_only_when_the_window_is_hidden() {
+    let settings = NotificationSettings::default();
+    // Ordinary mail: bubble it while in front, announce it natively once hidden.
+    let ordinary = plan_batch(
+        &mail(),
+        &settings,
+        false,
+        SupportedLocale::En,
+        &HashMap::new(),
+    );
+    let summary = ordinary
+        .iter()
+        .find(|delivery| delivery.code.is_none())
+        .unwrap();
+    assert!(bubble_only(summary, true));
+    assert!(!bubble_only(summary, false));
+    // A verification code always takes the native path, in either window state.
+    let mixed = plan_batch(&mail(), &settings, false, SupportedLocale::En, &found());
+    let code = mixed
+        .iter()
+        .find(|delivery| delivery.code.is_some())
+        .unwrap();
+    assert!(!bubble_only(code, true));
+    assert!(!bubble_only(code, false));
+}
+
+#[test]
 fn mixed_and_code_only_batches_sound_once_and_use_current_language() {
     let settings = NotificationSettings {
         sound: NotificationSound::Chime,

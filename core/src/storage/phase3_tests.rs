@@ -856,6 +856,106 @@ fn importing_an_eml_into_a_remote_sent_folder_keeps_the_account_source_and_is_vi
 }
 
 #[test]
+fn importing_an_eml_into_a_remote_inbox_folder_keeps_the_account_source_and_is_visible() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    storage
+        .db
+        .execute_batch(
+            "INSERT INTO accounts (id, revision, display_name, email_address, mailbox_source_id,
+                 mail_backend, protocol_kind, created_at, updated_at)
+             VALUES ('acc-inbox', 1, 'Work', 'work@example.test', 'src-inbox', 'imapSmtp', 'imapSmtp',
+                 '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+             INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role,
+                 selectable, attributes, unread_count, total_count, synced_at, origin)
+             VALUES ('fld-inbox', 'acc-inbox', 'src-inbox', 'INBOX', 'Inbox', 'inbox', 1, '[]', 0, 0,
+                 '2026-11-01T00:00:00.000Z', 'remote');",
+        )
+        .unwrap();
+
+    let raw = b"From: client@example.test\r\nTo: work@example.test\r\nSubject: Imported into inbox\r\nDate: Wed, 01 Oct 2025 10:00:00 +0000\r\nMessage-ID: <inbox-import@example.test>\r\n\r\nbody";
+    let (batch, _account_id, source_id) = storage.start_local_import("fld-inbox").unwrap();
+    assert_eq!(source_id, "src-inbox");
+    let message_id = Uuid::new_v4().to_string();
+    let rendered = render(raw, &message_id).unwrap();
+    let record = parse_file_header(raw, chrono::Utc::now());
+    let blob = storage.put_blob(raw).unwrap();
+    assert_eq!(
+        storage
+            .import_local_message(&batch, "fld-inbox", &blob, &message_id, &record, &rendered,)
+            .unwrap(),
+        LocalImportOutcome::Imported
+    );
+    storage.finish_local_import(&batch, 1, 1, 0, 0).unwrap();
+
+    // The Inbox list joins messages to folders on account AND mailbox_source_id.
+    let visible: bool = storage
+        .db
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM messages m
+                JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+                JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+                     AND f.mailbox_source_id = m.mailbox_source_id
+                WHERE m.id = ?1 AND f.role = 'inbox' AND m.remote_state = 'present' AND f.selectable = 1
+             )",
+            [&message_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        visible,
+        "an imported Inbox message must appear in the account's Inbox view"
+    );
+
+    let link: String = storage
+        .db
+        .query_row(
+            "SELECT sync_link_state FROM messages WHERE id = ?1",
+            [&message_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        link, "local_only",
+        "sync must skip a locally imported Inbox message"
+    );
+
+    assert_eq!(storage.undo_import_batch(&batch).unwrap(), 1);
+    let remaining: u32 = storage
+        .db
+        .query_row(
+            "SELECT COUNT(*) FROM messages WHERE folder_id = 'fld-inbox'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the Inbox import batch is fully undoable");
+}
+
+#[test]
+fn importing_into_a_remote_structural_folder_other_than_sent_or_inbox_is_rejected() {
+    let directory = TempDir::new().unwrap();
+    let mut storage = Storage::open(directory.path()).unwrap();
+    storage
+        .db
+        .execute_batch(
+            "INSERT INTO accounts (id, revision, display_name, email_address, mailbox_source_id,
+                 mail_backend, protocol_kind, created_at, updated_at)
+             VALUES ('acc-junk', 1, 'Work', 'work@example.test', 'src-junk', 'imapSmtp', 'imapSmtp',
+                 '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+             INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role,
+                 selectable, attributes, unread_count, total_count, synced_at, origin)
+             VALUES ('fld-junk', 'acc-junk', 'src-junk', 'Junk', 'Junk', 'junk', 1, '[]', 0, 0,
+                 '2026-11-01T00:00:00.000Z', 'remote');",
+        )
+        .unwrap();
+
+    let error = storage.start_local_import("fld-junk").unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[test]
 fn deleting_a_local_folder_takes_back_pending_work_instead_of_losing_mail() {
     let directory = TempDir::new().unwrap();
     let mut storage = Storage::open(directory.path()).unwrap();

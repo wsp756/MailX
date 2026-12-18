@@ -870,6 +870,14 @@
     "fromFiles": "Choose files…",
     "fromFolder": "Choose folder…"
   },
+  "inboxImport": {
+    "menuLabel": "Import mail to Inbox…",
+    "title": "Import mail to Inbox",
+    "description": "Choose a mail account, then import local .eml / mbox files or a folder into its Inbox. Imported mail stays on this device and is never uploaded.",
+    "account": "Choose account",
+    "fromFiles": "Choose files…",
+    "fromFolder": "Choose folder…"
+  },
   "folderRoleAssigned": "Assigned “{{folder}}” as {{role}}",
   "folderRoleReset": "Reset “{{folder}}” to automatic detection",
   "folderRoleUpdateFailed": "Could not update special folder mapping",

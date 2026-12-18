@@ -385,12 +385,13 @@ fn deliver_new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNotific
                     let deliveries =
                         plan_batch(&mail, &policy.settings, focused, policy.locale, &found);
                     for delivery in deliveries {
-                        // Ordinary new mail is shown only by the in-app light
-                        // bubble; native toasts are reserved for verification
-                        // codes so a plain arrival never flashes a dark system
-                        // notification. Code detection above still runs for all
-                        // messages, so code notices keep their copy action.
-                        if delivery.code.is_none() {
+                        // Ordinary new mail relies on the in-app bubble while
+                        // the window is in front, where a native toast would
+                        // interrupt reading. Hidden (minimized to tray), the
+                        // bubble cannot be seen, so the native reminder is used.
+                        // Verification codes always use the native path for
+                        // their copy action.
+                        if bubble_only(&delivery, focused) {
                             continue;
                         }
                         let recognition = delivery
@@ -414,6 +415,16 @@ struct Delivery {
     code: Option<Candidate>,
     sender_address: Option<String>,
     is_priority: bool,
+}
+
+/// Whether an arrival is left to the in-app bubble and must not produce a
+/// native notification. Only ordinary mail while the window is in front: the
+/// page is visible there, so the light bubble is enough and a dark system toast
+/// would just interrupt reading. With the window hidden (minimized to tray),
+/// ordinary mail is announced natively so the user still gets a reminder.
+/// Verification codes always take the native path for their copy action.
+fn bubble_only(delivery: &Delivery, window_in_front: bool) -> bool {
+    delivery.code.is_none() && window_in_front
 }
 
 /// Detected messages leave the ordinary account summary, so each arrival is

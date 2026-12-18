@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
 use super::Storage;
@@ -459,6 +459,48 @@ impl Storage {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Cached fields of one message for a post-arrival rule pass, with its
+    /// account id. Used after a body is cached so body conditions can finally
+    /// be evaluated. The visibility filter matches `rule_candidates`; an
+    /// unknown, moved-away, deleted or blocked message yields `None`.
+    pub(crate) fn rule_candidate_for_message(
+        &self,
+        email_id: &str,
+    ) -> Result<Option<(String, crate::mail::RuleCandidate)>, AppError> {
+        let sql = format!(
+            "SELECT m.account_id, m.id, m.subject, m.from_address,
+                    COALESCE(b.plain_text, m.preview)
+             FROM messages m
+             LEFT JOIN message_bodies b ON b.message_id = m.id
+             JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
+             JOIN folders f ON f.id = COALESCE(
+                 (SELECT v.target_folder_id FROM message_moves v WHERE v.message_id = m.id), m.folder_id)
+                 AND f.account_id = m.account_id AND f.mailbox_source_id = m.mailbox_source_id
+             WHERE m.id = ?1
+               AND m.remote_state = 'present'
+               AND f.selectable = 1
+               AND f.role NOT IN ('junk', 'trash')
+               AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id)
+               AND NOT {}",
+            super::messages::blocked_sql!()
+        );
+        let mut stmt = self.db.prepare_cached(&sql)?;
+        let row = stmt
+            .query_row(params![email_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    crate::mail::RuleCandidate {
+                        email_id: row.get(1)?,
+                        subject: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        from_address: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        body: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    },
+                ))
+            })
+            .optional()?;
+        Ok(row)
     }
 
     /// Whether a rule's actions reference only valid local targets.

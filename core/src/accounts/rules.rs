@@ -226,6 +226,30 @@ impl AccountService {
         self.apply_rules(account_id, RuleDirection::Incoming, &targets)
     }
 
+    /// Re-runs incoming rules for one message after its body becomes cached.
+    /// Arrival-time evaluation only has subject and sender, so rules with body
+    /// conditions cannot match yet. All rule actions are idempotent (tags use
+    /// INSERT OR IGNORE, star is set true, moves are guarded by message_moves),
+    /// so a second pass is safe and also catches pure-subject rules missed for
+    /// any reason. Returns the number of applied actions for UI refresh.
+    pub(crate) fn reapply_incoming_rules_for_message(
+        &mut self,
+        email_id: &str,
+    ) -> Result<u32, AppError> {
+        let Some((account_id, candidate)) = self.storage.rule_candidate_for_message(email_id)?
+        else {
+            return Ok(0);
+        };
+        let fields = RuleMessageFields {
+            subject: &candidate.subject,
+            from_address: &candidate.from_address,
+            body: &candidate.body,
+        };
+        let targets = [(candidate.email_id, fields)];
+        let outcome = self.apply_rules(&account_id, RuleDirection::Incoming, &targets)?;
+        Ok(outcome.applied)
+    }
+
     /// Applies outgoing rules to a queued local Sent copy. Star and move are
     /// not meaningful for a `local-sent:` id, so only tag actions are used.
     pub(crate) fn apply_outgoing_rules(
@@ -271,7 +295,181 @@ impl AccountService {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use tempfile::TempDir;
+    use uuid::Uuid;
+
+    use crate::accounts::AccountService;
+    use crate::accounts::types::{
+        AccountConfigInput, AuthenticationInput, ConnectionConfig, CreateAccountRequest,
+        MailConnection, PasswordAuthenticationInput, RouteInput, SecretUpdate, TlsMode,
+    };
+    use crate::secrets::SecretValue;
+    use crate::secrets::test_support::MemorySecrets;
+
     use super::*;
+
+    fn mailbox_request(email: &str) -> CreateAccountRequest {
+        let endpoint = |host: &str, port| ConnectionConfig {
+            host: host.into(),
+            port,
+            tls: TlsMode::Implicit,
+            username: email.into(),
+            trusted_certificate: None,
+        };
+        CreateAccountRequest {
+            request_id: Uuid::new_v4().to_string(),
+            config: AccountConfigInput {
+                display_name: "Rules mailbox".into(),
+                color: None,
+                sender_name: None,
+                use_provider_icon: true,
+                sync_window: None,
+                email_address: email.into(),
+                provider_id: None,
+                connection: MailConnection::ImapSmtp {
+                    imap: endpoint("imap.example.test", 993),
+                    smtp: endpoint("smtp.example.test", 465),
+                },
+                authentication: AuthenticationInput::Password {
+                    credentials: PasswordAuthenticationInput::Shared {
+                        password: SecretUpdate::Replace {
+                            value: SecretValue::new("fixture-password".into()),
+                        },
+                    },
+                },
+                route: RouteInput::Direct,
+            },
+        }
+    }
+
+    #[test]
+    fn reapplying_incoming_rules_uses_the_cached_body_to_match() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut service = AccountService::open(dir.path(), secrets).unwrap();
+        let account = service
+            .create(mailbox_request("rules@example.test"))
+            .unwrap();
+
+        let tag_id = Uuid::new_v4().to_string();
+        let now = "2026-11-01T00:00:00.000Z";
+        service
+            .storage_mut()
+            .db
+            .execute(
+                "INSERT INTO mail_tags (id, name, color, sort_order, created_at, updated_at)
+                 VALUES (?1, '重点', '#ff0000', 0, ?2, ?2)",
+                rusqlite::params![tag_id, now],
+            )
+            .unwrap();
+
+        let request: crate::mail::rules::CreateMailRuleRequest = serde_json::from_value(json!({
+            "accountId": account.id,
+            "name": "正文命中",
+            "direction": "incoming",
+            "matchMode": "any",
+            "conditions": [{"field":"body","operator":"contains","value":"吴生朴"}],
+            "actions": [{"kind":"tag","target": tag_id}]
+        }))
+        .unwrap();
+        service.create_mail_rule(&request).unwrap();
+
+        // A visible cached message whose body was downloaded after arrival.
+        let email_id = Uuid::new_v4().to_string();
+        let folder_id = Uuid::new_v4().to_string();
+        service
+            .storage_mut()
+            .db
+            .execute(
+                "INSERT INTO folders (id, account_id, mailbox_source_id, remote_name, name, role,
+                     selectable, attributes, unread_count, total_count, synced_at, origin)
+                 VALUES (?1, ?2, ?3, 'INBOX', 'Inbox', 'inbox', 1, '[]', 0, 0, ?4, 'remote')",
+                rusqlite::params![folder_id, account.id, account.mailbox_source_id, now],
+            )
+            .unwrap();
+        service
+            .storage_mut()
+            .db
+            .execute(
+                "INSERT INTO messages (id, account_id, mailbox_source_id, folder_id, uid_validity, uid,
+                     subject, from_address, to_addresses, cc_addresses, reply_to_addresses, received_at,
+                     is_read, is_flagged, flags, has_attachment, remote_state, updated_at,
+                     sync_link_state, body_retention, body_state)
+                 VALUES (?1, ?2, ?3, ?4, 1, 1, '项目需求', 'sender@example.test', '[]', '[]', '[]', ?5,
+                     1, 0, '[]', 0, 'present', ?5, 'local_only', 'authoritative', 'ready')",
+                rusqlite::params![email_id, account.id, account.mailbox_source_id, folder_id, now],
+            )
+            .unwrap();
+        service
+            .storage_mut()
+            .db
+            .execute(
+                "INSERT INTO message_bodies (message_id, raw_sha256, raw_size, plain_text, sanitized_html,
+                     sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+                 VALUES (?1, ?2, 1, ?3, '', 1, '[]', 0, 0, ?4)",
+                rusqlite::params![email_id, "0".repeat(64), "正文里有吴生朴", now],
+            )
+            .unwrap();
+
+        // Before the body pass, the rule cannot fire.
+        assert_eq!(
+            service
+                .reapply_incoming_rules_for_message(&email_id)
+                .unwrap(),
+            1
+        );
+
+        let tagged: bool = service
+            .storage()
+            .db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM message_tags WHERE tag_id = ?1)",
+                [&tag_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            tagged,
+            "body-condition rule must tag the message after body is cached"
+        );
+
+        // Re-running is idempotent: no new tag row and no reported change.
+        assert_eq!(
+            service
+                .reapply_incoming_rules_for_message(&email_id)
+                .unwrap(),
+            0
+        );
+        let count: u32 = service
+            .storage()
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM message_tags WHERE tag_id = ?1",
+                [&tag_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "tagging must be idempotent across repeated passes"
+        );
+    }
+
+    #[test]
+    fn reapplying_incoming_rules_ignores_unknown_messages() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let mut service = AccountService::open(dir.path(), secrets).unwrap();
+        assert_eq!(
+            service
+                .reapply_incoming_rules_for_message(&Uuid::new_v4().to_string())
+                .unwrap(),
+            0
+        );
+    }
 
     #[test]
     fn local_sent_copies_only_support_tag_actions() {

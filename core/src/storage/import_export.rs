@@ -31,10 +31,11 @@ pub(crate) struct LocalExportRow {
 }
 
 impl Storage {
-    /// Opens an import batch into a user-created local folder or an account's
-    /// Sent folder. Returns the batch id and the folder's account/source for the
-    /// caller's inserts. Local imports into Sent keep the account's source so
-    /// they surface in that account's Sent view; sync skips them as local_only.
+    /// Opens an import batch into a user-created local folder, an account's
+    /// Sent folder, or an account's Inbox folder. Returns the batch id and the
+    /// folder's account/source for the caller's inserts. Imports into a remote
+    /// folder keep that account's source so they surface in its Sent/Inbox view;
+    /// sync skips them as local_only.
     pub(crate) fn start_local_import(
         &mut self,
         folder_id: &str,
@@ -43,7 +44,7 @@ impl Storage {
         let folder: Option<(String, String, String, bool)> = tx
             .query_row(
                 "SELECT account_id, mailbox_source_id, role, selectable
-                 FROM folders WHERE id = ?1 AND (origin = 'local' OR role = 'sent')",
+                 FROM folders WHERE id = ?1 AND (origin = 'local' OR role IN ('sent', 'inbox'))",
                 [folder_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -51,9 +52,9 @@ impl Storage {
         let Some((account_id, mailbox_source_id, role, selectable)) = folder else {
             return Err(AppError::new(ErrorCode::NotFound));
         };
-        // Local folders hold arbitrary imported mail; Sent receives it too,
-        // but no other structural role may be an import target.
-        if !selectable || (role != "other" && role != "sent") {
+        // Local folders hold arbitrary imported mail; Sent and Inbox receive it
+        // too, but no other structural role may be an import target.
+        if !selectable || (role != "other" && role != "sent" && role != "inbox") {
             return Err(AppError::new(ErrorCode::Validation));
         }
         let batch_id = Uuid::new_v4().to_string();
