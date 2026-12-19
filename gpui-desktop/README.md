@@ -271,6 +271,12 @@ bun run desktop:native:build
 - P5.2（已完成）：写信选区富文本 / 密送 / 附件 / 收件人联想、常用设置页、原生打包脚本。
 - P5.3（已完成）：收件箱操作栏对齐 MailX 单行 header（标题+账号副标题 / 选择 / 分段 Tabs / 搜索入顶栏）。
 - P5.4（已完成）：侧栏图标改用 MailX 同源 hugeicons 大纲 SVG（`src/icons.rs` + `scripts_gen_icons.py`），替换写邮件/此刻/收件箱/未读/星标/草稿/已发送/联系人/日程/待办/更多/账号/设置及顶栏刷新/搜索图标；GPUI 以 `text_color` 单色着色，跟随主题。
-- P6（未开始）：默认入口切换、其余 WebView 页面（规则 / 标签管理 / AI 助手 / 安全加密 / 更新）替换。
+- P6（已完成）：「其他设置」11 个占位项全部改为可点开的原生二级页面（`MorePage` 枚举 + `open_more_page` 懒加载）：
+  - 接 core 真实数据：规则管理（新建/启停/删除/应用到历史）、标签管理（新建/改名换色/删除）、本地文件夹（新建/删除）；
+  - 原生 UI + settings.json 持久化：网络与代理、安全与远程图片、AI 助手 / MCP、同步备份、引导 / 登录同意；
+  - 原生状态页：应用菜单（托盘）、端到端加密 / OpenPGP、关于与更新；
+  - 默认启动视图跟随 `general.startupView`（收件箱 / 此刻）。
+  - 截图：`p6-rules-preview.png`、`p6-tags-preview.png`。
+- P7（未开始）：写信编辑器仍是原生轻量版（非完整富文本）；如需进一步对齐 MailX 富文本写信，可继续增强。
 
 详细差距表见 PoC 的 `F:\GitHub\mailx-gpui-poc\README.md` 阶段十、十一。

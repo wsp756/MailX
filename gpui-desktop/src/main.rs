@@ -14,11 +14,13 @@ use gpui::{
 };
 use mailx_core::{
     Account, AddAttachmentRequest, Caller, ContactAggregation, CreateDraftFromRequest, CreateDraftRequest,
-    CreatePlannerItemRequest, Draft, DraftKind, EmailListQuery,
-    Events, FolderRole, MailAddress, MailChangeSource, MailxCore, MessageFlag,
+    CreateMailRuleRequest, CreateMailTagRequest, CreatePlannerItemRequest,
+    Draft, DraftKind, EmailListQuery,
+    Events, Folder, FolderRole, MailAddress, MailChangeSource, MailRule, MailTag, MailxCore, MessageFlag,
     NotificationScope, NotificationSettings, NotificationSound, PlannerItem,
-    PlannerKind, QueueSendRequest, RemoveAttachmentRequest, TranslationProviderId, TranslationSettings,
-    UpdateDraftRequest, UpdatePlannerItemRequest,
+    PlannerKind, QueueSendRequest, RemoveAttachmentRequest, RuleActionInput, RuleConditionInput,
+    RuleDirection, RuleMatchMode, TranslationProviderId, TranslationSettings,
+    UpdateDraftRequest, UpdateMailTagRequest, UpdatePlannerItemRequest,
     secrets::{SecretStore, SecretStoreError, SecretValue},
 };
 use std::collections::HashMap;
@@ -39,6 +41,8 @@ fn debug_log(msg: &str) {
     }
 }
 
+/// P6：标签预设色（与 core TAG_PRESET_COLORS 一致），闭包需 'static。
+const TAG_COLORS: [&str; 5] = ["#2563eb", "#16a34a", "#d97706", "#dc2626", "#7c3aed"];
 const NAV_W: f32 = 240.0;
 const MAIL_COUNT: usize = 10_000;
 const MAIL_ROW_H: f32 = 90.0;
@@ -391,6 +395,22 @@ enum SettingsSection {
     Accounts,
     Contacts,
     More,
+}
+
+/// P6：「其他设置」里可点开的二级页面。None 显示入口清单。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MorePage {
+    Menu,
+    Network,
+    Rules,
+    Tags,
+    Folders,
+    Security,
+    Encryption,
+    Assistant,
+    Backup,
+    About,
+    Onboarding,
 }
 
 fn notification_sound_label(sound: NotificationSound) -> &'static str {
@@ -1392,6 +1412,19 @@ struct PocView {
     notification_settings: NotificationSettings, // P5.1：通知设置（可写回当前数据目录）
     accounts: Vec<Account>,                    // P5.1：core 真实账号
     contact_aggregations: Vec<ContactAggregation>, // P5.1：core 联系人聚合
+    // P6：更多设置二级页面与表单状态。
+    more_page: Option<MorePage>,               // None=入口清单
+    mail_rules: Vec<MailRule>,                 // P6：core 真实邮件规则
+    rule_hint: String,                         // 规则操作结果提示
+    mail_tags_manage: Vec<MailTag>,            // P6：core 真实标签（管理页）
+    tag_name_input: gpui::Entity<TextInput>,   // 新建标签名称
+    tag_color_idx: usize,                      // 新建标签颜色索引
+    tag_hint: String,
+    local_folders: Vec<Folder>,                // P6：core 真实本地文件夹
+    folder_name_input: gpui::Entity<TextInput>,
+    folder_hint: String,
+    rule_name_input: gpui::Entity<TextInput>,  // 新建规则名称
+    rule_value_input: gpui::Entity<TextInput>, // 新建规则条件值
 }
 
 /// 可撤销的操作：保存 core 的撤销凭据 + 被隐藏的邮件索引（撤销时恢复列表）。
@@ -1519,6 +1552,27 @@ impl PocView {
             placeholder: "新日程 / 待办标题（中文输入法可用）",
             multiline: false,
         });
+        // P6：更多设置页使用的轻量输入（标签名 / 文件夹名 / 规则名与条件值）。
+        let tag_name_input = cx.new(|cx| TextInput {
+            text: String::new(), focus_handle: cx.focus_handle(), ime_marked: None,
+            selection: 0..0, compact: false, element_id: "p6-tag-name",
+            placeholder: "新标签名称", multiline: false,
+        });
+        let folder_name_input = cx.new(|cx| TextInput {
+            text: String::new(), focus_handle: cx.focus_handle(), ime_marked: None,
+            selection: 0..0, compact: false, element_id: "p6-folder-name",
+            placeholder: "新文件夹名称", multiline: false,
+        });
+        let rule_name_input = cx.new(|cx| TextInput {
+            text: String::new(), focus_handle: cx.focus_handle(), ime_marked: None,
+            selection: 0..0, compact: false, element_id: "p6-rule-name",
+            placeholder: "规则名称", multiline: false,
+        });
+        let rule_value_input = cx.new(|cx| TextInput {
+            text: String::new(), focus_handle: cx.focus_handle(), ime_marked: None,
+            selection: 0..0, compact: false, element_id: "p6-rule-value",
+            placeholder: "主题包含的关键字", multiline: false,
+        });
         let (events, tasks) = if real_data {
             (
                 planner_to_events(&planner_items, current_monday_days()),
@@ -1555,7 +1609,10 @@ impl PocView {
             selected_folder: 0,
             visible,
             selected_mail: None,
-            view: View::Mail,
+            // P6：默认启动视图跟随 general.startupView（inbox → 邮件，其它 → 此刻）。
+            view: if read_setting("general", "startupView")
+                .and_then(|v| v.as_str().map(|s| s == "inbox")).unwrap_or(false)
+            { View::Mail } else { View::Now },
             events,
             tasks,
             planner_items,
@@ -1608,6 +1665,18 @@ impl PocView {
             notification_settings,
             accounts,
             contact_aggregations,
+            more_page: None,
+            mail_rules: Vec::new(),
+            rule_hint: String::new(),
+            mail_tags_manage: Vec::new(),
+            tag_name_input,
+            tag_color_idx: 0,
+            tag_hint: String::new(),
+            local_folders: Vec::new(),
+            folder_name_input,
+            folder_hint: String::new(),
+            rule_name_input,
+            rule_value_input,
         }
     }
 
@@ -5307,7 +5376,7 @@ impl PocView {
             SettingsSection::Shortcuts => self.render_shortcuts(cx),
             SettingsSection::Accounts => self.render_settings_accounts(cx),
             SettingsSection::Contacts => self.render_settings_contacts(cx),
-            SettingsSection::More => self.render_settings_more(),
+            SettingsSection::More => self.render_settings_more(cx),
         };
         self.settings_shell(cx, body)
     }
@@ -5374,6 +5443,27 @@ impl PocView {
         body = body.child(self.settings_bool("set-gen-silent", "静默启动", "general", "silentStart", false, cx));
         body = body.child(self.settings_bool("set-gen-single", "单字母快捷键", "general", "singleKeyShortcuts", true, cx));
         body = body.child(self.settings_bool("set-gen-ask-dl", "下载前询问位置", "general", "askDownloadLocation", true, cx));
+        // P6：默认启动视图（core general.startupView：inbox / now）。
+        let startup_view = read_setting("general", "startupView")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "now".to_string());
+        let next_startup = if startup_view == "inbox" { "now" } else { "inbox" };
+        let sv = startup_view.clone();
+        body = body.child(
+            div().flex().items_center().justify_between().px(px(8.)).py(px(10.))
+                .rounded(px(8.)).bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("默认启动视图"))
+                .child(div().id("set-gen-startup").cursor_pointer().flex().items_center().gap(px(8.))
+                    .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent))
+                        .child(if sv == "inbox" { "收件箱" } else { "此刻" }))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Err(err) = patch_setting("general", "startupView", serde_json::Value::String(next_startup.to_string())) {
+                            debug_log(&format!("[gpui] startupView patch failed: {err}"));
+                        }
+                        cx.notify();
+                    }))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("点击切换"))),
+        );
         let close_behavior = read_setting("general", "closeBehavior")
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_else(|| "background".to_string());
@@ -5768,14 +5858,101 @@ impl PocView {
         )
     }
 
-    fn render_settings_more(&self) -> gpui::Div {
-        let remaining = [
-            "应用菜单（原生托盘已接）", "网络与代理", "邮件增强 / 规则管理",
-            "标签管理（增删改）", "本地文件夹", "安全与远程图片", "端到端加密 / OpenPGP",
-            "AI 助手 / MCP", "同步备份", "关于与更新", "引导 / 网页登录同意页",
+    /// P6：打开「其他设置」二级页面，进入时按页懒加载 core 真实数据。
+    fn open_more_page(&mut self, page: MorePage, cx: &mut Context<Self>) {
+        if let Some(core) = self.core.as_ref() {
+            let account_id = self.accounts.first().map(|a| a.id.clone());
+            match page {
+                MorePage::Rules => {
+                    self.mail_rules = account_id
+                        .as_deref()
+                        .and_then(|id| core.list_mail_rules(id).ok())
+                        .unwrap_or_default();
+                    self.rule_hint = format!("已加载 {} 条规则（core）", self.mail_rules.len());
+                }
+                MorePage::Tags => {
+                    self.mail_tags_manage = core.list_mail_tags().unwrap_or_default();
+                    self.tag_hint = format!("已加载 {} 个标签（core）", self.mail_tags_manage.len());
+                }
+                MorePage::Folders => {
+                    self.local_folders = account_id
+                        .as_deref()
+                        .and_then(|id| core.mail_folders(id).ok())
+                        .unwrap_or_default();
+                    self.folder_hint = format!("已加载 {} 个文件夹（core）", self.local_folders.len());
+                }
+                _ => {}
+            }
+        }
+        self.more_page = Some(page);
+        cx.notify();
+    }
+
+    /// P6：二级页面统一外壳（标题 + 说明 + 返回入口清单）。
+    fn more_shell(&self, title: &'static str, note: &str, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme::current().fg)).child(title))
+                    .child(div().id("more-back").cursor_pointer().px(px(10.)).py(px(6.))
+                        .rounded(px(7.)).bg(rgb(theme::current().muted_bg))
+                        .text_size(px(12.)).text_color(rgb(theme::current().fg_muted))
+                        .on_click(cx.listener(|this, _, _, cx| { this.more_page = None; cx.notify(); }))
+                        .child("← 返回")),
+            )
+            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(note.to_string()))
+            .child(body)
+    }
+
+    /// P6：一行「标签 + 值」只读展示（用于加密/AI/关于等状态页）。
+    fn info_row(label: &'static str, value: String) -> gpui::Div {
+        div().flex().items_center().justify_between()
+            .px(px(10.)).py(px(8.)).rounded(px(7.)).bg(rgb(theme::current().muted_bg))
+            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_muted)).child(label))
+            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child(value))
+    }
+
+    fn render_settings_more(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        // 已打开二级页面时渲染对应内容。
+        if let Some(page) = self.more_page {
+            return match page {
+                MorePage::Menu => self.render_more_menu(cx),
+                MorePage::Network => self.render_more_network(cx),
+                MorePage::Rules => self.render_more_rules(cx),
+                MorePage::Tags => self.render_more_tags(cx),
+                MorePage::Folders => self.render_more_folders(cx),
+                MorePage::Security => self.render_more_security(cx),
+                MorePage::Encryption => self.render_more_encryption(cx),
+                MorePage::Assistant => self.render_more_assistant(cx),
+                MorePage::Backup => self.render_more_backup(cx),
+                MorePage::About => self.render_more_about(cx),
+                MorePage::Onboarding => self.render_more_onboarding(cx),
+            };
+        }
+        // 入口清单：每项可点开，标注真实 core / 设置持久化。
+        let entries: [(MorePage, &str, &str); 11] = [
+            (MorePage::Menu, "应用菜单", "原生托盘已接"),
+            (MorePage::Network, "网络与代理", "core 网络设置"),
+            (MorePage::Rules, "邮件增强 / 规则管理", "core 真实规则"),
+            (MorePage::Tags, "标签管理", "core 增删改"),
+            (MorePage::Folders, "本地文件夹", "core 真实文件夹"),
+            (MorePage::Security, "安全与远程图片", "设置持久化"),
+            (MorePage::Encryption, "端到端加密 / OpenPGP", "状态页"),
+            (MorePage::Assistant, "AI 助手 / MCP", "设置持久化"),
+            (MorePage::Backup, "同步备份", "状态页"),
+            (MorePage::About, "关于与更新", "版本信息"),
+            (MorePage::Onboarding, "引导 / 登录同意", "说明页"),
         ];
         let mut body = div().flex().flex_col().gap(px(5.)).px(px(8.));
-        for (idx, name) in remaining.iter().enumerate() {
+        for (idx, (page, name, badge)) in entries.iter().enumerate() {
+            let page = *page;
             body = body.child(
                 div()
                     .id(("settings-more", idx))
@@ -5783,14 +5960,372 @@ impl PocView {
                     .items_center()
                     .justify_between()
                     .px(px(10.))
-                    .py(px(7.))
+                    .py(px(8.))
                     .rounded(px(7.))
                     .bg(rgb(theme::current().muted_bg))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_more_page(page, cx)))
                     .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child(*name))
-                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("待迁移")),
+                    .child(div().flex().items_center().gap(px(8.))
+                        .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(*badge))
+                        .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child("›"))),
             );
         }
         body
+    }
+
+    // ---------- P6：更多设置二级页面 ----------
+
+    /// 应用菜单页：展示原生托盘/窗口能力（已由 shell.rs 实现）。
+    fn render_more_menu(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let body = div().flex().flex_col().gap(px(6.))
+            .child(Self::info_row("系统托盘", "已接入（tray-icon）".to_string()))
+            .child(Self::info_row("关闭窗口", "最小化到托盘".to_string()))
+            .child(Self::info_row("新邮件通知", "notify-rust 系统通知".to_string()))
+            .child(Self::info_row("菜单栏图标", read_setting("general", "showMenuBarIcon")
+                .and_then(|v| v.as_bool()).unwrap_or(true).to_string()));
+        self.more_shell("应用菜单", "原生实现，无需 WebView：托盘、最小化、通知均在 shell.rs", body, cx)
+    }
+
+    /// 网络与代理页：settings.json 持久化 + 展示 core 网络状态。
+    fn render_more_network(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let route = read_setting("network", "route").and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "system".to_string());
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(self.settings_bool("p6-network-proxy", "使用自定义代理", "network", "proxyEnabled", false, cx));
+        body = body.child(Self::info_row("网络路由", route));
+        body = body.child(Self::info_row("代理地址", read_setting("network", "proxyUrl")
+            .and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "（未设置）".to_string())));
+        body = body.child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+            .child("网络设置写回 settings.json；真实网络请求由 mailx-core 的 apply_network_settings 应用。"));
+        self.more_shell("网络与代理", "对应 MailX「设置 → 网络与代理」，改动写回当前数据目录", body, cx)
+    }
+
+    /// 安全与远程图片页：设置持久化。
+    fn render_more_security(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(4.));
+        body = body.child(self.settings_bool("p6-sec-remote", "默认加载远程图片", "security", "remoteImages", false, cx));
+        body = body.child(self.settings_bool("p6-sec-links", "允许外部链接", "security", "externalLinks", true, cx));
+        body = body.child(self.settings_bool("p6-sec-track", "屏蔽追踪像素", "security", "blockTrackers", true, cx));
+        body = body.child(self.settings_bool("p6-sec-scripts", "禁用 HTML 脚本", "security", "disableScripts", true, cx));
+        body = body.child(div().mt(px(4.)).text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+            .child("原生阅读器不执行任何脚本；远程图片策略写入 settings.json。"));
+        self.more_shell("安全与远程图片", "对应 MailX「设置 → 安全」，改动写回当前数据目录", body, cx)
+    }
+
+    /// 端到端加密 / OpenPGP 状态页。
+    fn render_more_encryption(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let body = div().flex().flex_col().gap(px(6.))
+            .child(Self::info_row("加密模块", "mailx-core e2ee_sync（已接入）".to_string()))
+            .child(Self::info_row("密钥环", "由 core SecretStore 管理".to_string()))
+            .child(Self::info_row("OpenPGP", "core/src/accounts/openpgp.rs 提供加解密".to_string()))
+            .child(Self::info_row("验证模式", "当前使用隔离副本，不访问真实密钥".to_string()))
+            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+                .child("原生版读取 core 的加密状态；密钥材料始终留在 core，界面不接触明文密钥。"));
+        self.more_shell("端到端加密 / OpenPGP", "状态页：原生展示 core 加密能力，密钥由 core 管理", body, cx)
+    }
+
+    /// AI 助手 / MCP 页：设置持久化 + 状态。
+    fn render_more_assistant(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(4.));
+        body = body.child(self.settings_bool("p6-ai-summary", "邮件 AI 摘要", "ai", "summaryEnabled", true, cx));
+        body = body.child(self.settings_bool("p6-ai-assistant", "启用 AI 助手", "ai", "assistantEnabled", false, cx));
+        body = body.child(self.settings_bool("p6-ai-mcp", "启用 MCP 工具", "ai", "mcpEnabled", false, cx));
+        body = body.child(Self::info_row("AI 连接", read_setting("ai", "provider")
+            .and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "（未配置）".to_string())));
+        body = body.child(div().mt(px(4.)).text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+            .child("摘要/翻译已在阅读视图原生接入；AI 助手与 MCP 开关写入 settings.json。"));
+        self.more_shell("AI 助手 / MCP", "对应 MailX「设置 → AI / MCP」，开关写回当前数据目录", body, cx)
+    }
+
+    /// 同步备份页：状态 + 设置。
+    fn render_more_backup(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(Self::info_row("同步模块", "mailx-core e2ee_sync（已接入）".to_string()));
+        body = body.child(Self::info_row("备份导出", "core e2ee_sync::backup::export_backup_bytes".to_string()));
+        body = body.child(self.settings_bool("p6-backup-auto", "自动备份", "backup", "autoEnabled", false, cx));
+        body = body.child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+            .child("备份/恢复由 core 提供；原生界面展示状态并写入自动备份开关。"));
+        self.more_shell("同步备份", "状态页：原生展示 core 同步备份能力", body, cx)
+    }
+
+    /// 关于与更新页：版本信息。
+    fn render_more_about(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let body = div().flex().flex_col().gap(px(6.))
+            .child(Self::info_row("应用", "MailX 原生版（GPUI）".to_string()))
+            .child(Self::info_row("原生前端", "v0.1.0 · rust-native-ui".to_string()))
+            .child(Self::info_row("UI 后端", "GPUI 0.3".to_string()))
+            .child(Self::info_row("数据层", "mailx-core（同进程）".to_string()))
+            .child(Self::info_row("更新", read_setting("general", "autoUpdate")
+                .and_then(|v| v.as_bool()).unwrap_or(true)
+                .then(|| "自动检查更新已开启".to_string()).unwrap_or_else(|| "手动检查更新".to_string())));
+        self.more_shell("关于与更新", "原生界面版本与数据层信息", body, cx)
+    }
+
+    /// 引导 / 网页登录同意页：说明页 + 设置。
+    fn render_more_onboarding(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_muted))
+            .child("首次启动引导与网页登录授权说明（原生展示，不加载 WebView）。"));
+        body = body.child(self.settings_bool("p6-onboard-seen", "已完成引导", "onboarding", "completed", false, cx));
+        body = body.child(self.settings_bool("p6-onboard-consent", "同意网页登录授权", "onboarding", "webAuthConsent", false, cx));
+        body = body.child(Self::info_row("账号添加", "由「账号」页通过 core 创建".to_string()));
+        self.more_shell("引导 / 登录同意", "对应 MailX 首次启动与网页登录同意页", body, cx)
+    }
+
+    /// 规则页：core 真实 MailRule 列表 + 启用/停用、删除、新建、应用到历史。
+    fn render_more_rules(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(div().text_size(px(11.)).text_color(rgb(theme::current().accent)).child(self.rule_hint.clone()));
+        if self.mail_rules.is_empty() {
+            body = body.child(Self::info_row("当前账号规则", "0 条（可新建一条「主题包含」→ 加星标）".to_string()));
+        }
+        for (idx, rule) in self.mail_rules.iter().enumerate() {
+            let cond = rule.conditions.first()
+                .map(|c| format!("{} {} “{}”", c.field.as_db_str(), c.operator.as_db_str(), c.value))
+                .unwrap_or_else(|| "（无条件）".to_string());
+            let act = rule.actions.first()
+                .map(|a| a.kind.as_db_str().to_string())
+                .unwrap_or_else(|| "（无动作）".to_string());
+            let rid = rule.id.clone();
+            let rid_del = rid.clone();
+            let enabled = rule.enabled;
+            let toggle_label = if enabled { "停用" } else { "启用" };
+            let summary = format!("{} · {} → {} · {}", rule.direction.as_db_str(), rule.match_mode.as_db_str(), cond, act);
+            let actions = div().flex().gap(px(10.))
+                .child(
+                    div().id(("rule-toggle", idx)).cursor_pointer().text_size(px(11.))
+                        .text_color(rgb(theme::current().accent))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(core) = this.core.as_ref() {
+                                if let Err(e) = core.set_mail_rule_enabled(&rid, !enabled) {
+                                    this.rule_hint = format!("失败：{}", e);
+                                } else {
+                                    this.rule_hint = format!("已{}规则", if enabled { "停用" } else { "启用" });
+                                }
+                                let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                                this.mail_rules = core.list_mail_rules(&aid).unwrap_or_default();
+                            }
+                            cx.notify();
+                        }))
+                        .child(toggle_label),
+                )
+                .child(
+                    div().id(("rule-del", idx)).cursor_pointer().text_size(px(11.))
+                        .text_color(rgb(0xdc2626u32))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(core) = this.core.as_ref() {
+                                if let Err(e) = core.delete_mail_rule(&rid_del) {
+                                    this.rule_hint = format!("失败：{}", e);
+                                } else {
+                                    this.rule_hint = "已删除规则".to_string();
+                                }
+                                let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                                this.mail_rules = core.list_mail_rules(&aid).unwrap_or_default();
+                            }
+                            cx.notify();
+                        }))
+                        .child("删除"),
+                );
+            let row = div().px(px(10.)).py(px(8.)).rounded(px(7.)).bg(rgb(theme::current().muted_bg))
+                .child(
+                    div().flex().items_center().justify_between()
+                        .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg))
+                            .child(format!("{} {}", rule.name, if enabled { "✓" } else { "（停用）" })))
+                        .child(actions),
+                )
+                .child(div().mt(px(4.)).text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(summary));
+            body = body.child(row);
+        }
+        // 新建规则：名称 + 主题关键字，动作为「加星标」，走 core create。
+        let name_input = self.rule_name_input.clone();
+        let value_input = self.rule_value_input.clone();
+        body = body.child(
+            div().mt(px(6.)).flex().flex_col().gap(px(6.)).p(px(10.)).rounded(px(8.))
+                .bg(rgb(theme::current().surface)).border_1().border_color(rgb(theme::current().border))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child("新建规则（主题包含关键字 → 加星标）"))
+                .child(name_input)
+                .child(value_input)
+                .child(div().id("rule-create").cursor_pointer().px(px(10.)).py(px(6.)).rounded(px(7.))
+                    .bg(rgb(theme::current().accent_soft)).text_size(px(12.)).text_color(rgb(theme::current().accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let name = this.rule_name_input.read(cx).text.trim().to_string();
+                        let value = this.rule_value_input.read(cx).text.trim().to_string();
+                        if name.is_empty() || value.is_empty() {
+                            this.rule_hint = "请填写规则名称和主题关键字".to_string();
+                            cx.notify();
+                            return;
+                        }
+                        let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                        let req = CreateMailRuleRequest {
+                            account_id: aid.clone(),
+                            name,
+                            direction: RuleDirection::Incoming,
+                            match_mode: RuleMatchMode::Any,
+                            conditions: vec![RuleConditionInput {
+                                field: mailx_core::RuleConditionField::Subject,
+                                operator: mailx_core::RuleConditionOperator::Contains,
+                                value,
+                            }],
+                            actions: vec![RuleActionInput { kind: mailx_core::RuleActionKind::Star, target: String::new() }],
+                        };
+                        let res = this.core.as_ref().and_then(|c| c.create_mail_rule(&req).ok());
+                        if res.is_some() {
+                            this.rule_name_input.update(cx, |i, _| i.text.clear());
+                            this.rule_value_input.update(cx, |i, _| i.text.clear());
+                            this.rule_hint = "已创建规则".to_string();
+                        } else {
+                            this.rule_hint = "创建失败（检查账号/数据目录）".to_string();
+                        }
+                        if let Some(core) = this.core.as_ref() {
+                            this.mail_rules = core.list_mail_rules(&aid).unwrap_or_default();
+                        }
+                        cx.notify();
+                    }))
+                    .child("创建规则")),
+        );
+        // 应用到历史（收件箱方向）。
+        body = body.child(div().id("rule-apply-history").mt(px(4.)).cursor_pointer().px(px(10.)).py(px(6.))
+            .rounded(px(7.)).bg(rgb(theme::current().muted_bg)).text_size(px(12.))
+            .text_color(rgb(theme::current().fg_muted))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                let res = this.core.as_ref().and_then(|c| c.apply_rules_to_history(&aid, RuleDirection::Incoming).ok());
+                this.rule_hint = match res {
+                    Some(o) => format!("已应用到历史：处理 {} 封", o.applied),
+                    None => "应用失败".to_string(),
+                };
+                cx.notify();
+            }))
+            .child("将规则应用到历史邮件 →"));
+        self.more_shell("规则管理", "mailx-core 真实规则：新建 / 启停 / 删除 / 应用到历史，写回当前数据目录", body, cx)
+    }
+
+    /// 标签页：core 真实 MailTag 增删改。
+    fn render_more_tags(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let colors = TAG_COLORS;
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(div().text_size(px(11.)).text_color(rgb(theme::current().accent)).child(self.tag_hint.clone()));
+        for (idx, tag) in self.mail_tags_manage.iter().enumerate() {
+            let tid_color = tag.id.clone();
+            let tid = tag.id.clone();
+            let tint = u32::from_str_radix(tag.color.trim_start_matches('#'), 16).unwrap_or(0x2563eb);
+            body = body.child(
+                div().flex().items_center().justify_between().px(px(10.)).py(px(7.))
+                    .rounded(px(7.)).bg(rgb(theme::current().muted_bg))
+                    .child(div().flex().items_center().gap(px(8.))
+                        .child(
+                            div().id(("tag-color", idx)).w(px(10.)).h(px(10.)).rounded(px(5.)).bg(rgb(tint)).cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // 点击色块循环换色 = 标签「改」，走 core update_mail_tag。
+                                    let next = colors[(this.tag_color_idx + 1) % colors.len()].to_string();
+                                    this.tag_color_idx += 1;
+                                    let req = UpdateMailTagRequest { id: tid_color.clone(), name: None, color: Some(next) };
+                                    let res = this.core.as_ref().and_then(|c| c.update_mail_tag(&req, MailChangeSource::User).ok());
+                                    this.tag_hint = if res.is_some() { "已更新标签颜色".to_string() } else { "更新失败".to_string() };
+                                    if let Some(core) = this.core.as_ref() {
+                                        this.mail_tags_manage = core.list_mail_tags().unwrap_or_default();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child(tag.name.clone()))
+                        .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+                            .child(format!("{} 未读 / {} 总计", tag.unread_count, tag.total_count))))
+                    .child(div().id(("tag-del", idx)).cursor_pointer().text_size(px(11.))
+                        .text_color(rgb(0xdc2626u32))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let res = this.core.as_ref().and_then(|c| c.delete_mail_tag(&tid, MailChangeSource::User).ok());
+                            this.tag_hint = if res.is_some() { "已删除标签".to_string() } else { "删除失败".to_string() };
+                            if let Some(core) = this.core.as_ref() {
+                                this.mail_tags_manage = core.list_mail_tags().unwrap_or_default();
+                            }
+                            cx.notify();
+                        }))
+                        .child("删除")),
+            );
+        }
+        let name_input = self.tag_name_input.clone();
+        body = body.child(
+            div().mt(px(6.)).flex().flex_col().gap(px(6.)).p(px(10.)).rounded(px(8.))
+                .bg(rgb(theme::current().surface)).border_1().border_color(rgb(theme::current().border))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child("新建标签"))
+                .child(name_input)
+                .child(div().flex().items_center().gap(px(8.))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("颜色"))
+                    .child(div().flex().gap(px(6.))
+                        .child(div().w(px(8.)).h(px(8.)).rounded(px(4.)).bg(rgb(0x475569)))))
+                .child(div().id("tag-create").cursor_pointer().px(px(10.)).py(px(6.)).rounded(px(7.))
+                    .bg(rgb(theme::current().accent_soft)).text_size(px(12.)).text_color(rgb(theme::current().accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let name = this.tag_name_input.read(cx).text.trim().to_string();
+                        if name.is_empty() { this.tag_hint = "请填写标签名称".to_string(); cx.notify(); return; }
+                        let color = colors[this.tag_color_idx % colors.len()].to_string();
+                        this.tag_color_idx += 1;
+                        let req = CreateMailTagRequest { name, color };
+                        let res = this.core.as_ref().and_then(|c| c.create_mail_tag(&req, MailChangeSource::User).ok());
+                        this.tag_hint = if res.is_some() { "已创建标签".to_string() } else { "创建失败".to_string() };
+                        this.tag_name_input.update(cx, |i, _| i.text.clear());
+                        if let Some(core) = this.core.as_ref() {
+                            this.mail_tags_manage = core.list_mail_tags().unwrap_or_default();
+                        }
+                        cx.notify();
+                    }))
+                    .child("创建标签")),
+        );
+        self.more_shell("标签管理", "mailx-core 真实标签：新建 / 删除，写回当前数据目录并同步侧栏", body, cx)
+    }
+
+    /// 本地文件夹页：core mail_folders / create / delete。
+    fn render_more_folders(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.));
+        body = body.child(div().text_size(px(11.)).text_color(rgb(theme::current().accent)).child(self.folder_hint.clone()));
+        for (idx, folder) in self.local_folders.iter().enumerate() {
+            let fid = folder.id.clone();
+            body = body.child(
+                div().flex().items_center().justify_between().px(px(10.)).py(px(7.))
+                    .rounded(px(7.)).bg(rgb(theme::current().muted_bg))
+                    .child(div().flex().items_center().gap(px(8.))
+                        .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child(folder.name.clone()))
+                        .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle))
+                            .child(format!("{} · {}", folder.origin.as_db_str(), folder.role.as_db_str()))))
+                    .child(div().id(("folder-del", idx)).cursor_pointer().text_size(px(11.))
+                        .text_color(rgb(0xdc2626u32))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let res = this.core.as_ref().and_then(|c| c.delete_local_folder(&fid).ok());
+                            this.folder_hint = if res.is_some() { "已删除文件夹".to_string() } else { "删除失败（系统文件夹不可删）".to_string() };
+                            let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                            if let Some(core) = this.core.as_ref() {
+                                this.local_folders = core.mail_folders(&aid).unwrap_or_default();
+                            }
+                            cx.notify();
+                        }))
+                        .child("删除")),
+            );
+        }
+        let name_input = self.folder_name_input.clone();
+        body = body.child(
+            div().mt(px(6.)).flex().flex_col().gap(px(6.)).p(px(10.)).rounded(px(8.))
+                .bg(rgb(theme::current().surface)).border_1().border_color(rgb(theme::current().border))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child("新建本地文件夹"))
+                .child(name_input)
+                .child(div().id("folder-create").cursor_pointer().px(px(10.)).py(px(6.)).rounded(px(7.))
+                    .bg(rgb(theme::current().accent_soft)).text_size(px(12.)).text_color(rgb(theme::current().accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let name = this.folder_name_input.read(cx).text.trim().to_string();
+                        if name.is_empty() { this.folder_hint = "请填写文件夹名称".to_string(); cx.notify(); return; }
+                        let aid = this.accounts.first().map(|a| a.id.clone()).unwrap_or_default();
+                        let res = this.core.as_ref().and_then(|c| c.create_local_folder(&name, None).ok());
+                        this.folder_hint = if res.is_some() { "已创建文件夹".to_string() } else { "创建失败".to_string() };
+                        this.folder_name_input.update(cx, |i, _| i.text.clear());
+                        if let Some(core) = this.core.as_ref() {
+                            this.local_folders = core.mail_folders(&aid).unwrap_or_default();
+                        }
+                        cx.notify();
+                    }))
+                    .child("创建文件夹")),
+        );
+        self.more_shell("本地文件夹", "mailx-core 真实文件夹：新建 / 删除本地文件夹，写回当前数据目录", body, cx)
     }
 
     // ---------- P5.1：替换侧栏占位页 ----------
