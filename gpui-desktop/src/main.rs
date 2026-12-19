@@ -1094,6 +1094,7 @@ struct TextInput {
     element_id: &'static str,         // 区分搜索框与写信框的 DOM id
     placeholder: &'static str,        // 空输入时的占位提示
     multiline: bool,                  // 正文输入需要多行换行显示
+    compact: bool,                    // 顶栏搜索：小高度 + 无边框/底色，嵌在胶囊里
 }
 
 /// UTF-16 偏移 → 字节边界（与 text_for_range 一致的简化换算）。
@@ -1278,18 +1279,22 @@ impl Render for TextInput {
         let text = self.text.clone();
         let marked = self.ime_marked.clone();
         let multiline = self.multiline;
+        let compact = self.compact;
         div()
             .id(self.element_id)
             .track_focus(&focus)
             .flex()
             .when(multiline, |el| el.h_full().items_start())
-            .when(!multiline, |el| el.h(px(44.)).items_center())
+            .when(!multiline && !compact, |el| el.h(px(44.)).items_center())
+            .when(compact, |el| el.h(px(20.)).items_center())
             .w_full()
-            .px(px(12.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if is_focused { rgb(theme::current().accent) } else { rgb(theme::current().border) })
-            .bg(rgb(theme::current().surface))
+            .px(if compact { px(0.) } else { px(12.) })
+            .when(!compact, |el| {
+                el.rounded(px(6.))
+                    .border_1()
+                    .border_color(if is_focused { rgb(theme::current().accent) } else { rgb(theme::current().border) })
+                    .bg(rgb(theme::current().surface))
+            })
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus_handle, cx);
@@ -1307,7 +1312,7 @@ impl Render for TextInput {
             .child(
                 div()
                     .when(multiline, |el| el.w_full().whitespace_normal())
-                    .text_size(px(14.))
+                    .text_size(if compact { px(12.) } else { px(14.) })
                     .text_color(if text.is_empty() { rgb(theme::current().fg_subtle) } else { rgb(theme::current().fg) })
                     .child(if text.is_empty() { self.placeholder.to_string() } else { text })
                     .when(marked.is_some(), |el| el.underline()),
@@ -1423,6 +1428,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "compose-text-input",
             placeholder: "正文：用中文输入法直接打字…",
             multiline: true,
@@ -1432,6 +1438,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "compose-to-input",
             placeholder: "收件人，多个用逗号分隔",
             multiline: false,
@@ -1441,6 +1448,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "compose-cc-input",
             placeholder: "抄送（可选）",
             multiline: false,
@@ -1450,6 +1458,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "compose-bcc-input",
             placeholder: "密送（可选）",
             multiline: false,
@@ -1459,6 +1468,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "compose-subject-input",
             placeholder: "主题",
             multiline: false,
@@ -1471,6 +1481,7 @@ impl PocView {
             element_id: "search-text-input",
             placeholder: "搜索主题 / 发件人 / 正文",
             multiline: false,
+            compact: true,
         });
         // 搜索框输入变化后实时过滤列表；保留 subscription，否则观察会自动取消。
         let search_observer = cx.observe(&search_input, |this, input, cx| {
@@ -1500,6 +1511,7 @@ impl PocView {
             focus_handle: cx.focus_handle(),
             ime_marked: None,
             selection: 0..0,
+            compact: false,
             element_id: "planner-title-input",
             placeholder: "新日程 / 待办标题（中文输入法可用）",
             multiline: false,
@@ -3329,7 +3341,6 @@ impl PocView {
                 .cursor_pointer()
                 .child(glyph)
         };
-        let folder_title = self.folder_title();
         div()
             .flex()
             .items_center()
@@ -3360,6 +3371,7 @@ impl PocView {
                     .flex_1()
                     .flex()
                     .justify_center()
+                    // MailX 把搜索框放在全局标题栏；这里直接复用原生 TextInput，输入即实时过滤。
                     .child(
                         div()
                             .id("title-search")
@@ -3373,26 +3385,8 @@ impl PocView {
                             .bg(rgb(theme::current().canvas))
                             .border_1()
                             .border_color(rgb(theme::current().border))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.view = View::Mail;
-                                let focus = this.search_input.read(cx).focus_handle.clone();
-                                window.focus(&focus, cx);
-                                this.status_hint = "搜索：直接输入（支持中文 IME）".into();
-                                cx.notify();
-                            }))
                             .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("⌕"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme::current().fg_subtle))
-                                    .child(if self.search_query.is_empty() {
-                                        format!("在{}中搜索", folder_title)
-                                    } else {
-                                        format!("搜索：{}", self.search_query)
-                                    }),
-                            )
+                            .child(div().flex_1().child(self.search_input.clone()))
                             .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("Ctrl K")),
                     ),
             )
@@ -3405,8 +3399,60 @@ impl PocView {
     fn render_mail_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let count = self.visible.len();
         let folder_title = self.folder_title();
-        let data_note = self.data_note.clone();
-        // 表头：对齐 MailX email-list —— h-12 紧凑标题 + 小字计数。
+        // MailX 的 email-list 表头只有一行 h-12：左侧标题（+账号小字），
+        // 右侧「选择」按钮 + 分段 Tabs（全部/未读/优先）。搜索在全局标题栏，
+        // 批量动作只在选中态出现；不再有独立的图标工具栏行。
+        let account_subtitle = self
+            .accounts
+            .first()
+            .map(|a| {
+                if a.display_name.trim().is_empty() {
+                    a.email_address.clone()
+                } else {
+                    a.display_name.clone()
+                }
+            })
+            .unwrap_or_else(|| self.data_note.clone());
+
+        // shadcn TabsList 风格：muted 底的分段容器，选中项突出显示。
+        let tab_trigger = |label: &'static str, active: bool| {
+            div()
+                .px(px(12.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .text_size(px(12.))
+                .cursor_pointer()
+                .text_color(if active { rgb(theme::current().fg) } else { rgb(theme::current().fg_muted) })
+                .font_weight(if active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
+                .bg(if active { rgb(theme::current().surface) } else { rgb(theme::current().muted_bg) })
+                .child(label)
+        };
+        let tabs_segmented = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(7.))
+            .bg(rgb(theme::current().muted_bg))
+            .child(
+                div()
+                    .id("tab-all")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::All, cx)))
+                    .child(tab_trigger("全部", self.list_filter == ListFilter::All && !self.multi_select)),
+            )
+            .child(
+                div()
+                    .id("tab-unread")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::Unread, cx)))
+                    .child(tab_trigger("未读", self.list_filter == ListFilter::Unread && !self.multi_select)),
+            )
+            .child(
+                div()
+                    .id("tab-starred")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::Starred, cx)))
+                    .child(tab_trigger("优先", self.list_filter == ListFilter::Starred && !self.multi_select)),
+            );
+
         let header = div()
             .flex()
             .items_center()
@@ -3417,43 +3463,37 @@ impl PocView {
             .border_color(rgb(theme::current().border_soft))
             .child(
                 div()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(theme::current().fg))
-                    .child(folder_title),
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::current().fg))
+                            .child(folder_title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme::current().fg_subtle))
+                            .child(account_subtitle),
+                    ),
             )
+            // 「选择」ghost 按钮（MailX 不在 tabs 里放选择）
             .child(
                 div()
+                    .id("list-select-btn")
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(theme::current().fg_subtle))
-                    .child(format!("{} 封 · {}", count, data_note)),
-            );
-
-        // 阶段十一：对齐 MailX 列表 tabs（选择 / 全部 / 未读 / 优先）+ 行内搜索框。
-        let search_input = self.search_input.clone();
-        let tab_style = |label: &'static str, active: bool| {
-            div()
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .text_color(if active { rgb(theme::current().accent) } else { rgb(theme::current().fg_muted) })
-                .font_weight(if active { gpui::FontWeight::MEDIUM } else { gpui::FontWeight::NORMAL })
-                .bg(if active { rgb(theme::current().accent_soft) } else { rgb(theme::current().canvas) })
-                .child(label)
-        };
-        let tabs = div()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(12.))
-            .py(px(6.))
-            .border_b_1()
-            .border_color(rgb(theme::current().border_soft))
-            .child(
-                div()
-                    .id("tab-select")
+                    .text_color(rgb(theme::current().fg_muted))
+                    .hover(|el| el.bg(rgb(theme::current().accent_soft)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.multi_select = !this.multi_select;
                         if !this.multi_select { this.checked.clear(); }
@@ -3464,51 +3504,9 @@ impl PocView {
                         };
                         cx.notify();
                     }))
-                    .child(tab_style("选择", self.multi_select)),
+                    .child("选择"),
             )
-            .child(
-                div()
-                    .id("tab-all")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::All, cx)))
-                    .child(tab_style("全部", self.list_filter == ListFilter::All && !self.multi_select)),
-            )
-            .child(
-                div()
-                    .id("tab-unread")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::Unread, cx)))
-                    .child(tab_style("未读", self.list_filter == ListFilter::Unread && !self.multi_select)),
-            )
-            .child(
-                div()
-                    .id("tab-starred")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_filter(ListFilter::Starred, cx)))
-                    .child(tab_style("优先", self.list_filter == ListFilter::Starred && !self.multi_select)),
-            )
-            .child(div().flex_1())
-            // 搜索框复用原生 TextInput（与写信框用不同 element_id 避免冲突）。
-            .child(div().w(px(220.)).child(search_input));
-
-        // MailX 列表工具栏：图标紧凑排列，动作与快捷键共用 toolbar_action。
-        let list_toolbar = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(12.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(rgb(theme::current().border_soft))
-            .child(Self::tool_button("list-refresh", "↻", "刷新邮件列表", cx))
-            .child(Self::tool_button("list-search", "⌕", "搜索邮件", cx))
-            .child(Self::tool_button("list-select", "☑", "切换多选模式 (M)", cx))
-            .child(div().w(px(8.)))
-            .child(Self::tool_button("list-read", "✉", "标为已读 (A)", cx))
-            .child(Self::tool_button("list-unread", "◉", "标为未读 (U)", cx))
-            .child(Self::tool_button("list-star", "☆", "加/取消星标 (S)", cx))
-            .child(Self::tool_button("list-archive", "▤", "归档 (E)", cx))
-            .child(Self::tool_button("list-delete", "⌫", "删除 (X)", cx))
-            .child(div().flex_1())
-            .child(Self::tool_button("list-reply", "↩", "回复 (R)", cx))
-            .child(Self::tool_button("list-forward", "➤", "转发", cx));
+            .child(tabs_segmented);
 
         // 多选模式的操作条（MailX selection-header 的精简版：全选 / 取消 / 批量动作提示）。
         let selection_bar = if self.multi_select {
@@ -3516,8 +3514,8 @@ impl PocView {
                 .flex()
                 .items_center()
                 .gap(px(12.))
+                .h(px(48.))
                 .px(px(16.))
-                .py(px(6.))
                 .bg(rgb(theme::current().accent_soft))
                 .border_b_1()
                 .border_color(rgb(theme::current().border_soft))
@@ -3757,10 +3755,8 @@ impl PocView {
             .h_full()
             .min_h_0()
             .bg(rgb(theme::current().surface))
-            .child(header)
-            .child(tabs)
-            .child(list_toolbar)
-            .child(selection_bar)
+            // 选中态：selection header 占据同一行的位置（与 MailX 一致），不叠加额外行。
+            .child(if self.multi_select { selection_bar } else { header })
             .child(div().flex_1().min_h_0().overflow_hidden().child(rows))
             .child(status_bar)
     }
