@@ -3,6 +3,7 @@
 //! 数据层改为同进程调用 mailx-core（MailxCore::open → accounts_list → list_emails/get_email）。
 //! 默认只读隔离数据副本；可通过 --data-dir / MAILX_NATIVE_DATA_DIR 显式指定其他目录。
 
+mod icons;
 mod shell;
 
 use gpui::{
@@ -860,19 +861,21 @@ fn load_real_snapshot() -> Option<RealSnapshot> {
 
 struct SidebarFolder {
     name: &'static str,
+    /// hugeicons SVG 数据（与 MailX WebView 版同一套图标）。
     icon: &'static str,
     unread: String,
     selected: bool,
 }
 
 /// MailX 真实侧栏的邮件文件夹顺序：收件箱 / 未读 / 星标 / 草稿 / 已发送。
+/// 图标与 frontend/src/features/mail/mail-sidebar.tsx 一一对应。
 fn folders() -> Vec<SidebarFolder> {
     vec![
-        SidebarFolder { name: "收件箱", icon: "▣", unread: "12".to_string(), selected: true },
-        SidebarFolder { name: "未读", icon: "◉", unread: String::new(), selected: false },
-        SidebarFolder { name: "星标", icon: "☆", unread: "3".to_string(), selected: false },
-        SidebarFolder { name: "草稿", icon: "✎", unread: "2".to_string(), selected: false },
-        SidebarFolder { name: "已发送", icon: "➤", unread: String::new(), selected: false },
+        SidebarFolder { name: "收件箱", icon: icons::INBOX, unread: "12".to_string(), selected: true },
+        SidebarFolder { name: "未读", icon: icons::UNREAD, unread: String::new(), selected: false },
+        SidebarFolder { name: "星标", icon: icons::STARRED, unread: "3".to_string(), selected: false },
+        SidebarFolder { name: "草稿", icon: icons::DRAFT, unread: "2".to_string(), selected: false },
+        SidebarFolder { name: "已发送", icon: icons::SENT, unread: String::new(), selected: false },
     ]
 }
 
@@ -3283,17 +3286,19 @@ impl PocView {
 
     fn nav_row(label: &'static str, icon: &'static str, active: bool, badge: String) -> gpui::Div {
         // MailX 侧栏：选中态用 accent 浅底 + 近黑加粗文字，未选中透明底（贴在 sidebar 色上）。
+        // 图标使用 MailX WebView 版相同的大纲 SVG（hugeicons），按主题着色。
+        let fg = if active { theme::current().fg } else { theme::current().fg_muted };
         div()
             .flex()
             .items_center()
             .gap(px(10.))
             .px(px(12.))
-            .py(px(9.))
+            .py(px(8.))
             .rounded(px(8.))
             .bg(if active { rgb(theme::current().accent_soft) } else { rgb(theme::current().sidebar) })
-            .text_color(if active { rgb(theme::current().fg) } else { rgb(theme::current().fg_muted) })
+            .text_color(rgb(fg))
             .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
-            .child(div().w(px(18.)).text_align(gpui::TextAlign::Center).child(icon))
+            .child(icons::icon(icon, 16., fg))
             .child(div().flex_1().child(label))
             .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child(badge))
     }
@@ -3328,7 +3333,8 @@ impl PocView {
     /// 阶段十一：MailX 式窗口顶栏——左侧刷新/设置、居中搜索、右侧窗口控制。
     /// 顶栏搜索是入口，点击后把焦点交给列表里的原生 TextInput（支持中文 IME）。
     fn render_title_bar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let icon = |glyph: &'static str| {
+        // 窗口控制仍用字符；刷新/设置/搜索改为与 MailX 一致的大纲 SVG 图标。
+        let win_ctrl = |glyph: &'static str| {
             div()
                 .w(px(30.))
                 .h(px(30.))
@@ -3341,6 +3347,7 @@ impl PocView {
                 .cursor_pointer()
                 .child(glyph)
         };
+        let bar_fg = theme::current().fg_muted;
         div()
             .flex()
             .items_center()
@@ -3350,7 +3357,22 @@ impl PocView {
             .bg(rgb(theme::current().muted_bg))
             .border_b_1()
             .border_color(rgb(theme::current().border))
-            .child(Self::tool_button("title-refresh", "↻", "刷新列表 (F5)", cx))
+            .child(
+                div()
+                    .id("title-refresh")
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.status_hint = "刷新列表 (F5)".into();
+                        this.toolbar_action("refresh", window, cx);
+                    }))
+                    .child(icons::icon(icons::REFRESH, 16., bar_fg)),
+            )
             .child(
                 div()
                     .id("title-settings")
@@ -3364,7 +3386,16 @@ impl PocView {
                         };
                         cx.notify();
                     }))
-                    .child(icon("⚙")),
+                    .child(
+                        div()
+                            .w(px(30.))
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .child(icons::icon(icons::SETTINGS, 16., bar_fg)),
+                    ),
             )
             .child(
                 div()
@@ -3385,15 +3416,15 @@ impl PocView {
                             .bg(rgb(theme::current().canvas))
                             .border_1()
                             .border_color(rgb(theme::current().border))
-                            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("⌕"))
+                            .child(icons::icon(icons::SEARCH, 14., theme::current().fg_subtle))
                             .child(div().flex_1().child(self.search_input.clone()))
                             .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("Ctrl K")),
                     ),
             )
             .child(div().flex_1())
-            .child(icon("—"))
-            .child(icon("□"))
-            .child(icon("✕"))
+            .child(win_ctrl("—"))
+            .child(win_ctrl("□"))
+            .child(win_ctrl("✕"))
     }
 
     fn render_mail_list(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -6217,7 +6248,8 @@ impl Render for PocView {
             .px(px(12.))
             .py(px(10.));
 
-        // 顶部小工具栏：折叠 + 刷新（MailX 左上角两个图标）。
+        // 顶部小工具栏：折叠 + 刷新（MailX 左上角两个图标，与 WebView 版一致的大纲图标）。
+        let bar_fg = theme::current().fg_muted;
         sidebar = sidebar.child(
             div()
                 .flex()
@@ -6225,10 +6257,8 @@ impl Render for PocView {
                 .gap(px(16.))
                 .px(px(6.))
                 .mb(px(8.))
-                .text_size(px(14.))
-                .text_color(rgb(theme::current().fg_muted))
-                .child("≡")
-                .child("↻"),
+                .child(icons::icon(icons::MENU, 16., bar_fg))
+                .child(icons::icon(icons::REFRESH, 16., bar_fg)),
         );
 
         // 写邮件 / 此刻（MailX 置顶动作）。
@@ -6239,7 +6269,7 @@ impl Render for PocView {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_compose(DraftKind::New, None, window, cx);
                 }))
-                .child(Self::nav_row("写邮件", "✎", self.view == View::Compose, String::new())),
+                .child(Self::nav_row("写邮件", icons::COMPOSE, self.view == View::Compose, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -6250,7 +6280,7 @@ impl Render for PocView {
                     this.status_hint = "此刻：邮件 / 日程 / 待办概览".into();
                     cx.notify();
                 }))
-                .child(Self::nav_row("此刻", "◷", self.view == View::Now, String::new())),
+                .child(Self::nav_row("此刻", icons::NOW, self.view == View::Now, String::new())),
         );
         sidebar = sidebar.child(div().h(px(1.)).bg(rgb(theme::current().border)).my(px(8.)));
 
@@ -6277,7 +6307,7 @@ impl Render for PocView {
                     this.status_hint = format!("联系人：{} 组邮件往来", this.contact_aggregations.len());
                     cx.notify();
                 }))
-                .child(Self::nav_row("联系人", "♙", self.view == View::Contacts, String::new())),
+                .child(Self::nav_row("联系人", icons::CONTACTS, self.view == View::Contacts, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -6287,7 +6317,7 @@ impl Render for PocView {
                     this.view = View::Calendar;
                     cx.notify();
                 }))
-                .child(Self::nav_row("日程", "▦", self.view == View::Calendar, String::new())),
+                .child(Self::nav_row("日程", icons::CALENDAR, self.view == View::Calendar, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -6297,7 +6327,7 @@ impl Render for PocView {
                     this.view = View::Todo;
                     cx.notify();
                 }))
-                .child(Self::nav_row("待办", "☑", self.view == View::Todo, if self.real_data { String::new() } else { "4".to_string() })),
+                .child(Self::nav_row("待办", icons::TODO, self.view == View::Todo, if self.real_data { String::new() } else { "4".to_string() })),
         );
         sidebar = sidebar.child(
             div()
@@ -6309,7 +6339,7 @@ impl Render for PocView {
                     this.status_hint = "更多：剩余 WebView 设置项清单".into();
                     cx.notify();
                 }))
-                .child(Self::nav_row("更多", "⋯", self.settings_open && self.settings_section == SettingsSection::More, String::new())),
+                .child(Self::nav_row("更多", icons::MORE, self.settings_open && self.settings_section == SettingsSection::More, String::new())),
         );
 
         // 标签区：core 真实标签，彩色圆点 + 点击过滤。
@@ -6324,7 +6354,7 @@ impl Render for PocView {
                 .text_size(px(11.))
                 .text_color(rgb(theme::current().fg_subtle))
                 .child("标签")
-                .child("+"),
+                .child(icons::icon(icons::ADD, 14., theme::current().fg_subtle)),
         );
         for (tag_idx, tag) in self.tags.iter().enumerate() {
             let tag_id = tag.id.clone();
@@ -6368,7 +6398,7 @@ impl Render for PocView {
                     this.view = View::Accounts;
                     cx.notify();
                 }))
-                .child("›")
+                .child(icons::icon(icons::CHEVRON, 14., theme::current().fg_muted))
                 .child(account_short),
         );
         sidebar = sidebar.child(
@@ -6380,7 +6410,7 @@ impl Render for PocView {
                     this.status_hint = format!("账号：{} 个（core）", this.accounts.len());
                     cx.notify();
                 }))
-                .child(Self::nav_row("账号", "◎", self.view == View::Accounts, String::new())),
+                .child(Self::nav_row("账号", icons::ACCOUNT, self.view == View::Accounts, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -6394,7 +6424,7 @@ impl Render for PocView {
                     this.status_hint = "设置：外观 / 通知 / 快捷键 / 账号 / 联系人（Esc 关闭）".into();
                     cx.notify();
                 }))
-                .child(Self::nav_row("设置", "⚙", self.settings_open, String::new())),
+                .child(Self::nav_row("设置", icons::SETTINGS, self.settings_open, String::new())),
         );
 
         // 右侧内容区：MailX 三栏布局里，Mail 视图本身是「中间列表 + 分隔栏 + 右详情」。
