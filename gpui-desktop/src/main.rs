@@ -12,11 +12,11 @@ use gpui::{
     Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size, uniform_list,
 };
 use mailx_core::{
-    Account, Caller, ContactAggregation, CreateDraftFromRequest, CreateDraftRequest,
+    Account, AddAttachmentRequest, Caller, ContactAggregation, CreateDraftFromRequest, CreateDraftRequest,
     CreatePlannerItemRequest, Draft, DraftKind, EmailListQuery,
     Events, FolderRole, MailAddress, MailChangeSource, MailxCore, MessageFlag,
     NotificationScope, NotificationSettings, NotificationSound, PlannerItem,
-    PlannerKind, QueueSendRequest, TranslationProviderId, TranslationSettings,
+    PlannerKind, QueueSendRequest, RemoveAttachmentRequest, TranslationProviderId, TranslationSettings,
     UpdateDraftRequest, UpdatePlannerItemRequest,
     secrets::{SecretStore, SecretStoreError, SecretValue},
 };
@@ -137,6 +137,34 @@ fn save_notification_settings(settings: &NotificationSettings) -> Result<(), Str
         .as_object_mut()
         .ok_or_else(|| "settings is not an object".to_string())?
         .insert("notifications".to_string(), value);
+    let pretty = serde_json::to_string_pretty(&root).map_err(|e| format!("pretty: {e}"))?;
+    std::fs::write(&path, pretty).map_err(|e| format!("write: {e}"))
+}
+
+/// 读取当前数据目录 settings.json 里某个分组的一个字段（字符串 / 布尔 / 数字）。
+pub(crate) fn read_setting(group: &str, key: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(settings_path()).ok()?;
+    let root = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    root.get("settings")?.get(group)?.get(key).cloned()
+}
+
+/// 写回 settings.json 中某个分组的一个字段，其他字段保持不变。
+fn patch_setting(group: &str, key: &str, value: serde_json::Value) -> Result<(), String> {
+    let path = settings_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read: {e}"))?;
+    let mut root = serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|e| format!("parse: {e}"))?;
+    let settings = root
+        .get_mut("settings")
+        .and_then(|s| s.as_object_mut())
+        .ok_or_else(|| "missing settings object".to_string())?;
+    let group_value = settings
+        .entry(group.to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    group_value
+        .as_object_mut()
+        .ok_or_else(|| format!("{group} is not an object"))?
+        .insert(key.to_string(), value);
     let pretty = serde_json::to_string_pretty(&root).map_err(|e| format!("pretty: {e}"))?;
     std::fs::write(&path, pretty).map_err(|e| format!("write: {e}"))
 }
@@ -353,7 +381,11 @@ enum View {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsSection {
     Appearance,
+    General,
     Notifications,
+    Mail,
+    Compose,
+    Translation,
     Shortcuts,
     Accounts,
     Contacts,
@@ -1058,15 +1090,58 @@ struct TextInput {
     text: String,
     focus_handle: FocusHandle,
     ime_marked: Option<Range<usize>>, // UTF16  composing 区间
+    selection: Range<usize>,          // UTF16 选区；富文本格式按钮据此包裹选中文字
     element_id: &'static str,         // 区分搜索框与写信框的 DOM id
     placeholder: &'static str,        // 空输入时的占位提示
     multiline: bool,                  // 正文输入需要多行换行显示
+}
+
+/// UTF-16 偏移 → 字节边界（与 text_for_range 一致的简化换算）。
+fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    let mut acc = 0;
+    for (byte, ch) in text.char_indices() {
+        if acc == offset {
+            return byte;
+        }
+        acc += ch.len_utf16();
+        if acc > offset {
+            return byte;
+        }
+    }
+    text.len()
 }
 
 impl TextInput {
     /// 供外部（如键盘 Esc）清空输入。
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.text.clear();
+        self.ime_marked = None;
+        self.selection = 0..0;
+        cx.notify();
+    }
+
+    /// 当前选中的纯文本（按字节切片；选区本身是 UTF-16 偏移）。
+    fn selected_text(&self) -> String {
+        let start = utf16_to_byte(&self.text, self.selection.start);
+        let end = utf16_to_byte(&self.text, self.selection.end);
+        if start <= end && self.text.is_char_boundary(start) && self.text.is_char_boundary(end) {
+            self.text[start..end].to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// 用给定文本替换当前选区，并把光标放到替换内容之后。
+    fn replace_selection(&mut self, replacement: &str, cx: &mut Context<Self>) {
+        let start = utf16_to_byte(&self.text, self.selection.start);
+        let end = utf16_to_byte(&self.text, self.selection.end);
+        if start <= end && self.text.is_char_boundary(start) && self.text.is_char_boundary(end) {
+            self.text.replace_range(start..end, replacement);
+        } else {
+            self.text.push_str(replacement);
+        }
+        let caret = self.selection.start + replacement.encode_utf16().count();
+        self.selection = caret..caret;
         self.ime_marked = None;
         cx.notify();
     }
@@ -1107,8 +1182,25 @@ impl EntityInputHandler for TextInput {
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let end = self.text.encode_utf16().count();
-        Some(UTF16Selection { range: end..end, reversed: false })
+        let total = self.text.encode_utf16().count();
+        let start = self.selection.start.min(total);
+        let end = self.selection.end.min(total);
+        Some(UTF16Selection { range: start..end, reversed: false })
+    }
+
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.text.encode_utf16().count();
+        self.selection = range.start.min(total)..range.end.min(total);
+        cx.notify();
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(self.text.encode_utf16().count())
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -1121,29 +1213,45 @@ impl EntityInputHandler for TextInput {
 
     fn replace_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 简化：输入一律追加到末尾（ PoC 只验证输入链路与中文显示，不做完整光标编辑）。
-        self.text.push_str(text);
+        let r = range.unwrap_or_else(|| self.selection.clone());
+        let start = utf16_to_byte(&self.text, r.start);
+        let end = utf16_to_byte(&self.text, r.end);
+        if start <= end && self.text.is_char_boundary(start) && self.text.is_char_boundary(end) {
+            self.text.replace_range(start..end, text);
+        } else {
+            self.text.push_str(text);
+        }
+        let caret = r.start + text.encode_utf16().count();
+        self.selection = caret..caret;
         self.ime_marked = None;
         cx.notify();
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         new_text: &str,
-        _: Option<Range<usize>>,
+        new_selected: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // IME composing 中：临时显示预编辑文本并标记为 composing（下划线样式）。
-        self.text.push_str(new_text);
-        let start = self.text.encode_utf16().count() - new_text.encode_utf16().count();
-        self.ime_marked = Some(start..start + new_text.encode_utf16().count());
+        // IME composing 中：按当前选区替换预编辑文本并标记为 composing（下划线样式）。
+        let r = range.unwrap_or_else(|| self.selection.clone());
+        let start = utf16_to_byte(&self.text, r.start);
+        let end = utf16_to_byte(&self.text, r.end);
+        if start <= end && self.text.is_char_boundary(start) && self.text.is_char_boundary(end) {
+            self.text.replace_range(start..end, new_text);
+        } else {
+            self.text.push_str(new_text);
+        }
+        let caret = r.start + new_text.encode_utf16().count();
+        self.selection = new_selected.unwrap_or(caret..caret);
+        self.ime_marked = Some(caret - new_text.encode_utf16().count()..caret);
         cx.notify();
     }
 
@@ -1228,8 +1336,10 @@ struct PocView {
     compose_input: gpui::Entity<TextInput>, // 写信正文（原生输入，支持中文 IME）
     compose_to: gpui::Entity<TextInput>,    // 收件人
     compose_cc: gpui::Entity<TextInput>,    // 抄送
+    compose_bcc: gpui::Entity<TextInput>,   // 密送
     compose_subject: gpui::Entity<TextInput>, // 主题
     compose_draft: Option<Draft>,           // core 真实草稿（id + revision）
+    recipient_suggestions: Vec<String>,     // 收件人联想：显示名 <地址>
     compose_hint: String,                   // 写信状态：草稿 id / 保存 / 发送结果
     header_expanded: bool, // 阅读视图信封头是否展开
     selected_attachment: Option<usize>, // 阅读视图中选中的附件
@@ -1238,6 +1348,7 @@ struct PocView {
     search_input: gpui::Entity<TextInput>, // 邮件列表搜索框（原生输入）
     search_query: String,               // 搜索框当前内容（小写化后用于实时过滤）
     _search_observer: gpui::Subscription, // 输入变化 → 实时过滤列表
+    _to_observer: gpui::Subscription,     // 收件人输入变化 → 联系人联想
     palette_open: bool,                 // ⌘K/Ctrl+K 命令面板
     palette_selected: usize,            // 命令面板选中项
     status_hint: String,                // 最近一次快捷键动作提示
@@ -1311,6 +1422,7 @@ impl PocView {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "compose-text-input",
             placeholder: "正文：用中文输入法直接打字…",
             multiline: true,
@@ -1319,6 +1431,7 @@ impl PocView {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "compose-to-input",
             placeholder: "收件人，多个用逗号分隔",
             multiline: false,
@@ -1327,14 +1440,25 @@ impl PocView {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "compose-cc-input",
             placeholder: "抄送（可选）",
+            multiline: false,
+        });
+        let compose_bcc = cx.new(|cx| TextInput {
+            text: String::new(),
+            focus_handle: cx.focus_handle(),
+            ime_marked: None,
+            selection: 0..0,
+            element_id: "compose-bcc-input",
+            placeholder: "密送（可选）",
             multiline: false,
         });
         let compose_subject = cx.new(|cx| TextInput {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "compose-subject-input",
             placeholder: "主题",
             multiline: false,
@@ -1343,6 +1467,7 @@ impl PocView {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "search-text-input",
             placeholder: "搜索主题 / 发件人 / 正文",
             multiline: false,
@@ -1366,10 +1491,15 @@ impl PocView {
             debug_log(&format!("[gpui] search query={:?} hits={}", this.search_query, this.visible.len()));
             cx.notify();
         });
+        // 收件人输入变化 → 从 core 联系人聚合实时生成联想候选。
+        let to_observer = cx.observe(&compose_to, |this, _input, cx| {
+            this.update_recipient_suggestions(cx);
+        });
         let planner_input = cx.new(|cx| TextInput {
             text: String::new(),
             focus_handle: cx.focus_handle(),
             ime_marked: None,
+            selection: 0..0,
             element_id: "planner-title-input",
             placeholder: "新日程 / 待办标题（中文输入法可用）",
             multiline: false,
@@ -1422,7 +1552,9 @@ impl PocView {
             compose_input,
             compose_to,
             compose_cc,
+            compose_bcc,
             compose_subject,
+            recipient_suggestions: Vec::new(),
             compose_draft: None,
             compose_hint: "写信：Ctrl+S 保存草稿 · Ctrl+Enter 发送".to_string(),
             header_expanded: true,
@@ -1431,6 +1563,7 @@ impl PocView {
             search_input,
             search_query: String::new(),
             _search_observer: search_observer,
+            _to_observer: to_observer,
             palette_open: false,
             palette_selected: 0,
             status_hint: "按 J / K 导航，Enter 打开，⌘/Ctrl+K 命令面板".to_string(),
@@ -1495,10 +1628,11 @@ impl PocView {
     // ---------- 阶段九：原生写信编辑器（替换 WebView editor.html） ----------
 
     fn clear_compose_fields(&mut self, cx: &mut Context<Self>) {
-        for input in [&self.compose_to, &self.compose_cc, &self.compose_subject, &self.compose_input] {
+        for input in [&self.compose_to, &self.compose_cc, &self.compose_bcc, &self.compose_subject, &self.compose_input] {
             input.update(cx, |field, cx| field.clear(cx));
         }
         self.compose_draft = None;
+        self.recipient_suggestions.clear();
     }
 
     /// 进入写信：新信或基于当前邮件的回复 / 转发，草稿都通过 core 真实创建。
@@ -1558,8 +1692,12 @@ impl PocView {
         };
         match created {
             Ok(draft) => {
-                let to = draft.to.iter().map(|a| a.address.clone()).collect::<Vec<_>>().join(", ");
-                let cc = draft.cc.iter().map(|a| a.address.clone()).collect::<Vec<_>>().join(", ");
+                let join_addresses = |list: &[MailAddress]| {
+                    list.iter().map(|a| a.address.clone()).collect::<Vec<_>>().join(", ")
+                };
+                let to = join_addresses(&draft.to);
+                let cc = join_addresses(&draft.cc);
+                let bcc = join_addresses(&draft.bcc);
                 let body = if draft.body_text.is_empty() {
                     html_fragment_to_text(&draft.body_html)
                 } else {
@@ -1567,6 +1705,7 @@ impl PocView {
                 };
                 self.compose_to.update(cx, |f, cx| f.replace_text_in_range(None, &to, window, cx));
                 self.compose_cc.update(cx, |f, cx| f.replace_text_in_range(None, &cc, window, cx));
+                self.compose_bcc.update(cx, |f, cx| f.replace_text_in_range(None, &bcc, window, cx));
                 self.compose_subject.update(cx, |f, cx| f.replace_text_in_range(None, &draft.subject, window, cx));
                 self.compose_input.update(cx, |f, cx| f.replace_text_in_range(None, &body, window, cx));
                 self.compose_hint = format!(
@@ -1642,6 +1781,7 @@ impl PocView {
         };
         let to = parse(&self.compose_to.read(cx).text);
         let cc = parse(&self.compose_cc.read(cx).text);
+        let bcc = parse(&self.compose_bcc.read(cx).text);
         let subject = self.compose_subject.read(cx).text.clone();
         let body = self.compose_input.read(cx).text.clone();
         match core.draft_update(UpdateDraftRequest {
@@ -1651,7 +1791,7 @@ impl PocView {
             sender_address: None,
             to,
             cc,
-            bcc: Vec::new(),
+            bcc,
             subject,
             body_html: Self::marked_to_html(&body),
         }) {
@@ -1719,13 +1859,181 @@ impl PocView {
         cx.notify();
     }
 
-    /// 格式按钮：在正文尾部插入标记模板（原生输入 → core HTML 标记 → HTML）。
-    fn compose_mark(&mut self, token: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        self.compose_input.update(cx, |field, cx| {
-            field.replace_text_in_range(None, token, window, cx);
-        });
+    /// 格式按钮：把标记包裹到正文选区；无选区时插入模板并把光标放到可输入位置。
+    /// 例如选中「你好」点粗体 → `**你好**`，光标停在结尾。
+    fn compose_mark(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (selected, has_selection) = {
+            let field = self.compose_input.read(cx);
+            let text = field.selected_text();
+            (text, !field.selection.is_empty())
+        };
+        let replacement = match kind {
+            "bold" => format!("**{}**", if has_selection { selected } else { "粗体".into() }),
+            "italic" => format!("*{}*", if has_selection { selected } else { "斜体".into() }),
+            "underline" => format!("_{}_", if has_selection { selected } else { "下划线".into() }),
+            "link" => format!("[{}](https://example.com)", if has_selection { selected } else { "链接文字".into() }),
+            "list" => {
+                if has_selection {
+                    selected.lines().map(|line| format!("- {}", line)).collect::<Vec<_>>().join("\n")
+                } else {
+                    "- 列表项\n".to_string()
+                }
+            }
+            "quote" => {
+                if has_selection {
+                    selected.lines().map(|line| format!("> {}", line)).collect::<Vec<_>>().join("\n")
+                } else {
+                    "> 引用内容\n".to_string()
+                }
+            }
+            _ => kind.to_string(),
+        };
+        self.compose_input.update(cx, |field, cx| field.replace_selection(&replacement, cx));
         let focus = self.compose_input.read(cx).focus_handle.clone();
         window.focus(&focus, cx);
+        debug_log(&format!(
+            "[gpui] compose_mark kind={} selected={} has_selection={}",
+            kind, has_selection, has_selection
+        ));
+        cx.notify();
+    }
+
+    /// 打开系统文件对话框并把选中的文件通过 core 加到当前草稿。
+    /// Win32 模态对话框自带消息循环，故同步等待是可接受的。
+    fn attach_files(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = self.compose_draft.clone() else {
+            self.compose_hint = "添加附件失败：请先写邮件（草稿尚未创建）".into();
+            cx.notify();
+            return;
+        };
+        let paths = rfd::FileDialog::new()
+            .set_title("添加附件")
+            .pick_files()
+            .unwrap_or_default();
+        if paths.is_empty() {
+            return;
+        }
+        let Some(core) = self.core.as_ref().cloned() else { return };
+        let mut revision = draft.revision;
+        let mut added = 0usize;
+        for path in paths {
+            let bytes = match std::fs::read(&path) {
+                Ok(b) => b,
+                Err(err) => {
+                    self.compose_hint = format!("读取附件失败：{err}");
+                    continue;
+                }
+            };
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "attachment".to_string());
+            match core.add_attachment(
+                AddAttachmentRequest {
+                    draft_id: draft.id.clone(),
+                    expected_revision: revision,
+                    file_name,
+                },
+                &bytes,
+            ) {
+                Ok(d) => {
+                    revision = d.revision;
+                    self.compose_draft = Some(d);
+                    added += 1;
+                }
+                Err(err) => {
+                    self.compose_hint = format!("添加附件失败：{err:?}");
+                    debug_log(&format!("[gpui] add_attachment failed: {err:?}"));
+                    break;
+                }
+            }
+        }
+        if added > 0 {
+            self.compose_hint = format!("已添加 {added} 个附件（core 草稿）");
+            debug_log(&format!("[gpui] add_attachment ok: {} files", added));
+        }
+        cx.notify();
+    }
+
+    /// 从当前草稿移除一个附件（按索引，跳过内联图片）。
+    fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(draft) = self.compose_draft.clone() else { return };
+        let files: Vec<_> = draft.attachments.iter().filter(|a| !a.inline).collect();
+        if index >= files.len() {
+            return;
+        }
+        let target = files[index];
+        let Some(core) = self.core.as_ref().cloned() else { return };
+        match core.remove_attachment(RemoveAttachmentRequest {
+            draft_id: draft.id.clone(),
+            attachment_id: target.id.clone(),
+            expected_revision: draft.revision,
+        }) {
+            Ok(d) => {
+                self.compose_hint = format!("已移除附件：{}", target.file_name);
+                self.compose_draft = Some(d);
+                debug_log(&format!("[gpui] remove_attachment ok: {}", target.id));
+            }
+            Err(err) => {
+                self.compose_hint = format!("移除附件失败：{err:?}");
+                debug_log(&format!("[gpui] remove_attachment failed: {err:?}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 根据收件人输入框内容从 core 联系人聚合里生成联想候选。
+    fn update_recipient_suggestions(&mut self, cx: &mut Context<Self>) {
+        let query = self.compose_to.read(cx).text.to_lowercase();
+        let token = query.rsplit([',', ';', '，', '；']).next().unwrap_or("").trim();
+        if token.is_empty() {
+            self.recipient_suggestions.clear();
+            return;
+        }
+        self.recipient_suggestions = self
+            .contact_aggregations
+            .iter()
+            .filter(|c| {
+                c.address.to_lowercase().contains(token)
+                    || c.display_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
+                        .contains(token)
+            })
+            .take(6)
+            .map(|c| {
+                let label = c
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| c.address.clone());
+                if label == c.address {
+                    c.address.clone()
+                } else {
+                    format!("{} <{}>", label, c.address)
+                }
+            })
+            .collect();
+    }
+
+    /// 点击联想项：把地址追加到收件人输入框（替换当前正在输入的 token）。
+    fn apply_recipient_suggestion(&mut self, suggestion: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let address = suggestion
+            .rsplit_once('<')
+            .and_then(|(_, rest)| rest.strip_suffix('>'))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| suggestion.to_string());
+        let current = self.compose_to.read(cx).text.clone();
+        let head = match current.rfind([',', ';', '，', '；']) {
+            Some(i) => format!("{} ", &current[..=i]),
+            None => String::new(),
+        };
+        let next = format!("{}{}", head, address);
+        self.compose_to.update(cx, |f, cx| {
+            f.clear(cx);
+            f.replace_text_in_range(None, &next, window, cx);
+        });
+        self.recipient_suggestions.clear();
         cx.notify();
     }
 
@@ -2871,12 +3179,13 @@ impl PocView {
             "discard" => {
                 self.discard_compose(cx);
             }
-            "bold" => self.compose_mark("**粗体**", window, cx),
-            "italic" => self.compose_mark("*斜体*", window, cx),
-            "underline" => self.compose_mark("_下划线_", window, cx),
-            "link" => self.compose_mark("[链接](https://example.com)", window, cx),
-            "list" => self.compose_mark("- 列表项\\n", window, cx),
-            "quote" => self.compose_mark("> 引用内容\\n", window, cx),
+            "bold" => self.compose_mark("bold", window, cx),
+            "italic" => self.compose_mark("italic", window, cx),
+            "underline" => self.compose_mark("underline", window, cx),
+            "link" => self.compose_mark("link", window, cx),
+            "list" => self.compose_mark("list", window, cx),
+            "quote" => self.compose_mark("quote", window, cx),
+            "attach" => self.attach_files(cx),
             "close" => {
                 self.selected_mail = None;
                 self.status_hint = "关闭邮件详情".into();
@@ -4504,9 +4813,47 @@ impl PocView {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .child(div().w(px(52.)).text_size(px(13.)).text_color(rgb(p.fg_muted)).child("密送"))
+                    .child(div().flex_1().child(self.compose_bcc.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
                     .child(div().w(px(52.)).text_size(px(13.)).text_color(rgb(p.fg_muted)).child("主题"))
                     .child(div().flex_1().child(self.compose_subject.clone())),
             );
+
+        // 收件人联想：从 core 联系人聚合里匹配，点击即填入（原生绘制，无 WebView）。
+        let mut fields = fields;
+        if !self.recipient_suggestions.is_empty() {
+            let suggestions = self.recipient_suggestions.clone();
+            let mut sug_row = div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .px(px(64.))
+                .text_size(px(11.));
+            for (sug_idx, item) in suggestions.into_iter().enumerate() {
+                let label = item.clone();
+                sug_row = sug_row.child(
+                    div()
+                        .id(("recipient-suggestion", sug_idx))
+                        .px(px(8.))
+                        .py(px(4.))
+                        .rounded(px(10.))
+                        .bg(rgb(p.accent_soft))
+                        .text_color(rgb(p.accent))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.apply_recipient_suggestion(&label, window, cx);
+                        }))
+                        .child(item),
+                );
+            }
+            fields = fields.child(sug_row);
+        }
 
         let format_bar = div()
             .flex()
@@ -4524,6 +4871,8 @@ impl PocView {
             .child(Self::tool_button("compose-link", "🔗", "插入链接", cx))
             .child(Self::tool_button("compose-list", "☰", "无序列表", cx))
             .child(Self::tool_button("compose-quote", "❝", "引用", cx))
+            .child(div().w(px(8.)))
+            .child(Self::tool_button("compose-attach", "📎", "添加附件（core 草稿）", cx))
             .child(div().flex_1())
             .child(div().text_size(px(11.)).text_color(rgb(p.fg_subtle)).child("标记语法在保存时转 HTML"));
 
@@ -4533,6 +4882,60 @@ impl PocView {
             .min_h_0()
             .p(px(24.))
             .child(div().flex_1().min_h_0().child(self.compose_input.clone()));
+
+        // 草稿附件列表：来自 core draft.attachments，可逐个移除（跳过内联图片）。
+        let draft_files: Vec<_> = self
+            .compose_draft
+            .as_ref()
+            .map(|d| d.attachments.iter().filter(|a| !a.inline).cloned().collect())
+            .unwrap_or_default();
+        let attachments_bar = if draft_files.is_empty() {
+            div()
+        } else {
+            let mut bar = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .px(px(24.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(rgb(p.border_soft))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(p.fg_subtle))
+                        .child(format!("附件（{}）", draft_files.len())),
+                );
+            for (idx, file) in draft_files.iter().enumerate() {
+                let name = file.file_name.clone();
+                let size_kb = file.size / 1024;
+                bar = bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(rgb(p.muted_bg))
+                        .text_size(px(11.))
+                        .text_color(rgb(p.fg))
+                        .child(format!("📎 {} · {} KB", name, size_kb))
+                        .child(
+                            div()
+                                .id(("compose-attach-remove", idx))
+                                .cursor_pointer()
+                                .text_color(rgb(p.fg_subtle))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_attachment(idx, cx);
+                                }))
+                                .child("✕"),
+                        ),
+                );
+            }
+            bar
+        };
 
         let footer = div()
             .flex()
@@ -4560,6 +4963,7 @@ impl PocView {
             .child(fields)
             .child(format_bar)
             .child(body)
+            .child(attachments_bar)
             .child(footer)
     }
 
@@ -4717,9 +5121,13 @@ impl PocView {
     // ---------- P5.1：设置对话框（分组 + 通知设置真实写回） ----------
 
     fn settings_shell(&mut self, cx: &mut Context<Self>, body: gpui::Div) -> gpui::Div {
-        let tabs: [(SettingsSection, &'static str); 6] = [
+        let tabs: [(SettingsSection, &'static str); 10] = [
             (SettingsSection::Appearance, "外观"),
+            (SettingsSection::General, "常规"),
             (SettingsSection::Notifications, "通知"),
+            (SettingsSection::Mail, "收件"),
+            (SettingsSection::Compose, "写信"),
+            (SettingsSection::Translation, "翻译"),
             (SettingsSection::Shortcuts, "快捷键"),
             (SettingsSection::Accounts, "账号"),
             (SettingsSection::Contacts, "联系人"),
@@ -4730,7 +5138,11 @@ impl PocView {
             let selected = self.settings_section == section;
             let id: &'static str = match section {
                 SettingsSection::Appearance => "settings-tab-appearance",
+                SettingsSection::General => "settings-tab-general",
                 SettingsSection::Notifications => "settings-tab-notifications",
+                SettingsSection::Mail => "settings-tab-mail",
+                SettingsSection::Compose => "settings-tab-compose",
+                SettingsSection::Translation => "settings-tab-translation",
                 SettingsSection::Shortcuts => "settings-tab-shortcuts",
                 SettingsSection::Accounts => "settings-tab-accounts",
                 SettingsSection::Contacts => "settings-tab-contacts",
@@ -4860,13 +5272,225 @@ impl PocView {
     fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let body = match self.settings_section {
             SettingsSection::Appearance => self.render_appearance_body(cx),
+            SettingsSection::General => self.render_general_settings(cx),
             SettingsSection::Notifications => self.render_notification_body(cx),
+            SettingsSection::Mail => self.render_mail_settings(cx),
+            SettingsSection::Compose => self.render_compose_settings(cx),
+            SettingsSection::Translation => self.render_translation_settings(cx),
             SettingsSection::Shortcuts => self.render_shortcuts(cx),
             SettingsSection::Accounts => self.render_settings_accounts(cx),
             SettingsSection::Contacts => self.render_settings_contacts(cx),
             SettingsSection::More => self.render_settings_more(),
         };
         self.settings_shell(cx, body)
+    }
+
+    /// 通用布尔设置行：读隔离 settings.json，点击即写回。
+    fn settings_bool(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        group: &'static str,
+        key: &'static str,
+        default: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let checked = read_setting(group, key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(default);
+        self.settings_toggle(id, label, checked, cx, move |_, cx| {
+            let current = read_setting(group, key)
+                .and_then(|v| v.as_bool())
+                .unwrap_or(default);
+            let next = !current;
+            if let Err(err) = patch_setting(group, key, serde_json::Value::Bool(next)) {
+                debug_log(&format!("[gpui] patch_setting {group}.{key} failed: {err}"));
+            }
+            cx.notify();
+        })
+    }
+
+    fn settings_section_title(&self, title: &'static str, note: &'static str) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px(px(8.))
+            .pb(px(10.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme::current().fg))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::current().fg_subtle))
+                    .child(note),
+            )
+    }
+
+    fn render_general_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(10.))
+            .child(self.settings_section_title(
+                "常规",
+                "对应 MailX「设置 → 常规」，改动写回当前数据目录的 settings.json",
+            ));
+        body = body.child(self.settings_bool("set-gen-update", "自动检查更新", "general", "autoUpdate", true, cx));
+        body = body.child(self.settings_bool("set-gen-menu", "显示菜单栏图标", "general", "showMenuBarIcon", true, cx));
+        body = body.child(self.settings_bool("set-gen-silent", "静默启动", "general", "silentStart", false, cx));
+        body = body.child(self.settings_bool("set-gen-single", "单字母快捷键", "general", "singleKeyShortcuts", true, cx));
+        body = body.child(self.settings_bool("set-gen-ask-dl", "下载前询问位置", "general", "askDownloadLocation", true, cx));
+        let close_behavior = read_setting("general", "closeBehavior")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "background".to_string());
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("关闭窗口时"))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme::current().accent))
+                        .child(format!("{}（原生版固定最小化到托盘）", close_behavior)),
+                ),
+        );
+        body
+    }
+
+    fn render_mail_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(10.))
+            .child(self.settings_section_title(
+                "收件",
+                "对应 MailX「设置 → 收件 / 邮件」，改动写回当前数据目录",
+            ));
+        body = body.child(self.settings_bool("set-mail-prefetch", "预取收件箱正文", "mail", "prefetchInboxBodies", false, cx));
+        body = body.child(self.settings_bool("set-mail-autoread", "打开时自动标为已读", "mail", "autoMarkAsRead", true, cx));
+        body = body.child(self.settings_bool("set-mail-verify", "自动复制验证码", "mail", "autoCopyVerificationCodes", false, cx));
+        body = body.child(self.settings_bool("set-mail-actions", "检测待办事项", "mail", "detectActionItems", true, cx));
+        body = body.child(self.settings_bool("set-mail-focused", "重点收件箱", "mail", "focusedInbox", false, cx));
+        let sync = read_setting("mail", "syncWindow")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "days30".to_string());
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("同步范围"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(sync)),
+        );
+        body
+    }
+
+    fn render_compose_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(10.))
+            .child(self.settings_section_title(
+                "写信",
+                "对应 MailX「设置 → 写信」，撤销发送窗口由 core 管理",
+            ));
+        body = body.child(self.settings_bool("set-compose-cc", "默认显示抄送", "compose", "ccPinned", false, cx));
+        body = body.child(self.settings_bool("set-compose-bcc", "默认显示密送", "compose", "bccPinned", false, cx));
+        let undo = read_setting("compose", "undoSendSeconds")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let open_mode = read_setting("compose", "openMode")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "window".to_string());
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("撤销发送（秒）"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(undo.to_string())),
+        );
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("写信窗口模式"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(open_mode)),
+        );
+        body
+    }
+
+    fn render_translation_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(10.))
+            .child(self.settings_section_title(
+                "翻译",
+                "对应 MailX「设置 → 翻译设置」，阅读视图翻译走 core provider 链路",
+            ));
+        body = body.child(self.settings_bool("set-tr-suggest", "建议翻译外语邮件", "translation", "suggest", true, cx));
+        body = body.child(self.settings_bool("set-tr-quotes", "翻译包含引用", "translation", "includeQuotes", false, cx));
+        let provider = read_setting("translation", "provider")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "microsoftFree".to_string());
+        let target = read_setting("translation", "targetLanguage")
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "auto".to_string());
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("翻译服务"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(provider)),
+        );
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().muted_bg))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("目标语言"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(target)),
+        );
+        body
     }
 
     fn render_appearance_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -5119,9 +5743,9 @@ impl PocView {
 
     fn render_settings_more(&self) -> gpui::Div {
         let remaining = [
-            "常规 / 启动 / 应用菜单", "网络与代理", "收件与同步", "写信偏好", "邮件增强",
-            "翻译设置", "标签管理", "本地文件夹", "安全与远程图片", "端到端加密 / OpenPGP",
-            "AI 助手 / MCP", "同步备份", "关于与更新",
+            "应用菜单（原生托盘已接）", "网络与代理", "邮件增强 / 规则管理",
+            "标签管理（增删改）", "本地文件夹", "安全与远程图片", "端到端加密 / OpenPGP",
+            "AI 助手 / MCP", "同步备份", "关于与更新", "引导 / 网页登录同意页",
         ];
         let mut body = div().flex().flex_col().gap(px(5.)).px(px(8.));
         for (idx, name) in remaining.iter().enumerate() {

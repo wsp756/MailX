@@ -194,6 +194,25 @@ GPUI 原生桌面前端，目标是**逐项替换 MailX 的 WebView 界面**：�
   - 邮箱地址行也可点击进账号页。
 - **保留边界**：账号新增/删除、联系人编辑、其余设置页仍未替换；默认不碰真实主库。
 
+## 阶段十二：P5.2 — 写信增强 + 常用设置页 + 原生打包
+
+- **写信编辑器增强**：
+  - 原生 `TextInput` 现在维护真实 UTF-16 选区（`set_selected_text_range` / `selected_text_range`
+    / `text_length_utf16`），粗体 / 斜体 / 下划线 / 链接 / 列表 / 引用按钮会包裹选中文字，
+    无选区时插入可输入模板；保存时标记语法转 HTML。
+  - 新增**密送**字段，收件人 / 抄送 / 密送都随草稿写回 core（`draft_update`）。
+  - **附件**：📎 按钮弹 Windows 原生文件对话框，文件字节经 `core.add_attachment()` 落到草稿，
+    草稿附件区可逐个 `core.remove_attachment()` 移除（跳过内联图片）。
+  - **收件人联想**：收件人输入框变化时从 core `list_contact_aggregations()` 匹配联系人，
+    点击候选即填入地址。
+- **新增常用设置页**：常规 / 收件 / 写信 / 翻译四页，开关与数值直接读写当前数据目录的
+  `settings.json`（`patch_setting` 只改单字段，保留其余设置）；外观 / 通知 / 快捷键 / 账号 /
+  联系人 / 其他设置保持原有分组。
+- **原生打包**：新增 `scripts/package-native.mjs`，`npm run desktop:native:package` 构建
+  `--release` 并把 exe + 托盘图标 + `native-version.json`（含 sha256）暂存到
+  `target/native/gpui-desktop/`；`desktop:native:package:fast` 复用已有 release 二进制。
+  Tauri/WebView 打包入口保持不变，可 A/B 对照。
+
 ## 验证截图
 
 - `ondemand_list.png`：真实 1903 封摘要列表 + 顶栏 + tabs + 账户区。
@@ -249,6 +268,7 @@ bun run desktop:native:build
 - P3（已完成）：写信编辑器原生化 + core 草稿/发送/回复真实链路。
 - P4（已完成）：托盘 / 关闭最小化到托盘 / Windows 系统通知 + 主工程启动脚本。
 - P5.1（已完成）：可配置数据目录 / 灰度启动脚本、设置分组与通知设置写回、此刻/联系人/账号页替换占位。
-- P5.2（进行中）：剩余设置页、写信富文本选区与附件、原生版打包与默认入口切换。
+- P5.2（已完成）：写信选区富文本 / 密送 / 附件 / 收件人联想、常用设置页、原生打包脚本。
+- P6（未开始）：默认入口切换、其余 WebView 页面（规则 / 标签管理 / AI 助手 / 安全加密 / 更新）替换。
 
 详细差距表见 PoC 的 `F:\GitHub\mailx-gpui-poc\README.md` 阶段十、十一。

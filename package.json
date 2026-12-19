@@ -39,6 +39,8 @@
     "desktop:native:dev:real": "node scripts/native-data.mjs real",
     "desktop:native:check": "cargo check -p gpui-desktop",
     "desktop:native:build": "cargo build -p gpui-desktop --release",
+    "desktop:native:package": "node scripts/package-native.mjs",
+    "desktop:native:package:fast": "node scripts/package-native.mjs --no-build",
     "version:check": "bun scripts/check-version.mjs",
     "version:bump": "bun scripts/bump-version.mjs",
     "version:set": "bun scripts/bump-version.mjs set",
