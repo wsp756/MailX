@@ -8,7 +8,7 @@ use mailx_core::{NewMail, NotificationSettings, SupportedLocale};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, mpsc};
 
-use crate::{debug_log, settings_path};
+use crate::{debug_log, load_notification_settings};
 
 /// 原生外壳发往 GPUI 主线程的事件。
 #[derive(Debug)]
@@ -117,14 +117,6 @@ pub fn poll_native() {
             }
         }
     }
-}
-
-/// 读取 MailX 隔离副本里的通知设置；解析失败时静默不通知。
-fn load_notification_settings() -> Option<NotificationSettings> {
-    let text = std::fs::read_to_string(settings_path()).ok()?;
-    let root = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let value = root.get("settings")?.get("notifications")?.clone();
-    serde_json::from_value::<NotificationSettings>(value).ok()
 }
 
 /// 显示一条 Windows 系统通知。

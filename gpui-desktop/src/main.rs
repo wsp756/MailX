@@ -1,7 +1,7 @@
 //! MailX GPUI 原生前端（rust-native-ui 分支）。
 //! UI 从 mailx-gpui-poc 移植：顶栏、三栏、虚拟滚动、阅读详情、快捷键、多选、tabs。
 //! 数据层改为同进程调用 mailx-core（MailxCore::open → accounts_list → list_emails/get_email）。
-//! 只读隔离数据副本，绝不触碰主工程正在使用的 AppData 数据库。
+//! 默认只读隔离数据副本；可通过 --data-dir / MAILX_NATIVE_DATA_DIR 显式指定其他目录。
 
 mod shell;
 
@@ -12,9 +12,10 @@ use gpui::{
     Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size, uniform_list,
 };
 use mailx_core::{
-    Caller, CreateDraftFromRequest, CreateDraftRequest, CreatePlannerItemRequest, Draft,
-    DraftKind, EmailListQuery,
-    Events, FolderRole, MailAddress, MailChangeSource, MailxCore, MessageFlag, PlannerItem,
+    Account, Caller, ContactAggregation, CreateDraftFromRequest, CreateDraftRequest,
+    CreatePlannerItemRequest, Draft, DraftKind, EmailListQuery,
+    Events, FolderRole, MailAddress, MailChangeSource, MailxCore, MessageFlag,
+    NotificationScope, NotificationSettings, NotificationSound, PlannerItem,
     PlannerKind, QueueSendRequest, TranslationProviderId, TranslationSettings,
     UpdateDraftRequest, UpdatePlannerItemRequest,
     secrets::{SecretStore, SecretStoreError, SecretValue},
@@ -40,13 +41,42 @@ fn debug_log(msg: &str) {
 const NAV_W: f32 = 240.0;
 const MAIL_COUNT: usize = 10_000;
 const MAIL_ROW_H: f32 = 90.0;
-/// 真实数据目录的隔离副本；core 只在此副本上打开，主库零写入。
+/// 默认数据目录：真实数据的隔离副本。显式指定其他目录前，原生界面只写这里。
 const VERIFY_DATA_DIR: &str = "F:/GitHub/mailx-gpui-poc/verify-data";
 
-/// MailX 的 appearance.theme 就保存在这份 settings.json 里；原生界面沿用同一个字段，
-/// 但只写隔离副本，不碰主工程正在运行的设置。
+/// 启动时解析一次，之后所有设置读写都走同一份目录。
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn data_dir() -> PathBuf {
+    DATA_DIR
+        .get()
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(VERIFY_DATA_DIR))
+}
+
+/// 命令行 / 环境变量可覆盖数据目录；默认仍是隔离副本。
+fn resolve_data_dir() -> PathBuf {
+    if let Some(path) = std::env::var_os("MAILX_NATIVE_DATA_DIR") {
+        let path = PathBuf::from(path);
+        debug_log(&format!("[gpui] data dir from env: {}", path.display()));
+        return path;
+    }
+    let args: Vec<String> = std::env::args().collect();
+    for (idx, arg) in args.iter().enumerate() {
+        if arg == "--data-dir" {
+            if let Some(value) = args.get(idx + 1) {
+                let path = PathBuf::from(value);
+                debug_log(&format!("[gpui] data dir from cli: {}", path.display()));
+                return path;
+            }
+        }
+    }
+    PathBuf::from(VERIFY_DATA_DIR)
+}
+
+/// 设置文件路径随数据目录变化；灰度切到真实目录时也会读写真实设置。
 fn settings_path() -> PathBuf {
-    PathBuf::from(VERIFY_DATA_DIR).join("settings.json")
+    data_dir().join("settings.json")
 }
 
 fn load_theme_mode() -> ThemeMode {
@@ -85,6 +115,30 @@ fn save_theme_mode(mode: ThemeMode) {
         },
         Err(err) => debug_log(&format!("[gpui] theme serialize failed: {err}")),
     }
+}
+
+/// 读取当前数据目录的通知设置；外壳与设置面板共用，避免两处解析规则漂移。
+pub(crate) fn load_notification_settings() -> Option<NotificationSettings> {
+    let text = std::fs::read_to_string(settings_path()).ok()?;
+    let root = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let value = root.get("settings")?.get("notifications")?.clone();
+    serde_json::from_value(value).ok()
+}
+
+/// 写回通知设置，保留 settings.json 中其他字段不变。
+fn save_notification_settings(settings: &NotificationSettings) -> Result<(), String> {
+    let path = settings_path();
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("read: {e}"))?;
+    let mut root = serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|e| format!("parse: {e}"))?;
+    let value = serde_json::to_value(settings).map_err(|e| format!("serialize: {e}"))?;
+    root.get_mut("settings")
+        .ok_or_else(|| "missing settings object".to_string())?
+        .as_object_mut()
+        .ok_or_else(|| "settings is not an object".to_string())?
+        .insert("notifications".to_string(), value);
+    let pretty = serde_json::to_string_pretty(&root).map_err(|e| format!("pretty: {e}"))?;
+    std::fs::write(&path, pretty).map_err(|e| format!("write: {e}"))
 }
 
 /// 验证用的空密钥库：只读缓存邮件，不访问任何账号密码。
@@ -290,6 +344,43 @@ enum View {
     Calendar,
     Todo,
     Compose,
+    Now,      // P5.1：此刻概览
+    Contacts, // P5.1：联系人（邮件往来聚合）
+    Accounts, // P5.1：账号列表
+}
+
+/// P5.1：设置对话框的分组，对应 WebView 设置里的若干分区。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Appearance,
+    Notifications,
+    Shortcuts,
+    Accounts,
+    Contacts,
+    More,
+}
+
+fn notification_sound_label(sound: NotificationSound) -> &'static str {
+    match sound {
+        NotificationSound::System => "系统默认",
+        NotificationSound::Chime => "Chime",
+        NotificationSound::Ding => "Ding",
+        NotificationSound::Droplet => "Droplet",
+        NotificationSound::Bubble => "Bubble",
+        NotificationSound::Marimba => "Marimba",
+        NotificationSound::Sparkle => "Sparkle",
+        NotificationSound::Knock => "Knock",
+        NotificationSound::Chord => "Chord",
+        NotificationSound::None => "静音",
+    }
+}
+
+fn notification_scope_label(scope: NotificationScope) -> &'static str {
+    match scope {
+        NotificationScope::All => "所有新邮件",
+        NotificationScope::MainList => "主列表邮件",
+        NotificationScope::PriorityOnly => "仅优先发件人",
+    }
 }
 
 /// 阶段十一：MailX 列表顶部的过滤 tabs。
@@ -472,6 +563,8 @@ struct RealSnapshot {
     note: String,
     unread: usize,
     account_email: String,
+    accounts: Vec<Account>,
+    contact_aggregations: Vec<ContactAggregation>,
     /// 保活 core 与 runtime，供打开邮件时按需读取正文/附件。
     core: MailxCore,
     runtime: tokio::runtime::Runtime,
@@ -674,9 +767,9 @@ fn load_core_list(
 fn load_real_snapshot() -> Option<RealSnapshot> {
     let started = Instant::now();
     debug_log("[gpui] load_real_snapshot begin");
-    // 通过 mailx-core 同进程读取真实邮件；只打开隔离的数据副本。
-    let data_dir = PathBuf::from(VERIFY_DATA_DIR);
-    debug_log(&format!("[gpui] data_dir exists={}", data_dir.exists()));
+    // 通过 mailx-core 同进程读取真实邮件；默认只打开隔离副本。
+    let data_dir = data_dir();
+    debug_log(&format!("[gpui] data_dir={} exists={}", data_dir.display(), data_dir.exists()));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -708,6 +801,14 @@ fn load_real_snapshot() -> Option<RealSnapshot> {
         .first()
         .map(|a| a.email_address.clone())
         .unwrap_or_else(|| "me@mailx.local".to_string());
+    let contact_aggregations = match core.list_contact_aggregations() {
+        Ok(items) => items,
+        Err(err) => {
+            debug_log(&format!("[gpui] list_contact_aggregations failed: {err:?}"));
+            Vec::new()
+        }
+    };
+    debug_log(&format!("[gpui] contact aggregations={}", contact_aggregations.len()));
 
     let list = load_core_list(&core, started, FolderRole::Inbox)?;
     Some(RealSnapshot {
@@ -715,6 +816,8 @@ fn load_real_snapshot() -> Option<RealSnapshot> {
         note: list.note,
         unread: list.unread,
         account_email,
+        accounts,
+        contact_aggregations,
         core,
         runtime,
         ids: list.ids,
@@ -1166,6 +1269,10 @@ struct PocView {
     theme_mode: ThemeMode,
     settings_open: bool,
     shortcuts_open: bool,                      // ? 快捷键帮助浮层
+    settings_section: SettingsSection,         // P5.1：设置对话框当前分区
+    notification_settings: NotificationSettings, // P5.1：通知设置（可写回当前数据目录）
+    accounts: Vec<Account>,                    // P5.1：core 真实账号
+    contact_aggregations: Vec<ContactAggregation>, // P5.1：core 联系人聚合
 }
 
 /// 可撤销的操作：保存 core 的撤销凭据 + 被隐藏的邮件索引（撤销时恢复列表）。
@@ -1186,13 +1293,13 @@ impl UndoState {
 impl PocView {
     fn new(cx: &mut Context<Self>) -> Self {
         // 优先加载真实数据；数据库不存在或被占用时回退到万级模拟数据。
-        let (mails, _gen_ms, data_note, real_data, unread, account_email, core, runtime, ids, tags, planner_items) =
+        let (mails, _gen_ms, data_note, real_data, unread, account_email, core, runtime, ids, tags, planner_items, accounts, contact_aggregations) =
             if let Some(snapshot) = load_real_snapshot() {
-                let RealSnapshot { mails, note, unread, account_email, core, runtime, ids, tags, planner_items } = snapshot;
-                (mails, 0, note, true, unread, account_email, Some(core), Some(runtime), ids, tags, planner_items)
+                let RealSnapshot { mails, note, unread, account_email, accounts, contact_aggregations, core, runtime, ids, tags, planner_items } = snapshot;
+                (mails, 0, note, true, unread, account_email, Some(core), Some(runtime), ids, tags, planner_items, accounts, contact_aggregations)
             } else {
                 let (mails, gen_ms) = demo_mails(MAIL_COUNT);
-                (mails, gen_ms, format!("模拟数据 · 万级生成 {} ms · 未找到可读的 mailx.sqlite3", gen_ms), false, 0, "me@mailx.local".to_string(), None, None, Vec::new(), Vec::new(), Vec::new())
+                (mails, gen_ms, format!("模拟数据 · 万级生成 {} ms · 未找到可读的 mailx.sqlite3", gen_ms), false, 0, "me@mailx.local".to_string(), None, None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
             };
         let loaded_detail = vec![false; mails.len()];
         let hidden = vec![false; mails.len()];
@@ -1292,6 +1399,8 @@ impl PocView {
         let theme_mode = load_theme_mode();
         theme::set_mode(theme_mode);
         debug_log(&format!("[gpui] theme mode={}", theme_mode.as_str()));
+        let notification_settings = load_notification_settings()
+            .unwrap_or_default();
         Self {
             mails,
             data_note,
@@ -1347,6 +1456,10 @@ impl PocView {
             theme_mode,
             settings_open: false,
             shortcuts_open: false,
+            settings_section: SettingsSection::Appearance,
+            notification_settings,
+            accounts,
+            contact_aggregations,
         }
     }
 
@@ -1361,6 +1474,21 @@ impl PocView {
         save_theme_mode(mode);
         self.status_hint = format!("外观：{}（{}）", mode.label(), mode.as_str());
         debug_log(&format!("[gpui] theme switched to {}", mode.as_str()));
+        cx.notify();
+    }
+
+    /// P5.1：通知设置改完立即写回当前数据目录，并同步到外壳的通知通道。
+    fn commit_notification_settings(&mut self, cx: &mut Context<Self>) {
+        match save_notification_settings(&self.notification_settings) {
+            Ok(()) => {
+                self.status_hint = "通知设置已保存".to_string();
+                debug_log("[gpui] notification settings saved");
+            }
+            Err(error) => {
+                self.status_hint = format!("通知设置保存失败：{error}");
+                debug_log(&format!("[gpui] notification settings save failed: {error}"));
+            }
+        }
         cx.notify();
     }
 
@@ -4437,7 +4565,8 @@ impl PocView {
 
     /// ⌘K / Ctrl+K 命令面板浮层（Nimbra 的 ⌘K 任意动作）。
     /// MailX 风格设置对话框：外观（system/light/dark）+ 快捷键入口 + 数据源说明。
-    fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    #[allow(dead_code)]
+    fn render_appearance_settings_legacy(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let mut options = div().flex().gap(px(10.)).px(px(20.)).py(px(14.));
         for (mode_idx, mode) in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark].into_iter().enumerate() {
             let selected = self.theme_mode == mode;
@@ -4583,6 +4712,596 @@ impl PocView {
                             .child(data_note),
                     ),
             )
+    }
+
+    // ---------- P5.1：设置对话框（分组 + 通知设置真实写回） ----------
+
+    fn settings_shell(&mut self, cx: &mut Context<Self>, body: gpui::Div) -> gpui::Div {
+        let tabs: [(SettingsSection, &'static str); 6] = [
+            (SettingsSection::Appearance, "外观"),
+            (SettingsSection::Notifications, "通知"),
+            (SettingsSection::Shortcuts, "快捷键"),
+            (SettingsSection::Accounts, "账号"),
+            (SettingsSection::Contacts, "联系人"),
+            (SettingsSection::More, "其他设置"),
+        ];
+        let mut tab_row = div().flex().gap(px(4.)).px(px(14.)).pb(px(10.));
+        for (section, label) in tabs {
+            let selected = self.settings_section == section;
+            let id: &'static str = match section {
+                SettingsSection::Appearance => "settings-tab-appearance",
+                SettingsSection::Notifications => "settings-tab-notifications",
+                SettingsSection::Shortcuts => "settings-tab-shortcuts",
+                SettingsSection::Accounts => "settings-tab-accounts",
+                SettingsSection::Contacts => "settings-tab-contacts",
+                SettingsSection::More => "settings-tab-more",
+            };
+            tab_row = tab_row.child(
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .bg(if selected { rgb(theme::current().accent_soft) } else { rgb(theme::current().surface) })
+                    .text_size(px(12.))
+                    .text_color(if selected { rgb(theme::current().accent) } else { rgb(theme::current().fg_muted) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_section = section;
+                        this.shortcuts_open = section == SettingsSection::Shortcuts;
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .bg(gpui::rgba(0x00000066))
+            .child(
+                div()
+                    .mt(px(48.))
+                    .w(px(820.))
+                    .max_h(px(720.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(16.))
+                    .rounded(px(14.))
+                    .bg(rgb(theme::current().surface))
+                    .border_1()
+                    .border_color(rgb(theme::current().border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(4.))
+                            .pb(px(10.))
+                            .child(
+                                div()
+                                    .text_size(px(17.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme::current().fg))
+                                    .child("设置"),
+                            )
+                            .child(
+                                div()
+                                    .id("settings-close-v2")
+                                    .px(px(8.))
+                                    .text_size(px(16.))
+                                    .text_color(rgb(theme::current().fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_open = false;
+                                        this.shortcuts_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child("✕"),
+                            ),
+                    )
+                    .child(tab_row)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .border_t_1()
+                            .border_color(rgb(theme::current().border_soft))
+                            .child(body),
+                    ),
+            )
+    }
+
+    fn settings_toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        cx: &mut Context<Self>,
+        apply: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(8.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .bg(rgb(theme::current().muted_bg))
+            .on_click(cx.listener(move |this, _, _, cx| apply(this, cx)))
+            .child(
+                div()
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(if checked { rgb(theme::current().accent) } else { rgb(theme::current().border) })
+                    .bg(if checked { rgb(theme::current().accent) } else { rgb(theme::current().canvas) })
+                    .text_size(px(11.))
+                    .text_color(rgb(theme::current().canvas))
+                    .child(if checked { "✓" } else { "" }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(theme::current().fg))
+                    .child(label),
+            )
+    }
+
+    fn render_settings(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let body = match self.settings_section {
+            SettingsSection::Appearance => self.render_appearance_body(cx),
+            SettingsSection::Notifications => self.render_notification_body(cx),
+            SettingsSection::Shortcuts => self.render_shortcuts(cx),
+            SettingsSection::Accounts => self.render_settings_accounts(cx),
+            SettingsSection::Contacts => self.render_settings_contacts(cx),
+            SettingsSection::More => self.render_settings_more(),
+        };
+        self.settings_shell(cx, body)
+    }
+
+    fn render_appearance_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut options = div().flex().gap(px(10.)).px(px(8.)).py(px(12.));
+        for (mode_idx, mode) in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark].into_iter().enumerate() {
+            let selected = self.theme_mode == mode;
+            let (canvas, sidebar) = match mode {
+                ThemeMode::Light => (0xffffff, 0xfafafa),
+                ThemeMode::Dark => (0x242424, 0x303030),
+                ThemeMode::System => {
+                    let p = theme::current();
+                    (p.canvas, p.sidebar)
+                }
+            };
+            options = options.child(
+                div()
+                    .id(("theme-option-v2", mode_idx))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .flex_1()
+                    .p(px(10.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if selected { rgb(theme::current().accent) } else { rgb(theme::current().border) })
+                    .bg(if selected { rgb(theme::current().accent_soft) } else { rgb(theme::current().surface) })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_theme(mode, cx)))
+                    .child(
+                        div()
+                            .h(px(56.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(theme::current().border))
+                            .bg(rgb(canvas))
+                            .flex()
+                            .child(div().w(px(22.)).h_full().bg(rgb(sidebar)))
+                            .child(div().flex_1().p(px(6.)).flex().flex_col().gap(px(4.))
+                                .child(div().h(px(4.)).w(px(70.)).rounded(px(2.)).bg(rgb(theme::current().border)))
+                                .child(div().h(px(4.)).w(px(50.)).rounded(px(2.)).bg(rgb(theme::current().border_soft)))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.))
+                            .text_color(if selected { rgb(theme::current().accent) } else { rgb(theme::current().fg) })
+                            .child(mode.label())
+                            .child(if selected { "✓" } else { "" }),
+                    ),
+            );
+        }
+        let note = self.data_note.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(8.))
+            .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::current().fg)).child("主题模式"))
+            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("与 MailX appearance.theme 同步，写入当前数据目录的 settings.json"))
+            .child(options)
+            .child(div().h(px(1.)).bg(rgb(theme::current().border_soft)).my(px(8.)))
+            .child(div().p(px(10.)).rounded(px(8.)).bg(rgb(theme::current().info_bg)).text_size(px(11.)).text_color(rgb(theme::current().fg_muted)).child(note))
+    }
+
+    fn render_notification_body(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.)).px(px(8.)).py(px(8.));
+        let s = &self.notification_settings;
+        body = body
+            .child(self.settings_toggle("notif-enabled", "启用新邮件通知", s.enabled, cx, |this, cx| {
+                this.notification_settings.enabled = !this.notification_settings.enabled;
+                this.commit_notification_settings(cx);
+            }))
+            .child(self.settings_toggle("notif-preview", "通知显示发件人与主题", s.show_preview, cx, |this, cx| {
+                this.notification_settings.show_preview = !this.notification_settings.show_preview;
+                this.commit_notification_settings(cx);
+            }))
+            .child(self.settings_toggle("notif-focused", "窗口在前台时也通知", s.when_focused, cx, |this, cx| {
+                this.notification_settings.when_focused = !this.notification_settings.when_focused;
+                this.commit_notification_settings(cx);
+            }))
+            .child(self.settings_toggle("notif-tray-flash", "新邮件闪烁托盘图标", s.tray_flash, cx, |this, cx| {
+                this.notification_settings.tray_flash = !this.notification_settings.tray_flash;
+                this.commit_notification_settings(cx);
+            }))
+            .child(self.settings_toggle("notif-priority-only", "仅提醒优先发件人", s.priority_only, cx, |this, cx| {
+                this.notification_settings.priority_only = !this.notification_settings.priority_only;
+                this.commit_notification_settings(cx);
+            }));
+
+        let sounds = [
+            NotificationSound::System, NotificationSound::Chime, NotificationSound::Ding,
+            NotificationSound::Droplet, NotificationSound::Bubble, NotificationSound::Marimba,
+            NotificationSound::Sparkle, NotificationSound::Knock, NotificationSound::Chord,
+            NotificationSound::None,
+        ];
+        let sound = self.notification_settings.sound;
+        body = body.child(
+            div()
+                .id("notif-sound")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(theme::current().muted_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let idx = sounds.iter().position(|s| *s == this.notification_settings.sound).unwrap_or(0);
+                    this.notification_settings.sound = sounds[(idx + 1) % sounds.len()];
+                    this.commit_notification_settings(cx);
+                }))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("提示音"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(notification_sound_label(sound))),
+        );
+
+        let scopes = [NotificationScope::All, NotificationScope::MainList, NotificationScope::PriorityOnly];
+        let scope = self.notification_settings.scope;
+        body = body.child(
+            div()
+                .id("notif-scope")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(theme::current().muted_bg))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let idx = scopes.iter().position(|s| *s == this.notification_settings.scope).unwrap_or(0);
+                    this.notification_settings.scope = scopes[(idx + 1) % scopes.len()];
+                    this.commit_notification_settings(cx);
+                }))
+                .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child("通知范围"))
+                .child(div().text_size(px(12.)).text_color(rgb(theme::current().accent)).child(notification_scope_label(scope))),
+        );
+
+        let muted = self.notification_settings.muted_accounts.len() + self.notification_settings.muted_senders.len();
+        body.child(
+            div()
+                .p(px(10.))
+                .rounded(px(8.))
+                .bg(rgb(theme::current().info_bg))
+                .text_size(px(11.))
+                .text_color(rgb(theme::current().fg_muted))
+                .child(format!("静音规则 {} 条 · 应用内气泡 {} 秒 · 设置写回 {}", muted, self.notification_settings.toast_duration_seconds, settings_path().display())),
+        )
+    }
+
+    fn render_settings_accounts(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.)).px(px(8.));
+        if self.accounts.is_empty() {
+            body = body.child(div().p(px(12.)).text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("当前数据目录没有账号"));
+        }
+        for (idx, account) in self.accounts.iter().enumerate() {
+            let provider = account.provider_id.clone().unwrap_or_else(|| "本地账号".to_string());
+            body = body.child(
+                div()
+                    .id(("settings-account", idx))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme::current().muted_bg))
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(14.))
+                            .bg(rgb(theme::current().accent_soft))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme::current().accent))
+                            .child(account.display_name.chars().next().unwrap_or('M').to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child(account.display_name.clone()))
+                            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(format!("{} · {}", account.email_address, provider))),
+                    ),
+            );
+        }
+        body.child(
+            div()
+                .id("settings-account-open")
+                .mt(px(10.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(theme::current().accent_soft))
+                .text_size(px(12.))
+                .text_color(rgb(theme::current().accent))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_open = false;
+                    this.view = View::Accounts;
+                    cx.notify();
+                }))
+                .child("查看账号详情 →"),
+        )
+    }
+
+    fn render_settings_contacts(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(5.)).px(px(8.));
+        body = body.child(div().p(px(8.)).text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(format!("core 联系人聚合 {} 组（按邮件往来统计）", self.contact_aggregations.len())));
+        for (idx, contact) in self.contact_aggregations.iter().take(80).enumerate() {
+            let title = contact.display_name.clone().unwrap_or_else(|| contact.address.clone());
+            body = body.child(
+                div()
+                    .id(("settings-contact", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme::current().muted_bg))
+                    .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child(title))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(format!("{} 封", contact.message_count))),
+            );
+        }
+        body.child(
+            div()
+                .id("settings-contact-open")
+                .mt(px(10.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(rgb(theme::current().accent_soft))
+                .text_size(px(12.))
+                .text_color(rgb(theme::current().accent))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings_open = false;
+                    this.view = View::Contacts;
+                    cx.notify();
+                }))
+                .child("查看联系人 →"),
+        )
+    }
+
+    fn render_settings_more(&self) -> gpui::Div {
+        let remaining = [
+            "常规 / 启动 / 应用菜单", "网络与代理", "收件与同步", "写信偏好", "邮件增强",
+            "翻译设置", "标签管理", "本地文件夹", "安全与远程图片", "端到端加密 / OpenPGP",
+            "AI 助手 / MCP", "同步备份", "关于与更新",
+        ];
+        let mut body = div().flex().flex_col().gap(px(5.)).px(px(8.));
+        for (idx, name) in remaining.iter().enumerate() {
+            body = body.child(
+                div()
+                    .id(("settings-more", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme::current().muted_bg))
+                    .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child(*name))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child("待迁移")),
+            );
+        }
+        body
+    }
+
+    // ---------- P5.1：替换侧栏占位页 ----------
+
+    fn render_now(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let unread = self.mails.iter().filter(|m| m.unread).count();
+        let open_tasks = self.tasks.iter().filter(|t| !t.done).count();
+        let events = self.events.len();
+        let contacts = self.contact_aggregations.len();
+        let mut recent = div().flex().flex_col().gap(px(4.));
+        for mail in self.mails.iter().take(5) {
+            recent = recent.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.))
+                    .py(px(7.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme::current().muted_bg))
+                    .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg)).child(mail.subject.clone()))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(mail.sender.clone())),
+            );
+        }
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(28.))
+            .gap(px(18.))
+            .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::current().fg)).child("此刻"))
+            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child(format!("MailX 原生概览 · {}", self.data_note)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(Self::stat_card("未读邮件", unread.to_string(), "收件箱"))
+                    .child(Self::stat_card("日程", events.to_string(), "本周"))
+                    .child(Self::stat_card("待办", open_tasks.to_string(), "未完成"))
+                    .child(Self::stat_card("联系人", contacts.to_string(), "邮件往来")),
+            )
+            .child(div().text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::current().fg)).child("最近邮件"))
+            .child(recent)
+            .child(
+                div()
+                    .id("now-open-mail")
+                    .w(px(140.))
+                    .mt(px(10.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .bg(rgb(theme::current().accent_soft))
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::current().accent))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.view = View::Mail;
+                        cx.notify();
+                    }))
+                    .child("回到邮件 →"),
+            )
+    }
+
+    fn stat_card(label: &'static str, value: String, hint: &'static str) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .w(px(150.))
+            .p(px(14.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(theme::current().border))
+            .bg(rgb(theme::current().surface))
+            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(label))
+            .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::current().fg)).child(value))
+            .child(div().text_size(px(11.)).text_color(rgb(theme::current().accent)).child(hint))
+    }
+
+    fn render_accounts_view(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(6.)).px(px(4.));
+        for (idx, account) in self.accounts.iter().enumerate() {
+            let provider = account.provider_id.clone().unwrap_or_else(|| "本地账号".to_string());
+            body = body.child(
+                div()
+                    .id(("account-row", idx))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(14.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(rgb(theme::current().border))
+                    .bg(rgb(theme::current().surface))
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(theme::current().fg)).child(account.display_name.clone()))
+                    .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_muted)).child(account.email_address.clone()))
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(format!("{provider} · 邮箱 {} · 修订 {}", account.mailbox_source_id, account.revision))),
+            );
+        }
+        if self.accounts.is_empty() {
+            body = body.child(div().p(px(14.)).text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("当前数据目录没有账号"));
+        }
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(28.))
+            .gap(px(14.))
+            .child(div().flex().items_center().justify_between()
+                .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::current().fg)).child("账号"))
+                .child(div().id("accounts-back").cursor_pointer().px(px(10.)).py(px(6.)).rounded(px(7.)).bg(rgb(theme::current().muted_bg)).text_size(px(12.)).text_color(rgb(theme::current().fg_muted))
+                    .on_click(cx.listener(|this, _, _, cx| { this.view = View::Mail; cx.notify(); })).child("← 返回邮件")))
+            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("来自 mailx-core accounts_list()；账号新增/删除仍需在完整设置中处理"))
+            .child(body)
+    }
+
+    fn render_contacts_view(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut body = div().flex().flex_col().gap(px(4.));
+        for (idx, contact) in self.contact_aggregations.iter().take(200).enumerate() {
+            let title = contact.display_name.clone().unwrap_or_else(|| contact.address.clone());
+            body = body.child(
+                div()
+                    .id(("contact-row", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.))
+                    .py(px(9.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme::current().muted_bg))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(13.)).text_color(rgb(theme::current().fg)).child(title))
+                            .child(div().text_size(px(11.)).text_color(rgb(theme::current().fg_subtle)).child(contact.address.clone())),
+                    )
+                    .child(div().text_size(px(11.)).text_color(rgb(theme::current().accent)).child(format!("{} 封", contact.message_count))),
+            );
+        }
+        if self.contact_aggregations.is_empty() {
+            body = body.child(div().p(px(14.)).text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("当前数据目录没有联系人聚合记录"));
+        }
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_h_0()
+            .overflow_hidden()
+            .p(px(28.))
+            .gap(px(14.))
+            .child(div().flex().items_center().justify_between()
+                .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(theme::current().fg)).child("联系人"))
+                .child(div().id("contacts-back").cursor_pointer().px(px(10.)).py(px(6.)).rounded(px(7.)).bg(rgb(theme::current().muted_bg)).text_size(px(12.)).text_color(rgb(theme::current().fg_muted))
+                    .on_click(cx.listener(|this, _, _, cx| { this.view = View::Mail; cx.notify(); })).child("← 返回邮件")))
+            .child(div().text_size(px(12.)).text_color(rgb(theme::current().fg_subtle)).child("来自 mailx-core list_contact_aggregations()，按邮件往来统计"))
+            .child(body)
     }
 
     /// ? 帮助浮层，也与设置面板共用（纯原生绘制，不走 WebView）。
@@ -4907,10 +5626,11 @@ impl Render for PocView {
                 .id("nav-now")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.status_hint = "此刻（MailX Now 视图占位）".into();
+                    this.view = View::Now;
+                    this.status_hint = "此刻：邮件 / 日程 / 待办概览".into();
                     cx.notify();
                 }))
-                .child(Self::nav_row("此刻", "◷", false, String::new())),
+                .child(Self::nav_row("此刻", "◷", self.view == View::Now, String::new())),
         );
         sidebar = sidebar.child(div().h(px(1.)).bg(rgb(theme::current().border)).my(px(8.)));
 
@@ -4933,10 +5653,11 @@ impl Render for PocView {
                 .id("nav-contacts")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.status_hint = "联系人（占位）".into();
+                    this.view = View::Contacts;
+                    this.status_hint = format!("联系人：{} 组邮件往来", this.contact_aggregations.len());
                     cx.notify();
                 }))
-                .child(Self::nav_row("联系人", "♙", false, String::new())),
+                .child(Self::nav_row("联系人", "♙", self.view == View::Contacts, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -4963,10 +5684,12 @@ impl Render for PocView {
                 .id("nav-more")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.status_hint = "更多（占位）".into();
+                    this.settings_open = true;
+                    this.settings_section = SettingsSection::More;
+                    this.status_hint = "更多：剩余 WebView 设置项清单".into();
                     cx.notify();
                 }))
-                .child(Self::nav_row("更多", "⋯", false, String::new())),
+                .child(Self::nav_row("更多", "⋯", self.settings_open && self.settings_section == SettingsSection::More, String::new())),
         );
 
         // 标签区：core 真实标签，彩色圆点 + 点击过滤。
@@ -5012,6 +5735,8 @@ impl Render for PocView {
         let account_short: String = account_email.chars().take(22).collect();
         sidebar = sidebar.child(
             div()
+                .id("nav-account-email")
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -5019,6 +5744,10 @@ impl Render for PocView {
                 .py(px(4.))
                 .text_size(px(12.))
                 .text_color(rgb(theme::current().fg))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.view = View::Accounts;
+                    cx.notify();
+                }))
                 .child("›")
                 .child(account_short),
         );
@@ -5027,10 +5756,11 @@ impl Render for PocView {
                 .id("nav-account")
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.status_hint = "账号（占位）".into();
+                    this.view = View::Accounts;
+                    this.status_hint = format!("账号：{} 个（core）", this.accounts.len());
                     cx.notify();
                 }))
-                .child(Self::nav_row("账号", "◎", false, String::new())),
+                .child(Self::nav_row("账号", "◎", self.view == View::Accounts, String::new())),
         );
         sidebar = sidebar.child(
             div()
@@ -5038,7 +5768,10 @@ impl Render for PocView {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings_open = true;
-                    this.status_hint = "设置：外观 / 快捷键（Esc 关闭）".into();
+                    if this.settings_section == SettingsSection::More {
+                        this.settings_section = SettingsSection::Appearance;
+                    }
+                    this.status_hint = "设置：外观 / 通知 / 快捷键 / 账号 / 联系人（Esc 关闭）".into();
                     cx.notify();
                 }))
                 .child(Self::nav_row("设置", "⚙", self.settings_open, String::new())),
@@ -5085,6 +5818,9 @@ impl Render for PocView {
             View::Calendar => self.render_calendar(cx),
             View::Todo => self.render_todo(cx),
             View::Compose => self.render_compose(cx),
+            View::Now => self.render_now(cx),
+            View::Accounts => self.render_accounts_view(cx),
+            View::Contacts => self.render_contacts_view(cx),
         };
 
         // 顶栏在 inner 之前构建，避免与 inner 中对 self 的借用冲突。
@@ -5148,6 +5884,9 @@ impl Render for PocView {
 }
 
 fn main() {
+    // 数据目录在 GPUI 启动前固定；未显式指定时继续使用隔离副本。
+    let _ = DATA_DIR.set(resolve_data_dir());
+    debug_log(&format!("[gpui] native data dir: {}", data_dir().display()));
     let app = gpui_platform::application();
     app.run(|cx: &mut App| {
         // 托盘图标必须在 GPUI 主线程创建，Windows 的隐藏窗口消息才能由

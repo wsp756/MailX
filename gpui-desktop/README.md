@@ -177,6 +177,23 @@ GPUI 原生桌面前端，目标是**逐项替换 MailX 的 WebView 界面**：�
 - **启动入口**：主工程 `package.json` 增加 `desktop:native:dev` / `desktop:native:check` /
   `desktop:native:build`，原 Tauri/WebView 入口保持不变，方便逐项对照。
 
+## 阶段十一：P5.1 — 可配置数据目录 + 设置/占位页替换
+
+- **数据目录可配置**：默认仍打开隔离副本 `verify-data`；启动参数 `--data-dir <path>`
+  或环境变量 `MAILX_NATIVE_DATA_DIR` 可显式切换。`settings.json`、主题、通知设置都随数据目录走。
+  主工程新增 `desktop:native:dev:copy` / `desktop:native:dev:real`：后者会警告并直接读写
+  真实 `%APPDATA%/MailX`，仅用于明确切换后的灰度验证。
+- **设置对话框重做**：改为「外观 / 通知 / 快捷键 / 账号 / 联系人 / 其他设置」分组。
+  通知页的开关、预览、前台通知、托盘闪烁、优先发件人、提示音、通知范围都能原生修改并
+  写回当前数据目录的 `settings.json`；外壳发通知时复用同一份设置。
+- **侧栏占位页替换**：
+  - 此刻：未读 / 日程 / 待办 / 联系人概览 + 最近邮件，数据来自 core 当前快照；
+  - 联系人：core `list_contact_aggregations()` 的真实往来联系人；
+  - 账号：core `accounts_list()` 的真实账号列表；
+  - 更多：打开设置对话框并列出仍未迁移的 WebView 设置项；
+  - 邮箱地址行也可点击进账号页。
+- **保留边界**：账号新增/删除、联系人编辑、其余设置页仍未替换；默认不碰真实主库。
+
 ## 验证截图
 
 - `ondemand_list.png`：真实 1903 封摘要列表 + 顶栏 + tabs + 账户区。
@@ -231,6 +248,7 @@ bun run desktop:native:build
 - P2（已完成）：多主题/明暗切换、补全快捷键。
 - P3（已完成）：写信编辑器原生化 + core 草稿/发送/回复真实链路。
 - P4（已完成）：托盘 / 关闭最小化到托盘 / Windows 系统通知 + 主工程启动脚本。
-- P5（进行中）：剩余 WebView 页面逐项替换、写信编辑器富文本选区能力、打包与灰度切换入口。
+- P5.1（已完成）：可配置数据目录 / 灰度启动脚本、设置分组与通知设置写回、此刻/联系人/账号页替换占位。
+- P5.2（进行中）：剩余设置页、写信富文本选区与附件、原生版打包与默认入口切换。
 
 详细差距表见 PoC 的 `F:\GitHub\mailx-gpui-poc\README.md` 阶段十、十一。

@@ -35,6 +35,8 @@
     "desktop:build": "bun run tauri build",
     "desktop:build:fast": "node scripts/package-windows.mjs",
     "desktop:native:dev": "cargo run -p gpui-desktop",
+    "desktop:native:dev:copy": "node scripts/native-data.mjs copy",
+    "desktop:native:dev:real": "node scripts/native-data.mjs real",
     "desktop:native:check": "cargo check -p gpui-desktop",
     "desktop:native:build": "cargo build -p gpui-desktop --release",
     "version:check": "bun scripts/check-version.mjs",
