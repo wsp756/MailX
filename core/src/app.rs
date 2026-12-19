@@ -123,6 +123,18 @@ const SENT_SYNC_DELAY: std::time::Duration = std::time::Duration::from_secs(10);
 /// keep their undo prompt open for the same time.
 pub const DELETE_UNDO_WINDOW: chrono::Duration = chrono::Duration::seconds(5);
 
+/// A summary that has already been generated and kept locally. Read-only
+/// projection for native hosts that only want to show cached AI output;
+/// generating a new summary still goes through the assistant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedEmailSummaryEntry {
+    pub message_id: String,
+    pub style: String,
+    pub language: String,
+    pub text: String,
+    pub created_at: String,
+}
+
 /// Cheap to clone; every clone shares the same store and workers. Methods
 /// block on the store for a short transaction and must not be called from
 /// inside an async task without `spawn_blocking`.
@@ -751,6 +763,23 @@ impl MailxCore {
             .read()
             .map(|guard| guard.clone())
             .map_err(|_| AppError::new(crate::ErrorCode::Internal))
+    }
+
+    /// Locally stored AI summaries, keyed by message id. Pure storage read:
+    /// no model call, no consent check, no body download. Hosts use it to
+    /// render the "AI summary" card for messages that already have one.
+    pub fn cached_email_summaries(&self) -> Result<Vec<CachedEmailSummaryEntry>, AppError> {
+        let rows = self.read_accounts()?.storage().summary_all_by_message()?;
+        Ok(rows
+            .into_iter()
+            .map(|(message_id, row)| CachedEmailSummaryEntry {
+                message_id,
+                style: row.style,
+                language: row.language,
+                text: row.text,
+                created_at: row.created_at,
+            })
+            .collect())
     }
 
     /// Applies a narrow appearance change made by the built-in assistant.

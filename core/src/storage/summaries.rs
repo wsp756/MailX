@@ -96,6 +96,34 @@ impl Storage {
         Ok(found)
     }
 
+    /// Every cached summary, keyed by message id. Read-only host helper: no
+    /// assistant grant, model configuration or body hash is needed just to
+    /// show what has already been generated locally.
+    pub(crate) fn summary_all_by_message(
+        &self,
+    ) -> Result<Vec<(String, StoredSummary)>, AppError> {
+        let mut stmt = self.db.prepare(
+            "SELECT message_id, style, language, text, created_at FROM message_summaries
+             ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                StoredSummary {
+                    style: row.get(1)?,
+                    language: row.get(2)?,
+                    text: row.get(3)?,
+                    created_at: row.get(4)?,
+                },
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub(crate) fn summary_delete_all(&mut self) -> Result<u64, AppError> {
         let removed = self.db.execute("DELETE FROM message_summaries", [])?;
         let removed_actions = self
