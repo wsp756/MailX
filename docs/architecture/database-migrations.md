@@ -284,6 +284,30 @@ frontend/src/features/startup/
 
 `0071_folder_role_overrides.sql` 为 `folders` 增加可空列 `detected_role TEXT CHECK (detected_role IS NULL OR detected_role IN ('inbox', 'sent', 'drafts', 'archive', 'junk', 'trash', 'other'))`，用既有 `origin = 'remote'` 文件夹的 `role` 一次性回填 `detected_role`，并新建 STRICT 侧表 `account_folder_role_overrides(account_id, mailbox_source_id, role, folder_id, updated_at)`（主键 `(account_id, mailbox_source_id, role)`，`role` 限定为 `archive` / `sent` / `drafts` / `junk` / `trash`，`UNIQUE(account_id, mailbox_source_id, folder_id)` 防止同一文件夹同时持有多个手动覆盖，外键引用 `accounts(id)` 与 `folders(id)` 均 `ON DELETE CASCADE`）。每次文件夹列表同步（`replace_folders`）或离线调整映射后均在事务内按 `detected_role` 与 `account_folder_role_overrides` 重算生效的 `folders.role`，使已有同步、删除、清空、归档与已发送查询自动遵循手动映射；若被指定的远端文件夹在服务器上被删除，级联删除该覆盖行并自动回退至服务器自动识别结果。旧版应用按前向迁移规则拒绝打开更高版本数据库。
 
+### 侧栏文件夹本地偏好与排序
+
+`0072_folder_preferences.sql` 新建 STRICT 侧表 `folder_preferences(folder_id, pinned_position, pinned_alias, hidden, sync_paused, sort_order, updated_at)`，主键 `folder_id` 外键引用 `folders(id) ON DELETE CASCADE`，并为非空 `pinned_position` 建立部分索引 `idx_folder_preferences_pinned`。仅在某文件夹存在非默认偏好时保留行（全恢复默认时自动清理稀疏行），从而在目录重命名或 `MigrateLocalFolders` 迁移来源时完整保留偏好、删除目录或账号时自动级联清理。其中 `sync_paused = 1` 使远端目录跳过后台自动轮询与历史回填、改为打开时按需同步（与虚拟镜像目录共享唤醒通路，但不改变 `Folder.on_demand_sync` 的虚拟镜像语义，也不影响已缓存邮件的跨目录检索与标签）。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 本地通讯录、联系人分组与补全抑制
+
+`0073_contacts.sql` 新建六张 `STRICT` 表及三个辅助索引，不改动已有邮件、账号与发件人规则表：
+
+- `address_books(id, kind, account_id, name, read_only, remote_id, sync_token, created_at, updated_at)`：地址簿容器表，`kind` 限定为 `local` / `carddav` / `graph` / `ews`，`CHECK` 约束保证仅 `local` 类型 `account_id` 为空、其余远端类型绑定 `accounts(id)` 并 `ON DELETE CASCADE`；迁移预置唯一本地默认通讯录 `local-default`。
+- `contacts(id, book_id, uid, display_name, company, title, phone, notes, is_starred, source, vcard_extra, remote_etag, created_at, updated_at)` 及索引 `idx_contacts_book_name`：按地址簿保存联系人主体，约束 `(id, book_id)` 与 `(book_id, uid)` 唯一，`vcard_extra` 保留导入的未映射 vCard 扩展属性。
+- `contact_emails(contact_id, book_id, address, label, is_primary, position)` 及索引 `idx_contact_emails_address`：保存规范化 ASCII 小写邮箱，`UNIQUE(book_id, address)` 保证同一地址簿内每个邮箱唯一归属一位联系人，外键 `(contact_id, book_id)` 指向 `contacts(id, book_id)` 并 `ON DELETE CASCADE`。
+- `contact_groups(id, book_id, name, sort_order, created_at, updated_at)` 与 `contact_group_members(group_id, contact_id, book_id, added_at)`（含索引 `idx_contact_group_members_contact`）：保存同地址簿内的联系人分组与成员关系，均随父实体级联删除。
+- `contact_suggestion_suppressions(address, created_at)`：记录用户明确从自动补全与往来候选中移除的小写邮箱地址。
+
+该迁移不改已有表与数据，设计边界见[联系人与通讯录设计](contacts.md)；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 按文件夹离线保存与局部缓存跳过原因
+
+`0074_folder_offline.sql` 为 `folder_preferences` 增加 `keep_offline INTEGER NOT NULL DEFAULT 0 CHECK (keep_offline IN (0, 1))`，记录本机按文件夹的离线保存开关（不参与 E2EE 同步，仍随文件夹删除级联清理）。同时为 `messages` 增加可空列 `offline_failure TEXT CHECK (offline_failure IS NULL OR offline_failure IN ('tooLarge', 'corrupt', 'stale'))`：当 `is_partial = 1` 的可读局部缓存升级完整原文遇到永久失败、又必须保留局部缓存时，用它单独记录离线跳过原因，避免破坏 `body_state = 'ready'` 的阅读状态。完整原文下载成功、清除离线缓存或之后成功重试时清空该列。旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
+### 待删除邮件的废纸篓复制进度
+
+`0075_deletion_trash_copy.sql` 为 `message_deletions` 增加 `trash_copy INTEGER NOT NULL DEFAULT 0 CHECK (trash_copy IN (0, 1, 2))`：0 为尚未发出，1 为 `UID COPY` 已发出但没有收到答复，2 为服务器已确认复制。该列只在 IMAP 服务器没有 `MOVE`、用 `UID COPY` + `\Deleted` + `UID EXPUNGE` 移到 Trash 时变化；值 1 在发出 `COPY` 前以 `synchronous=FULL` 写入。写回时值为 1 的行不打开文件夹、直接恢复显示并记入诊断日志，值为 2 的行只补发 `\Deleted` + `UID EXPUNGE`，因此重试不会在 Trash 中留下第二份副本（见[删除邮件](mail-sync.md#已实现删除邮件自动测试覆盖经-macos-用户手测)）。升级时已排队的删除取默认值 0，照常执行；旧版应用按前向迁移规则拒绝打开更高版本数据库。
+
 ## 4. 版本与执行规则
 
 ### 4.1 沿用 v1 记录格式

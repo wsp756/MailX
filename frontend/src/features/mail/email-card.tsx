@@ -2,6 +2,7 @@ import type { SwipeActions } from './inbox-swipe'
 import { previewText } from './preview-text'
 import { t } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useDraggable } from '@dnd-kit/react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Archive02Icon, ArchiveRestoreIcon, ArrowRight01Icon, Attachment01Icon, Cancel01Icon, Clock01Icon, Delete02Icon, FlashIcon, News01Icon, Notification03Icon, StarIcon, Tick02Icon } from '@hugeicons/core-free-icons'
@@ -14,12 +15,14 @@ import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
 import { SenderAvatar } from './sender-avatar'
+import { useContactDirectory } from '@/features/contacts/contact-directory'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
 import { useContactName, withContactName } from './contact-name-context'
 import type { HighlightTerm } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
+import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
 
 const PREVIEW_CLAMP: Record<Exclude<PreviewLines, 'none'>, string> = {
   one: 'line-clamp-1',
@@ -138,14 +141,17 @@ type EmailCardProps = {
   /** Pre-parsed search terms to highlight in-place on sender/recipient, subject, and preview. */
   highlightTerms?: readonly HighlightTerm[]
   /** A click on the row; Cmd/Ctrl asks to toggle it, Shift to pick the range up to it. */
+  /** Optional drag payload for dragging this email (or the active multi-selection) onto sidebar folders. */
+  dragData?: MailDragData | null
   onSelect: (intent: RowClick) => void
 }
 
 export type RowClick = { toggle: boolean; range: boolean }
 
 /** A message row with its state slot and quick actions kept outside the main link. */
-export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, onSelect }: EmailCardProps) {
+export function EmailCard({ email, swipes, sentView, account, selected: opened, listDensity = 'default', previewLines, showOfflineMarker = true, mailboxLabel = 'name', index, position = index, count, timeLabel, dateGroupLabel, style, ref, onFlag, onArchive, onUnsnooze, snoozedView = false, onDelete, onRemoveLocal, canArchive, verification, canSelect = false, selectionMode = false, picked = false, menuOpen = false, registerHover, onPointerHoverStart, onPointerHoverEnd, tagsById, activeTagId = null, highlightTerms, dragData = null, onSelect }: EmailCardProps) {
   useTranslation()
+  const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
   const contactName = useContactName()
   // While picking messages the opened-message highlight and the quick actions step aside.
@@ -153,7 +159,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   // no opened state, no quick actions and nothing to pick.
   const group = email.senderGroup
   const groupDisplayName = group
-    ? (group.customName?.trim() || group.displayName?.trim() || displayName(email.from))
+    ? (group.customName?.trim() || (group.senderName ? null : contactDirectory.nameFor(group.address)) || group.displayName?.trim() || displayName(email.from))
     : null
   // Contact-book names win over whatever name the remote server put in the envelope.
   const namedFrom = withContactName(email.from, contactName, email.accountId)
@@ -198,8 +204,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
+  const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
+    id: `mail-drag:${email.id}`,
+    type: MAIL_DRAG_TYPE,
+    data: dragData ?? undefined,
+    disabled: !dragData,
+  })
   const setRowNode = (node: HTMLDivElement | null) => {
     rowRef.current = node
+    dragRef(node)
     if (typeof ref === 'function') ref(node)
     else if (ref) ref.current = node
   }
@@ -426,6 +439,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
       }}
       data-picked={selectionMode && !isGroup && picked ? '' : undefined}
+      data-dragging={isDragging ? '' : undefined}
       data-menu-open={menuOpen ? '' : undefined}
       data-sender-group={group ? '' : undefined}
       data-category-group={categoryGroup ? categoryGroup.category : undefined}
@@ -437,6 +451,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           : 'hover:bg-foreground/5',
         menuOpen && 'bg-foreground/5',
         selected && 'mail-selected',
+        isDragging && 'opacity-55',
       )}
     >
       {swipes && (['left', 'right'] as const).map((side) => {
@@ -497,6 +512,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             // not encounter two duplicate toggle controls per row.
             <span
               data-slot="email-avatar-select"
+              title={picked ? t('mail:deselectMessage') : t('mail:selectMessage')}
               className="mail-avatar-select group/avatar-pick relative block cursor-pointer rounded-full"
             >
               <SenderAvatar sender={counterpart} accountId={email.accountId} className={density.avatar} />
@@ -752,15 +768,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
 
 /** Highlights only the actual recipient name inside the localized sent-row label (never "致：" / "To:" / "无收件人"). */
 function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: readonly HighlightTerm[] }) {
+  const contactDirectory = useContactDirectory()
   const first = to.addresses[0]
-  if (!first || !terms || terms.length === 0) return recipientsLabel(to)
-  const name = displayName(first)
+  const effectiveTo: EmailRecipients = first
+    ? { ...to, addresses: [withContactName(first, (person) => contactDirectory.nameFor(person.address)), ...to.addresses.slice(1)] }
+    : to
+  if (!first || !terms || terms.length === 0) return <>{recipientsLabel(effectiveTo)}</>
+  const name = displayName(effectiveTo.addresses[0])
   const sentinel = '\0'
   const template = to.total > 1
     ? t('mail:toRecipientsMany', { name: sentinel, count: to.total })
     : t('mail:toRecipient', { name: sentinel })
   const splitAt = template.indexOf(sentinel)
-  if (splitAt < 0) return recipientsLabel(to)
+  if (splitAt < 0) return <>{recipientsLabel(effectiveTo)}</>
   const prefix = template.slice(0, splitAt)
   const suffix = template.slice(splitAt + sentinel.length)
   return (

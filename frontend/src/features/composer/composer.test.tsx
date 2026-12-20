@@ -9,6 +9,7 @@ import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
 import { invokeAppMenuCommand } from '@/features/app-menu/commands'
 import { AUTOSAVE_DELAY_MS, SAVING_INDICATOR_DELAY_MS } from './use-draft-editor'
+import { untouchedFingerprint } from './draft-html'
 
 
 // The real editing engine is covered by mail-body-editor and composer-rich-text tests.
@@ -798,7 +799,7 @@ describe('sender picker', () => {
     const image = '<img src="cid:stamp@team.test">'
     const signature = '<div data-mailx-signature="team-signature"><p>Team' + image + '</p></div>'
     const oldSignature = mode === 'manual selection' ? '<div data-mailx-signature="old"><p>Old signature</p></div>' : ''
-    const initial = draft({ subject: 'Before', bodyHtml: '<p>Original</p>' + oldSignature })
+    const initial = draft({ subject: 'Before', bodyHtml: '<p>Original</p>' + oldSignature, untouchedFingerprint: untouchedFingerprint('', '') })
     const { client } = setup(initial, [account], {
       identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
       signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
@@ -830,6 +831,48 @@ describe('sender picker', () => {
       expectedRevision: revision, subject: 'Latest subject', bodyHtml: html,
       to: [{ name: null, address: 'someone@example.org' }],
     })), { timeout: 3000 })
+  })
+
+  it('does not append a default signature when switching sender on an edit-as-new draft', async () => {
+    const { client } = setup(draft({ subject: 'Weekly report', bodyHtml: '<p>Original body</p>' }), [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ senderAddress: 'help@team.test' })))
+    expect(client.applyDraftSignature).not.toHaveBeenCalled()
+  })
+
+  it('does not append a default signature when switching sender on an empty-body edit-as-new draft', async () => {
+    const { client } = setup(draft({ subject: 'Attachment only', bodyHtml: '', sourceEmailId: 'mail-1' }), [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.updateDraft).toHaveBeenLastCalledWith(expect.objectContaining({ senderAddress: 'help@team.test' })))
+    expect(client.applyDraftSignature).not.toHaveBeenCalled()
+  })
+
+  it('still applies the switched sender default signature on an empty-body mailto-style draft', async () => {
+    const { client } = setup(draft({ to: [li], subject: 'Inquiry', bodyHtml: '', untouchedFingerprint: null, sourceEmailId: null }), [account], {
+      identities: [primary, alias('help@team.test', { signature: { mode: 'specific', signatureId: 'team-signature' } })],
+      signatures: [{ id: 'team-signature', name: 'Team', bodyHtml: '<p>Team</p>', bodyText: 'Team', editorMode: 'visual', images: [], isDefault: false, createdAt: '', updatedAt: '' }],
+    })
+    client.applyDraftSignature.mockResolvedValue(draft({
+      to: [li],
+      subject: 'Inquiry',
+      senderAddress: 'help@team.test',
+      bodyHtml: '<div data-mailx-signature="team-signature"><p>Team</p></div>',
+      revision: 3,
+    }))
+    await body()
+    await userEvent.click(await screen.findByRole('combobox', { name: '发件人' }))
+    await userEvent.click(await screen.findByRole('option', { name: /help@team.test/ }))
+    await waitFor(() => expect(client.applyDraftSignature).toHaveBeenCalledWith({ draftId: DRAFT_ID, expectedRevision: 2, signatureId: 'team-signature' }))
   })
 
   it('shows the primary auto-Bcc count and full tooltip only in the expanded header', async () => {
@@ -1146,9 +1189,9 @@ describe('recipient suggestions in the composer', () => {
     await body()
     client.suggestContacts.mockResolvedValue([{ name: null, address: 'li@example.org' }, { name: 'Lily', address: 'lily@example.com' }])
     await userEvent.type(screen.getByRole('combobox', { name: '收件人' }), 'li')
-    const suggestion = await screen.findByRole('option', { name: /Lily/ })
-    const list = suggestion.closest('[role="listbox"]') as HTMLElement
-    expect(client.suggestContacts).toHaveBeenCalledWith('li', expect.any(Number))
+    const list = await screen.findByRole('listbox')
+    const suggestion = within(list).getByRole('option', { name: /Lily/ })
+    expect(client.suggestContacts).toHaveBeenCalledWith('li', expect.any(Number), true)
     expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Lilylily@example.com'])
     await userEvent.click(suggestion)
     const to = screen.getByRole('combobox', { name: '收件人' }).closest('[data-slot="recipient-field"]') as HTMLElement

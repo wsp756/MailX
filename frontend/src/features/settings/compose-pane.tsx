@@ -4,10 +4,12 @@ import { useQuery } from '@tanstack/react-query'
 import { Delayed } from '@/components/ui/delayed'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
 import { loadMailTree } from '@/features/mail/mail-tree'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import type { ComposeOpenMode } from '@/generated/accounts'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
@@ -27,10 +29,17 @@ export function ComposePane({ client }: { client: MailxClient }) {
     '20': t('settings:undoTwenty'),
     '30': t('settings:undoThirty'),
   }
-  const OPEN_MODES: Record<ComposeOpenMode, string> = {
-    window: t('settings:composeOpenWindow'),
-    inline: t('settings:composeOpenInline'),
-  }
+  const webHost = !supports('windowChrome')
+  const modeOptions: { value: ComposeOpenMode; label: string }[] = webHost
+    ? [
+        { value: 'floating', label: t('settings:composeOpenFloating') },
+        { value: 'inline', label: t('settings:composeOpenInline') },
+      ]
+    : [
+        { value: 'window', label: t('settings:composeOpenWindow') },
+        { value: 'floating', label: t('settings:composeOpenFloating') },
+        { value: 'inline', label: t('settings:composeOpenInline') },
+      ]
   const PINNED_CHOICES = {
     pinned: t('settings:recipientRowsPinned'),
     flexible: t('settings:recipientRowsFlexible'),
@@ -42,6 +51,7 @@ export function ComposePane({ client }: { client: MailxClient }) {
   if (settings.isError) return <SettingsLoadError error={settings.error} onRetry={() => void settings.refetch()} disabled={settings.isFetching} />
 
   const compose = settings.data.settings.compose
+  const selectedMode: ComposeOpenMode = webHost && compose.openMode === 'window' ? 'floating' : compose.openMode
   // A receive-only mailbox (POP3 without SMTP, or the local container) can never
   // be the sender, so it is not offered as the default one.
   const list = sortAccountsForDisplay((accounts.data ?? []).filter(canSend), settings.data.settings.layout.accountOrder)
@@ -62,11 +72,11 @@ export function ComposePane({ client }: { client: MailxClient }) {
         </Select>
       </SettingsRow>
       <SettingsRow label={t('settings:composeOpenMode')}
-        description={t('settings:composeOpenModeDescription')}>
+        description={webHost ? t('settings:composeOpenModeDescriptionWeb') : t('settings:composeOpenModeDescription')}>
         <SettingsSegmentedControl
           ariaLabel={t('settings:composeOpenMode')}
-          value={compose.openMode}
-          options={(Object.keys(OPEN_MODES) as ComposeOpenMode[]).map((value) => ({ value, label: OPEN_MODES[value] }))}
+          value={selectedMode}
+          options={modeOptions}
           onChange={(openMode) => update.mutate({ openMode })}
         />
       </SettingsRow>
@@ -101,7 +111,12 @@ export function ComposePane({ client }: { client: MailxClient }) {
           </SelectContent>
         </Select>
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['undoSendSeconds']} />
+      <SettingsRow label={t('settings:composeAutoSaveContacts')} htmlFor="compose.autoSaveContacts"
+        description={t('settings:composeAutoSaveContactsDescription')}>
+        <Switch id="compose.autoSaveContacts" checked={compose.autoSaveContacts ?? false}
+          onCheckedChange={(autoSaveContacts) => update.mutate({ autoSaveContacts })} />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['undoSendSeconds', 'autoSaveContacts']} />
     </SettingsGroup>
     <SignaturesSection client={client} />
     <TemplatesSection client={client} />

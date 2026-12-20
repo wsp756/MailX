@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex, OnceLock, RwLock, Weak,
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -208,6 +208,15 @@ impl UserRuntime {
                 data,
             });
         }
+    }
+
+    pub fn request_neighbor_prefetch(self: &Arc<Self>, email_id: String) {
+        let runtime = Arc::downgrade(self);
+        self.core.request_neighbor_prefetch(email_id, move |ids| {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.emit_sse("mailx://inbox-bodies-cached", serde_json::json!(ids));
+            }
+        });
     }
 
     pub fn settings_snapshot(&self) -> Option<SettingsSnapshot> {
@@ -465,6 +474,7 @@ impl TenantManager {
             let tx_for_events = sse_tx.clone();
             let seq_for_events = Arc::clone(&sse_seq);
             let body_for_events = Arc::clone(&body_store);
+            let runtime_slot = Arc::new(OnceLock::<Weak<UserRuntime>>::new());
             let events: Events = Arc::new(move |event: &CoreEvent| {
                 if let CoreEvent::AccountRemoved(removed) = event {
                     body_for_events.revoke_account(&removed.account_id);
@@ -492,8 +502,7 @@ impl TenantManager {
                     snap.settings.mail.unread_counts_main_list_only,
                 );
                 let _ = core.set_sync_window(snap.settings.mail.sync_window);
-                let _ = core
-                    .set_inbox_prefetch(snap.settings.mail.prefetch_inbox_bodies, snap.revision);
+                let _ = core.set_offline_window(snap.settings.mail.offline_window, snap.revision);
             }
 
             let inline_draft_ref = Arc::new(Mutex::new(None::<Uuid>));
@@ -504,7 +513,7 @@ impl TenantManager {
                 &uid_for_open,
             ));
 
-            Ok(Arc::new(UserRuntime {
+            let runtime = Arc::new(UserRuntime {
                 user_id: uid_for_open,
                 user_dir,
                 core,
@@ -520,7 +529,9 @@ impl TenantManager {
                 sse_seq,
                 active_sse_clients: Arc::new(AtomicUsize::new(0)),
                 last_active: AtomicI64::new(Utc::now().timestamp()),
-            }))
+            });
+            let _ = runtime_slot.set(Arc::downgrade(&runtime));
+            Ok(runtime)
         })
         .await
         .map_err(|_| TenantError::Core(AppError::new(ErrorCode::Internal)))?
@@ -729,6 +740,8 @@ fn serialize_core_event(event: &CoreEvent) -> Option<(&'static str, Value)> {
         CoreEvent::SettingsChanged(change) => serde_json::to_value(change).ok()?,
         CoreEvent::PlannerReminder(due) => serde_json::to_value(due).ok()?,
         CoreEvent::PlannerChanged(change) => serde_json::to_value(change).ok()?,
+        CoreEvent::OfflineDownload(progress) => serde_json::to_value(progress).ok()?,
+        CoreEvent::FolderTransfer(progress) => serde_json::to_value(progress).ok()?,
     };
     Some((event.wire_name(), payload))
 }

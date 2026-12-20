@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { ThemeToggle } from '@/features/settings/theme-toggle'
@@ -24,14 +24,7 @@ import {
 } from '@/features/window-chrome/window-host'
 import { host, mockSeed, transport } from '@/lib/host'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
-import {
-  createHttpClient,
-  getWebComposerState,
-  requestWebComposerClose,
-  setWebComposerState,
-  subscribeWebComposer,
-  type WebComposerModalState,
-} from '@/lib/http-client'
+import { createHttpClient } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
 import { attachmentPreviewRequest } from '@/lib/attachment-preview-window'
 import { AttachmentPreviewWindow } from '@/features/mail/attachment-preview-window'
@@ -45,8 +38,10 @@ import { LifecycleProvider } from '@/features/lifecycle/lifecycle-provider'
 import { ApplicationMenuActions, PreferencesMenuActions } from '@/features/settings/application-menu-actions'
 import type { WebAuthUser } from '@/features/web-auth/auth-api'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
-import { WebAccountButton } from '@/features/web-auth/web-account-security'
+import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
+import { WebAccountButton } from '@/features/web-auth/web-account-security'
+import { WebNotificationsSync } from '@/features/notifications/web-notifications'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
@@ -110,7 +105,6 @@ function App() {
     const discardSessionState = () => {
       queryClient.clear()
       resetSettingsCache(queryClient)
-      setWebComposerState(null)
     }
     return (
       <QueryClientProvider client={queryClient}>
@@ -118,13 +112,18 @@ function App() {
         <WebAuthGate onSessionExpired={discardSessionState}>
           {(user, onLoggedOut, session) =>
             window.location.pathname === '/oauth/authorize' ? (
-              <McpOAuthConsentPage
-                user={user}
-                onLoggedOut={() => {
-                  discardSessionState()
-                  onLoggedOut()
-                }}
-              />
+              <>
+                <SettingsSync client={client} />
+                <AppearanceSync client={client} importLegacy={false} />
+                <McpOAuthConsentPage
+                  user={user}
+                  client={client}
+                  onLoggedOut={() => {
+                    discardSessionState()
+                    onLoggedOut()
+                  }}
+                />
+              </>
             ) : (
               <>
                 <WebResyncInvalidation />
@@ -186,11 +185,16 @@ function AuthenticatedWorkbench({
   oidcProviderName?: string | null
   onWebLoggedOut?: () => void
 }) {
+  const webSession = useMemo(
+    () => (webUser && onWebLoggedOut ? { user: webUser, oidcProviderName, onLoggedOut: onWebLoggedOut } : null),
+    [webUser, oidcProviderName, onWebLoggedOut],
+  )
   return (
-    <>
+    <WebUserSessionContext.Provider value={webSession}>
       <SettingsSync client={client} />
       {/* Outside the startup gate: appearance applies even when the core failed to start. */}
       <AppearanceSync client={client} />
+      {transport === 'http' && <WebNotificationsSync client={client} />}
       <LifecycleProvider client={lifecycle}>
         <ApplicationMenuActions client={client} />
         <TitleBarSlotsProvider>
@@ -206,6 +210,7 @@ function AuthenticatedWorkbench({
                   oidcProviderName={oidcProviderName}
                   onWebLoggedOut={onWebLoggedOut}
                 />
+
                 {/* The island's shadow extends upward onto the title-bar canvas. */}
                 <div className="relative min-h-0 flex-1">
                   {/* Last resort: the title bar stays usable and the window can reload. */}
@@ -224,61 +229,11 @@ function AuthenticatedWorkbench({
               </UpdaterProvider>
             </div>
             {transport !== 'http' && <NewMailToasts client={client} />}
-            {transport === 'http' && <WebComposerModalOverlay />}
+
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </LifecycleProvider>
-    </>
-  )
-}
-
-function WebComposerModalOverlay() {
-  const [modalState, setModalState] = useState<WebComposerModalState>(() => getWebComposerState())
-  const modalHost = useMemo(
-    () => createPreviewWindowHost('windows', () => requestWebComposerClose()),
-    [],
-  )
-
-  useEffect(() => subscribeWebComposer((next) => {
-    if (next) {
-      void preloadMailBodyEditor().catch(() => undefined)
-    }
-    setModalState(next)
-  }), [])
-
-  useEffect(() => {
-    if (!modalState) return
-    const onBeforeUnload = (ev: BeforeUnloadEvent) => {
-      ev.preventDefault()
-      ev.returnValue = ''
-    }
-    window.addEventListener('beforeunload', onBeforeUnload)
-    return () => window.removeEventListener('beforeunload', onBeforeUnload)
-  }, [modalState])
-
-  if (!modalState) return null
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
-    >
-      <div className="flex h-[min(86vh,760px)] w-[min(94vw,880px)] overflow-hidden rounded-xl border border-border shadow-2xl">
-        <TitleBarSlotsProvider>
-          <div className="flex min-h-0 flex-1 flex-col [&_.h-svh]:h-full">
-            <ComposerApp
-              key={modalState.draftId}
-              client={client}
-              draftId={modalState.draftId}
-              fresh={modalState.fresh}
-              initialScheduledAt={modalState.scheduledAt ?? null}
-              host={modalHost}
-            />
-          </div>
-        </TitleBarSlotsProvider>
-      </div>
-    </div>
+    </WebUserSessionContext.Provider>
   )
 }
 

@@ -6,21 +6,26 @@ import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { useTranslation } from 'react-i18next'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { DragDropProvider, DragOverlay } from '@dnd-kit/react'
+import { Accessibility, PointerSensor } from '@dnd-kit/dom'
+import { HugeiconsIcon } from '@hugeicons/react'
+import { Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { addressBookKeys, composeKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
+import { addressBookKeys, composeKeys, contactKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
 import { escapeBelongsToSomethingElse } from './use-close-on-escape'
 import { CommandPalette } from './command-palette'
 import { MailSearch } from './mail-search'
-import { localDateFromKey, resolveDateSearch, type MailSearchQuery } from './date-search'
+import { localDateFromKey, readSavedSearchScope, resolveDateSearch, writeSavedSearchScope, type MailSearchQuery, type SearchScopeMode } from './date-search'
 import { useLocalDate } from './use-local-date'
 import { neighborAfterRemoval, type SavedThreadUiState, type ThreadMode } from './conversation-state'
 import { useBodyDownloadQueue } from './body-download-queue'
@@ -42,7 +47,8 @@ import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import { canSend } from '@/features/accounts/account-status'
 import { useDebouncedLayoutSave, useSettings, useUpdateAppearance, useUpdateMailSettings, useUpdateProfiles } from '@/features/settings/settings-queries'
 import { AvatarSourceProvider } from './sender-avatar'
-import { isMac, onDesktopShell } from '@/lib/host'
+import { ContactDirectoryProvider } from '@/features/contacts/contact-directory'
+import { isMac, onDesktopShell, supports } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
@@ -56,6 +62,7 @@ import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
 import { E2eeSyncTitleIcon } from '@/features/settings/e2ee-sync-title-icon'
 import { useBackfillTasks } from './use-backfill-tasks'
+import { useOfflineDownload } from './use-offline-download'
 import { UNCOUNTED_ROLES } from './folder-tree'
 import { folderLabel, mailboxAccountId, mailboxTitle, STARRED_EXCLUDED_ROLES, totalSnoozedCount, type Mailbox } from './mailbox'
 import { acceptsSyncState, folderSyncStatus } from './folder-sync-state'
@@ -78,8 +85,32 @@ import { SelectionSummary } from './selection-summary'
 import { ShortcutHelpDialog } from './shortcut-help'
 import type { SingleKeyShortcutId } from './shortcuts'
 import { useMailShortcuts } from './use-mail-shortcuts'
+import {
+  createNavigationHistoryController,
+  sameContact,
+  sameContext,
+  sameMailbox,
+  subviewDepth,
+  useWorkbenchNavigation,
+  type NavigationDirection,
+  type NavigationSnapshot,
+} from './use-workbench-navigation'
 import { useDeleteEmail } from './use-delete-email'
 import { accountMoveAbility, canMove, canRestoreToInbox, inboxOf, useMoveEmail, type MoveAbility, type MoveItem } from './use-move-email'
+import {
+  MAIL_DND_ACTIVATION,
+  MAIL_DRAG_TYPE,
+  MailDndContext,
+  resolveMailDrop,
+  type ActiveMailDrag,
+  type FolderDropData,
+  type MailDndContextValue,
+  type MailDragData,
+  type PinnedDragData,
+  type SiblingDragData,
+} from './folder-dnd'
+import { pinnedFolderLabel } from './folder-tree'
+import { ROLE_ICONS } from './sidebar-shared'
 import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmptyFolderDialog } from './folder-dialogs'
 import { canManageRemoteFolders } from './folder-capabilities'
@@ -101,10 +132,13 @@ import { DraftDetail, DraftPlaceholder, OutboxDetail } from '@/features/outbox/c
 import { useComposeActions, useComposeEvents, useDrafts, useOutbox, type OpenIntent } from '@/features/outbox/use-compose'
 import { useInlineComposer } from '@/features/outbox/use-inline-composer'
 import { InlineComposerPane } from '@/features/outbox/inline-composer'
+import { FloatingComposer } from '@/features/outbox/floating-composer'
+import { subscribeWebComposerOpen } from '@/lib/http-client'
 import { clearRemovedAccount } from './account-removal'
 import { useDesktopActions } from '@/features/lifecycle/use-desktop-actions'
 import { invokeAppMenuCommand, menuModalSelector, useAppMenuCommands } from '@/features/app-menu/commands'
 import { NowPage } from '@/features/now/now-page'
+import { ContactsWorkspace } from '@/features/contacts/contacts-workspace'
 import { OnboardingStage, type OnboardingAct, type OnboardingMode } from '@/features/onboarding/onboarding-stage'
 import { hasOnboardingPreviewParam, isOnboardingCompleted, markOnboardingCompleted } from '@/features/onboarding/onboarding-storage'
 import { AssistantChatProvider } from '@/features/ai/assistant-chat-provider'
@@ -137,6 +171,12 @@ type ContactView = { address: string; senderName: string | null; name: string | 
 export function Workbench({ client }: { client: MailxClient }) {
   useTranslation()
   const queryClient = useQueryClient()
+  // Shares the cache with `ContactDirectoryProvider`; used here to widen the
+  // contact view to every address saved for the person (contacts.md §5).
+  const contactsQuery = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
+  })
   const [settings, setSettings] = useState<SettingsTarget | null>(null)
   const listPanel = usePanelRef()
   const readerPanel = usePanelRef()
@@ -172,6 +212,11 @@ export function Workbench({ client }: { client: MailxClient }) {
   // Messages opened in one Unread view; see `keptIds` below.
   const [kept, setKept] = useState<{ view: string; ids: string[] }>({ view: '', ids: NO_IDS })
   const [search, setSearch] = useState(EMPTY_SEARCH)
+  const [preferredSearchScope, setPreferredSearchScope] = useState<SearchScopeMode>(() => readSavedSearchScope())
+  const changePreferredSearchScope = useCallback((mode: SearchScopeMode) => {
+    writeSavedSearchScope(mode)
+    setPreferredSearchScope(mode)
+  }, [])
   const queryText = search.text.trim()
   const hasActiveSearch = Boolean(queryText || search.date)
   const now = useLocalDate()
@@ -191,6 +236,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const syncSnapshots = useRef<Record<string, AccountSyncState>>({})
   const removedAccounts = useRef(new Set<string>())
   const { tasks: backfillTasks, setTasks: setBackfillTasks } = useBackfillTasks(client)
+  const offlineStatuses = useOfflineDownload(client)
   const [loadingOlderFolderId, setLoadingOlderFolderId] = useState<string | null>(null)
   const [loadOlderError, setLoadOlderError] = useState<string | null>(null)
   // The message the reader shows. It is its own state, not "whichever listed message
@@ -202,7 +248,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   // another card inside the open thread keeps the same `sessionId` so mounted
   // card iframes never remount.
   const threadSessionSeq = useRef(0)
-  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string } | null>(null)
+  const [threadSession, setThreadSession] = useState<{ sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null>(null)
   const anchorId = threadSession?.anchorId ?? null
   const [threadMode, setThreadMode] = useState<ThreadMode>('thread')
   const savedThreadStates = useRef(new Map<number, SavedThreadUiState>())
@@ -220,7 +266,12 @@ export function Workbench({ client }: { client: MailxClient }) {
   const savedScroll = useRef(0)
   const savedInboxScroll = useRef(0)
   const [restoreScroll, setRestoreScroll] = useState(0)
-  const trackScroll = useCallback((offset: number) => { liveScroll.current = offset }, [])
+  const [scrollRestore, setScrollRestore] = useState<{ top: number; seq: number } | null>(null)
+  const [navigationHistory] = useState(createNavigationHistoryController)
+  const trackScroll = useCallback((offset: number) => {
+    liveScroll.current = offset
+    navigationHistory.noteScroll(offset)
+  }, [navigationHistory])
   const reducedMotion = usePrefersReducedMotion()
   // The draft or outbox item shown in the reader while those views are open.
   const [draftChoice, setDraftChoice] = useState<string | null>(null)
@@ -267,7 +318,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   const showOfflineMarker = settingsQuery.data?.settings.appearance.showOfflineMarker ?? true
   const previewLines = settingsQuery.data?.settings.appearance.previewLines ?? 'one'
   const mailboxLabel = settingsQuery.data?.settings.appearance.mailboxLabel ?? 'name'
+  const [cachedThreadExpand] = useState(() => cachedAppearance().threadExpand)
   const threadOrder = settingsQuery.data?.settings.appearance.threadOrder ?? 'oldestFirst'
+  const threadExpand = settingsQuery.data?.settings.appearance.threadExpand ?? cachedThreadExpand
   const groupByDate = settingsQuery.data?.settings.appearance.groupByDate ?? true
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
   const autoMarkAsRead: boolean | null = settingsQuery.isPending
@@ -284,7 +337,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   } else if (mailbox.kind !== 'now' && nowHandoff) {
     setNowHandoff(false)
   }
-  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now'
+  const assistantShown = assistantOpen && assistant.usable && mailbox.kind !== 'now' && mailbox.kind !== 'contacts'
   const assistantWidth = clampAssistantWidth(settingsQuery.data?.settings.layout.assistantWidth ?? ASSISTANT_DEFAULT)
   const singleReading = settingsQuery.data?.settings.layout.readingMode === 'single'
   // With the island open, list and reader take turns as in single-pane mode, without touching the saved choice.
@@ -348,6 +401,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (profileAccountIds === null || profileAccountIds.includes(accountId)) return open()
     void updateActiveProfile(null).then((ok) => {
       if (!ok) return
+      navigationHistory.reset()
       setContact(null)
       setCategoryView(null)
       setSearch(EMPTY_SEARCH)
@@ -355,7 +409,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       toast.info(t('profiles:switchedToAllAccounts'))
       open()
     })
-  }, [profileAccountIds, updateActiveProfile])
+  }, [navigationHistory, profileAccountIds, updateActiveProfile])
 
   const drafts = useDrafts(client)
   const outbox = useOutbox(client)
@@ -381,6 +435,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setContact(null)
     setCategoryView(null)
     setSlide(null)
+    liveScroll.current = 0
     setRestoreScroll(0)
     const switchingSource = next.kind === 'archived' && mailbox.kind === 'archived' && next.source !== mailbox.source
     if (oneAtATime || switchingSource) setOpened(null)
@@ -390,6 +445,9 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (next.kind === 'blocked' || next.kind === 'tag' || nextIsSent) {
       setFilter((current) => current === 'priority' ? 'all' : current)
     }
+    if (isMailView(next)) {
+      setSearch((current) => current.scope === 'all' ? { ...current, scope: 'current' } : current)
+    }
     setMailbox(next)
   }, [oneAtATime, mailbox])
   // The inline composer sits in the reader (sending.md section 17.7). Opening it unfolds
@@ -398,24 +456,36 @@ export function Workbench({ client }: { client: MailxClient }) {
   const inline = useInlineComposer(client, {
     onShow: () => {
       if (readerCollapsed && (!singleReading || (!nowPage && !singlePane))) setReaderChoice(false)
-      setMailbox((current) => current.kind === 'now' ? INITIAL_MAILBOX : current)
+      setMailbox((current) => current.kind === 'now' || current.kind === 'contacts' ? INITIAL_MAILBOX : current)
     },
     onContinue: (draftId) => void composeActions.current?.openDraft(draftId),
   })
   const leaveInline = inline.leave
-  // Navigating away from the inline composer saves it first (`leave`). The list and
-  // sidebar answer at once; the composer stays on screen until its draft is written,
-  // and stays put if that fails. The Now page has no reader, so it waits for the save.
+  useEffect(() => {
+    if (supports('windowChrome')) return
+    return subscribeWebComposerOpen(({ draftId, fresh, scheduledAt }) => {
+      if (inline.draftId() === draftId) {
+        if (inline.surface() === 'floating') inline.reveal()
+        else void inline.switchSurface('floating')
+        return
+      }
+      void inline.leave().then((ok) => {
+        if (ok) inline.show(draftId, fresh, 'floating', scheduledAt ?? null)
+      })
+    })
+  }, [inline])
+  // Navigating away from the reading-pane inline composer saves it first (`leave`).
+  // A floating composer stays open across emails, folders, Now and Contacts.
   const showMailbox = useCallback((next: Mailbox) => {
-    if (inline.draftId() === null) return switchMailbox(next)
-    if (next.kind === 'now') {
+    if (inline.surface() !== 'inline') return switchMailbox(next)
+    if (next.kind === 'now' || next.kind === 'contacts') {
       void leaveInline().then((ok) => { if (ok) switchMailbox(next) })
       return
     }
     void leaveInline()
     switchMailbox(next)
   }, [inline, leaveInline, switchMailbox])
-  const leaveInlineFor = useCallback(() => { if (inline.draftId() !== null) void leaveInline() }, [inline, leaveInline])
+  const leaveInlineFor = useCallback(() => { if (inline.surface() === 'inline') void leaveInline() }, [inline, leaveInline])
   // The new-mail toast lives outside this component; its unread link asks the
   // workbench to switch views without reaching through React internals.
   useEffect(() => {
@@ -487,6 +557,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const listedRevisions = useRef(new Map<string, string>())
   useEffect(() => client.onAccountRemoved((report) => {
     removedAccounts.current.add(report.accountId)
+    navigationHistory.pruneAccount(report.accountId)
     listedRevisions.current.clear()
     clearTimeout(treeReloadTimer.current)
     const nextSync = { ...syncSnapshots.current }
@@ -505,7 +576,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     setDraftChoice((id) => id && report.draftIds.includes(id) ? null : id)
     clearRemovedAccount(queryClient, report)
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
-  }), [client, queryClient])
+  }), [client, navigationHistory, queryClient])
 
   const accountIdentity = useMemo(
     () => JSON.stringify(accounts.map(({ id, mailboxSourceId }) => [id, mailboxSourceId]).sort()),
@@ -556,6 +627,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const accountMissing = !treeLoading && mailbox.kind !== 'folder' && rawSelectedAccountId !== null
     && !accounts.some((account) => account.id === rawSelectedAccountId)
   const currentFolder = mailbox.kind === 'folder' ? folders.find((folder) => folder.id === mailbox.folder.id && folder.selectable) : null
+  const folderGone = mailbox.kind === 'folder' && !treeLoading && !currentFolder
   const snoozedGone = mailbox.kind === 'snoozed' && !treeLoading && (
     (mailbox.accountId !== null && !accounts.some((account) => account.id === mailbox.accountId))
     || totalSnoozedCount(profileFolders, mailbox.accountId) === 0
@@ -563,16 +635,17 @@ export function Workbench({ client }: { client: MailxClient }) {
   const blockedGone = mailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0
   const tagGone = mailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(mailbox.tagId)
   // Persist the fallback during render so React re-renders before painting and
-  // a vanished Snoozed/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
-  if (excludedMailbox || accountMissing || outboxGone || snoozedGone || blockedGone || tagGone) {
+  // a vanished Folder/Snoozed/Outbox/Blocked/Tag view cannot stay latent in `mailbox` state.
+  if (excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || blockedGone || tagGone) {
     setMailbox({ kind: 'unified', role: 'inbox' })
   }
-  const activeMailbox: Mailbox = excludedMailbox || accountMissing || outboxGone || snoozedGone || blockedGone || tagGone
+  const activeMailbox: Mailbox = excludedMailbox || accountMissing || folderGone || outboxGone || snoozedGone || blockedGone || tagGone
     ? { kind: 'unified', role: 'inbox' }
-    : mailbox.kind === 'folder' && !treeLoading
-      ? currentFolder ? { kind: 'folder', folder: currentFolder } : { kind: 'unified', role: 'inbox' }
+    : mailbox.kind === 'folder' && !treeLoading && currentFolder
+      ? { kind: 'folder', folder: currentFolder }
       : mailbox
   const mailView = isMailView(activeMailbox)
+  const globalSearchActive = mailView && hasActiveSearch && search.scope === 'all'
   const folderId = activeMailbox.kind === 'folder' ? activeMailbox.folder.id : null
   const archivedView = activeMailbox.kind === 'archived'
   const snoozedView = activeMailbox.kind === 'snoozed'
@@ -602,13 +675,22 @@ export function Workbench({ client }: { client: MailxClient }) {
   const explicitLocalFolder = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
   const workspaceAccountIds = explicitLocalFolder ? null : profileAccountIds
   const openMode = settingsQuery.data?.settings.compose.openMode ?? 'window'
-  const inlineShown = inline.current !== null && !nowPage
-  const sourceIdentity = useMemo(() => JSON.stringify([
+  const inlineSurface = inline.current?.surface === 'inline'
+  const floatingShown = inline.current?.surface === 'floating'
+  const inlineShown = inlineSurface && !nowPage && mailbox.kind !== 'contacts'
+  const underlyingSourceIdentity = JSON.stringify([
     activeProfileId,
     serverArchive ? serverFolders.map(({ id }) => id).sort() : null,
     accounts.filter(({ id }) => (workspaceAccountIds === null || workspaceAccountIds.includes(id)) && (!selectedAccountId || id === selectedAccountId))
       .map((account) => [account.id, account.mailboxSourceId]).sort(),
-  ]), [activeProfileId, accounts, workspaceAccountIds, selectedAccountId, serverArchive, serverFolders])
+  ])
+  const globalSourceIdentity = JSON.stringify([
+    activeProfileId,
+    null,
+    accounts.filter(({ id }) => profileAccountIds === null || profileAccountIds.includes(id))
+      .map((account) => [account.id, account.mailboxSourceId]).sort(),
+  ])
+  const sourceIdentity = globalSearchActive ? globalSourceIdentity : underlyingSourceIdentity
   // A cached archive may replace another without passing through a loading state.
   // Keep the header mounted when switching sources, but discard the previous row UI
   // and ignore any sender lookup that was started from it.
@@ -629,18 +711,28 @@ export function Workbench({ client }: { client: MailxClient }) {
   useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: identityKeys.suggestions() })
   }, [queryClient, sentRevision])
-  const sentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
+  const rawSentView = mailView && (folderRole === 'sent' || (activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'sent'))
+  const sentView = !globalSearchActive && rawSentView
   // Local folders have no server to sync; their empty state says so instead.
-  const localFolderRole = activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
+  const localFolderRole = !globalSearchActive && activeMailbox.kind === 'folder' && activeMailbox.folder.origin === 'local'
     ? activeMailbox.folder.role === 'trash' ? 'trash' as const : 'other' as const
     : undefined
   const contactView = mailView ? contact : null
+  const isolatedMailbox = Boolean(
+    blockedView
+    || (activeProfile && explicitLocalFolder)
+    || folderRole === 'junk'
+    || folderRole === 'trash'
+    || (activeMailbox.kind === 'folder' && (activeMailbox.folder.role === 'junk' || activeMailbox.folder.role === 'trash')),
+  )
+  const preferCurrentSearchScope = Boolean(contactView || isolatedMailbox)
   const baseInboxView = mailView && !archivedView && !snoozedView && !starredView && !blockedView && !tagView
     && (activeMailbox.kind === 'unified' ? activeMailbox.role === 'inbox' : activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'inbox')
   const inboxView = baseInboxView && !contactView
   const activeCategoryView = baseInboxView ? categoryView : null
   const showingCategoryList = inboxView ? categoryView : null
-  const focusedInboxSetting = settingsQuery.data?.settings.mail.focusedInbox ?? true
+  const inboxViewSetting = settingsQuery.data?.settings.mail.inboxView ?? 'focused'
+  const focusedInboxSetting = inboxViewSetting === 'focused'
   const prevFocusedInboxRef = useRef(focusedInboxSetting)
   useEffect(() => {
     if (prevFocusedInboxRef.current && !focusedInboxSetting) {
@@ -648,42 +740,77 @@ export function Workbench({ client }: { client: MailxClient }) {
     }
     prevFocusedInboxRef.current = focusedInboxSetting
   }, [focusedInboxSetting])
-  const scopedFolders = serverArchive && !contactView ? serverFolders : (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (folderId ? folder.id === folderId : !folder.onDemandSync && (contactView
-    ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
-    : unreadView ? !UNCOUNTED_ROLES.has(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
-      : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
-        : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
-          : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId))))
-  const scopeRevision = useMemo(() => scopedFolders.map((folder) => {
-    const account = accounts.find((a) => a.id === folder.accountId)
-    const state = currentSyncStates[folder.accountId]
-    const revision = state?.folders.find((s) => s.folderId === folder.id)?.dataRevision ?? 0
-    return `${folder.id}:${account?.mailboxSourceId ?? ''}:${state?.generation ?? 0}:${revision}`
-  }).sort().join('|'), [scopedFolders, accounts, currentSyncStates])
+  const scopedFolders = globalSearchActive
+    ? profileFolders.filter((folder) => folder.selectable && !folder.onDemandSync && !STARRED_EXCLUDED_ROLES.includes(folder.role))
+    : serverArchive && !contactView ? serverFolders : (explicitLocalFolder ? folders : profileFolders).filter((folder) => folder.selectable && (folderId ? folder.id === folderId : !folder.onDemandSync && (contactView
+      ? !CONTACT_EXCLUDED_ROLES.includes(folder.role) && (!contactView.accountId || folder.accountId === contactView.accountId)
+      : unreadView ? !UNCOUNTED_ROLES.has(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
+        : (starredView || blockedView) ? !STARRED_EXCLUDED_ROLES.includes(folder.role) && (!selectedAccountId || folder.accountId === selectedAccountId)
+          : tagView ? !STARRED_EXCLUDED_ROLES.includes(folder.role)
+            : folder.role === folderRole && (!(archivedView || snoozedView) || !selectedAccountId || folder.accountId === selectedAccountId))))
+  const scopeRevision = JSON.stringify(scopedFolders.map((folder) => [
+    folder.id,
+    accounts.find((account) => account.id === folder.accountId)?.mailboxSourceId,
+    currentSyncStates[folder.accountId]?.generation ?? 0,
+    currentSyncStates[folder.accountId]?.folders.find((state) => state.folderId === folder.id)?.dataRevision ?? 0,
+  ]).sort())
+
   const { receivedAfter, receivedBefore } = resolveDateSearch(search.date, now, weekStartsOn)
-  const listPriorityFilter = filter === 'priority' && !blockedView && !sentView && !tagView && !showingCategoryList
+  const effectiveFilter: ListFilter = globalSearchActive
+    ? filter
+    : ((unreadView && filter === 'unread') || ((blockedView || rawSentView || tagView || showingCategoryList) && filter === 'priority'))
+      ? 'all'
+      : filter
+  const underlyingPriorityFilter = effectiveFilter === 'priority' && !blockedView && !rawSentView && !tagView && !showingCategoryList
+  const globalPriorityFilter = effectiveFilter === 'priority'
+  const listPriorityFilter = globalSearchActive ? globalPriorityFilter : underlyingPriorityFilter
   const focusedInboxActive = inboxView && !showingCategoryList && focusedInboxSetting && !hasActiveSearch && !listPriorityFilter
-  const listQuery = useMemo(() => contactView ? emailQuery({
-    fromAddress: contactView.address,
-    ...(contactView.senderName ? { fromSenderName: contactView.senderName } : {}),
-    accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
-    archive: 'include',
-    snooze: 'include',
-    blocked: 'include',
-    excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
-    unread: filter === 'unread' ? true : null,
-    ...(listPriorityFilter ? { priority: true } : {}),
-    text: queryText || null,
-    receivedAfter,
-    receivedBefore,
-    limit: PAGE_SIZE,
-  }) : blockedView ? emailQuery({
+  const contactViewAddresses = useMemo(() => {
+    if (!contactView || contactView.senderName) return null
+    const lower = contactView.address.trim().toLowerCase()
+    const saved = (contactsQuery.data ?? []).find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === lower))
+    const addresses = saved ? saved.emails.map((email) => email.address) : [contactView.address]
+    const unique = [...new Set(addresses.map((item) => item.trim().toLowerCase()).filter(Boolean))]
+    return unique.slice(0, 32)
+  }, [contactView, contactsQuery.data])
+  const underlyingListQuery = useMemo(() => contactView ? (
+    contactView.senderName
+      ? emailQuery({
+          fromAddress: contactView.address,
+          fromSenderName: contactView.senderName,
+          accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
+          archive: 'include',
+          snooze: 'include',
+          blocked: 'include',
+          excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
+          unread: effectiveFilter === 'unread' ? true : null,
+          ...(underlyingPriorityFilter ? { priority: true } : {}),
+          text: queryText || null,
+          receivedAfter,
+          receivedBefore,
+          limit: PAGE_SIZE,
+        })
+      : emailQuery({
+          correspondentAddresses: contactViewAddresses ?? [contactView.address],
+          accountIds: narrowAccountIds(workspaceAccountIds, contactView.accountId),
+          archive: 'include',
+          snooze: 'include',
+          blocked: 'include',
+          excludeFolderRoles: CONTACT_EXCLUDED_ROLES,
+          unread: effectiveFilter === 'unread' ? true : null,
+          ...(underlyingPriorityFilter ? { priority: true } : {}),
+          text: queryText || null,
+          receivedAfter,
+          receivedBefore,
+          limit: PAGE_SIZE,
+        })
+  ) : blockedView ? emailQuery({
     accountIds: narrowAccountIds(workspaceAccountIds, selectedAccountId),
     archive: 'include',
     snooze: 'include',
     blocked: 'only',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: filter === 'unread' ? true : null,
+    unread: effectiveFilter === 'unread' ? true : null,
     text: queryText || null,
     receivedAfter,
     receivedBefore,
@@ -695,7 +822,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     archive: 'include',
     snooze: 'include',
     excludeFolderRoles: STARRED_EXCLUDED_ROLES,
-    unread: filter === 'unread' ? true : null,
+    unread: effectiveFilter === 'unread' ? true : null,
     text: queryText || null,
     receivedAfter,
     receivedBefore,
@@ -714,8 +841,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       excludeFolderRoles: starredView ? STARRED_EXCLUDED_ROLES : [],
     }),
     starred: starredView ? true : null,
-    unread: unreadView || filter === 'unread' ? true : null,
-    ...(listPriorityFilter ? { priority: true } : {}),
+    unread: unreadView || effectiveFilter === 'unread' ? true : null,
+    ...(underlyingPriorityFilter ? { priority: true } : {}),
     text: queryText || null,
     receivedAfter,
     receivedBefore,
@@ -724,7 +851,22 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Grouped senders collapse into one row, in inbox views (including category sub-views) only.
     groupSenders: inboxView && !hasActiveSearch,
     limit: PAGE_SIZE,
-  }), [contactView, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, filter, listPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  }), [contactView, contactViewAddresses, blockedView, tagView, activeTagId, folderId, folderRole, archivedView, serverArchive, serverAccountIds, snoozedView, unreadView, starredView, inboxView, showingCategoryList, focusedInboxActive, selectedAccountId, effectiveFilter, underlyingPriorityFilter, queryText, hasActiveSearch, receivedAfter, receivedBefore, workspaceAccountIds])
+  const globalListQuery = useMemo(() => emailQuery({
+    accountIds: profileAccountIds,
+    archive: 'include',
+    snooze: 'include',
+    blocked: 'exclude',
+    excludeFolderRoles: STARRED_EXCLUDED_ROLES,
+    unread: effectiveFilter === 'unread' ? true : null,
+    ...(globalPriorityFilter ? { priority: true } : {}),
+    text: queryText || null,
+    receivedAfter,
+    receivedBefore,
+    groupSenders: false,
+    limit: PAGE_SIZE,
+  }), [profileAccountIds, effectiveFilter, globalPriorityFilter, queryText, receivedAfter, receivedBefore])
+  const listQuery = globalSearchActive ? globalListQuery : underlyingListQuery
   const listKey = useMemo(() => mailKeys.emails(sourceIdentity, listQuery), [sourceIdentity, listQuery])
   // Mail opened from the Unread view stays listed, now read, until the view
   // changes (mailbox, filter or search), so rows do not vanish under the reader.
@@ -754,12 +896,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     // switching never blanks the list. Rows from another mailbox source (a
     // changed server) are never carried over, nor are those of another sender
     // (going into or out of a contact view starts from an empty list).
-    placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2] === sourceIdentity &&
-      (previousQuery.queryKey[3] as EmailListQuery).fromAddress === listQuery.fromAddress &&
-      (previousQuery.queryKey[3] as EmailListQuery).category === listQuery.category &&
-      (previousQuery.queryKey[3] as EmailListQuery).focusedInbox === listQuery.focusedInbox &&
-      (previousQuery.queryKey[3] as EmailListQuery).tagId === listQuery.tagId ? previous : undefined,
+    placeholderData: (previous, previousQuery) => {
+      const previousListQuery = previousQuery?.queryKey[3] as EmailListQuery | undefined
+      const sameCorrespondent = JSON.stringify(previousListQuery?.correspondentAddresses ?? []) === JSON.stringify(listQuery.correspondentAddresses ?? [])
+      return previousQuery?.queryKey[2] === sourceIdentity &&
+        sameCorrespondent &&
+        previousListQuery?.fromAddress === listQuery.fromAddress &&
+        previousListQuery?.category === listQuery.category &&
+        previousListQuery?.focusedInbox === listQuery.focusedInbox &&
+        previousListQuery?.tagId === listQuery.tagId ? previous : undefined
+    },
   })
 
   // Only data in this view's folders refreshes it; a refetch reloads every
@@ -917,6 +1063,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [rawThreadPage, threadSession, threaded, threadMode, threadOrder, entryMessage, accounts])
   const openRef = useRef<(email: EmailSummary) => void>(() => undefined)
   const letGo = useCallback((email: { id: string }) => {
+    navigationHistory.pruneEmail(email.id)
     const {
       threadPage: currentPage,
       threadSession: currentSession,
@@ -971,7 +1118,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       setOpened((current) => current?.id === email.id ? null : current)
       setThreadSession((current) => current && openedRef.current?.id === email.id ? null : current)
     }
-  }, [queryClient])
+  }, [navigationHistory, queryClient])
   // Handle background disappearance (notFound) of the active card safely inside an
   // effect instead of during render, recording lost IDs to prevent A <-> B loops.
   const activeIdForLoss = activeNotFound && openedState ? openedState.id : null
@@ -1009,6 +1156,15 @@ export function Workbench({ client }: { client: MailxClient }) {
   const deleteEmail = useDeleteEmail(client, folders, letGo)
   const moveEmail = useMoveEmail(client, folders, letGo)
   const saveLocal = useSaveToLocal(client)
+  const accountsById = useMemo(() => new Map(accounts.map((account) => [account.id, account])), [accounts])
+  const [activeMailDrag, setActiveMailDrag] = useState<ActiveMailDrag | null>(null)
+  const mailDndValue = useMemo<MailDndContextValue>(() => ({
+    hasProvider: true,
+    activeMailDrag,
+    canDropOnFolder: (targetFolder) => (
+      activeMailDrag ? resolveMailDrop(activeMailDrag.items, targetFolder, accountsById, folders) : null
+    ),
+  }), [activeMailDrag, accountsById, folders])
   // Export needs the complete original; the marker already says when it is on disk.
   const exportLocal = useCallback(async (emailId: string) => {
     try {
@@ -1088,7 +1244,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const changeArchive = useArchiveEmail(client, letGo)
   // A server archive thread can also contain Inbox messages. Keep local archive
   // actions out of the entire reader, including shortcuts for the active card.
-  const archiveEmail = serverArchive && !contactView ? undefined : changeArchive
+  const archiveEmail = serverArchive && !contactView && !globalSearchActive ? undefined : changeArchive
   const archiveInboxCategory = useArchiveInboxCategory(client)
   const snoozeAction = useSnoozeEmail(client)
   const markScopeRead = useMarkScopeRead(client)
@@ -1111,22 +1267,23 @@ export function Workbench({ client }: { client: MailxClient }) {
   const handleSnoozeOne = useCallback((email: EmailSummary, until: Date) => {
     void snoozeAction.snooze([email.id], until, {
       onSuccess: () => {
-        if (!snoozedView) letGo(email)
+        if (!snoozedView && !globalSearchActive) letGo(email)
       },
     })
-  }, [letGo, snoozeAction, snoozedView])
+  }, [globalSearchActive, letGo, snoozeAction, snoozedView])
   const handleUnsnoozeOne = useCallback((email: EmailSummary) => {
     void snoozeAction.unsnooze([email.id], {
       onSuccess: () => {
-        if (snoozedView) letGo(email)
+        if (snoozedView && !globalSearchActive) letGo(email)
       },
     })
-  }, [letGo, snoozeAction, snoozedView])
+  }, [globalSearchActive, letGo, snoozeAction, snoozedView])
   const hideOpened = useCallback((email: { id: string }) => {
+    navigationHistory.pruneEmail(email.id)
     if (openedRef.current?.id === email.id) {
       setOpened((current) => current?.id === email.id ? null : current)
     }
-  }, [])
+  }, [navigationHistory])
   const archiveEmails = useArchiveEmails(client, hideOpened)
   const snoozeMany = useCallback(async (
     items: import('@/generated/accounts').SelectedEmail[],
@@ -1143,11 +1300,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     const ok = await snoozeAction.snooze(ids, until, {
       partial: true,
       onSuccess: () => {
-        if (!snoozedView) for (const item of eligible) hideOpened(item)
+        if (!snoozedView && !globalSearchActive) for (const item of eligible) hideOpened(item)
       },
     })
     settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
-  }, [hideOpened, snoozeAction, snoozedView])
+  }, [globalSearchActive, hideOpened, snoozeAction, snoozedView])
   const unsnoozeMany = useCallback(async (
     items: import('@/generated/accounts').SelectedEmail[],
     applicable: (item: import('@/generated/accounts').SelectedEmail) => boolean,
@@ -1162,11 +1319,11 @@ export function Workbench({ client }: { client: MailxClient }) {
     const ok = await snoozeAction.unsnooze(ids, {
       partial: true,
       onSuccess: () => {
-        if (snoozedView) for (const item of eligible) hideOpened(item)
+        if (snoozedView && !globalSearchActive) for (const item of eligible) hideOpened(item)
       },
     })
     settle(ok ? { done: ids, failed: [] } : { done: [], failed: ids })
-  }, [hideOpened, snoozeAction, snoozedView])
+  }, [globalSearchActive, hideOpened, snoozeAction, snoozedView])
   const [tagPickerIds, setTagPickerIds] = useState<string[] | null>(null)
   const toggleTagForIds = useCallback(async (emailIds: string[], tagId: string, attach: boolean, partial = false) => {
     if (emailIds.length === 0) return
@@ -1176,10 +1333,10 @@ export function Workbench({ client }: { client: MailxClient }) {
       removeTagIds: attach ? [] : [tagId],
     }, partial)
     selection.updateTags(emailIds, tagId, attach)
-    if (tagView && !attach && tagId === activeTagId) {
+    if (tagView && !globalSearchActive && !attach && tagId === activeTagId) {
       selection.drop(emailIds)
     }
-  }, [activeTagId, mailTags, selection, tagView])
+  }, [activeTagId, globalSearchActive, mailTags, selection, tagView])
   const createAndApplyTagForIds = useCallback(async (emailIds: string[], name: string, color: string, partial = false) => {
     if (emailIds.length === 0) return
     const created = await mailTags.createTag({ name, color })
@@ -1203,8 +1360,8 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [body.email, emails, rawThreadPage, selection.items, tagPickerIds])
 
   const selectionActions = useSelectionActions({
-    client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !serverArchive && !contactView,
-    snoozedView: snoozedView && !contactView,
+    client, selection, listQuery: selectQuery, folders, archivedView: archivedView && !serverArchive && !contactView && !globalSearchActive,
+    snoozedView: snoozedView && !contactView && !globalSearchActive,
     deleteMany: deleteEmail.requestBatch,
     moveMany: moveEmail.choose,
     canMoveMany: canMoveItems,
@@ -1252,7 +1409,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         const nextSession = ++threadSessionSeq.current
         savedThreadStates.current.clear()
         lostInSession.current.clear()
-        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId })
+        setThreadSession({ sessionId: nextSession, anchorId: emailId, entryId: emailId, preferEntry: true })
         exitSelection()
       })
       // Prefetch an explicitly opened message during startup, then apply the saved
@@ -1310,8 +1467,8 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   // Dismiss the awakened pending-reminder cue once the user actively views the
   // email in the visible reader pane, while keeping its Today sort position.
-  const readerVisibleForAck = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
-  const pendingAckId = readerVisibleForAck && body.email?.summary.snoozePending ? body.email.summary.id : null
+  const readerActive = mailView && Boolean(opened) && !readerHidden && !selecting && !inlineShown
+  const pendingAckId = readerActive && body.email?.summary.snoozePending ? body.email.summary.id : null
   useEffect(() => {
     if (!pendingAckId) return
     void client.acknowledgeSnooze([pendingAckId]).catch(() => undefined)
@@ -1415,46 +1572,55 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (!address) return
     contactOpenSeq.current += 1
     if (!contact) savedScroll.current = liveScroll.current
+    if (globalSearchActive) {
+      setSearch((current) => current.scope === 'all' ? { ...current, scope: 'current' } : current)
+    }
     setContact({
       address,
       senderName: target.senderName?.trim() || null,
       name: target.name?.trim() || null,
-      accountId: target.accountId !== undefined ? target.accountId : selectedAccountId,
+      accountId: target.accountId !== undefined ? target.accountId : (globalSearchActive ? null : selectedAccountId),
     })
     setSlide('forward')
-  }, [contact, selectedAccountId])
+  }, [contact, globalSearchActive, selectedAccountId])
   const openContactView = useCallback((person: MailAddress) => {
     const address = person.address.trim()
     if (!address) return
+    const savedName = (contactsQuery.data ?? [])
+      .find((contact) => contact.emails.some((email) => email.address.trim().toLowerCase() === address.toLowerCase()))
+      ?.displayName ?? null
     const matched = contactRules.findMatchingRule(person)
     if (matched) {
       openScopedContactView({
         address: matched.address,
         senderName: matched.senderName ?? null,
-        name: effectiveRuleName(matched),
+        name: savedName ?? effectiveRuleName(matched),
       })
       return
     }
-    const trimmedName = person.name?.trim() || null
-    if (!trimmedName) {
+    const senderName = person.name?.trim() || null
+    const displayName = savedName ?? senderName
+    if (!displayName) {
       openScopedContactView({ address, senderName: null, name: null })
       return
     }
+    // Keep the shared-address check even for saved contacts: a shared relay
+    // address (e.g. notifications@…) must stay one-way scoped per sender name.
     const seq = ++contactOpenSeq.current
-    void client.inspectContactAggregation(address, trimmedName)
+    void client.inspectContactAggregation(address, senderName ?? displayName)
       .then((preview) => {
         if (seq !== contactOpenSeq.current) return
         openScopedContactView({
           address: preview.address,
-          senderName: preview.isSharedAddress ? trimmedName : null,
-          name: trimmedName,
+          senderName: preview.isSharedAddress ? senderName : null,
+          name: displayName,
         })
       })
       .catch(() => {
         if (seq !== contactOpenSeq.current) return
-        openScopedContactView({ address, senderName: null, name: trimmedName })
+        openScopedContactView({ address, senderName: null, name: displayName })
       })
-  }, [client, contactRules, openScopedContactView])
+  }, [client, contactRules, contactsQuery.data, openScopedContactView])
   const viewContact = useCallback((email: EmailSummary) => {
     if (email.senderGroup) {
       const group = email.senderGroup
@@ -1477,8 +1643,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (contactView !== null) leaveContact()
     else if (activeCategoryView !== null) leaveCategoryView()
   }, [activeCategoryView, contactView, leaveCategoryView, leaveContact])
-  // Esc and the mouse's back button return step-by-step from contact -> category -> inbox.
   // Esc yields to selection mode, to an open message (the reader closes first) and to anything else that uses it.
+  // Mouse side buttons and keyboard Back/Forward are handled uniformly via `useWorkbenchNavigation`.
   const inSubView = contactView !== null || activeCategoryView !== null
   const escapeGoesBack = inSubView && !selecting && !(opened && !readerHidden) && !(singlePane && inlineShown)
   const onSubViewEscape = useEffectEvent((event: KeyboardEvent) => {
@@ -1492,17 +1658,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [escapeGoesBack])
-  const onSubViewMouseUp = useEffectEvent((event: MouseEvent) => {
-    if (event.button !== 3) return
-    event.preventDefault()
-    stepBack()
-  })
-  useLayoutEffect(() => {
-    if (!inSubView) return
-    const onMouseUp = (event: MouseEvent) => onSubViewMouseUp(event)
-    window.addEventListener('mouseup', onMouseUp)
-    return () => window.removeEventListener('mouseup', onMouseUp)
-  }, [inSubView])
 
   const loadMore = () => {
     if (list.hasNextPage && !list.isFetching) void list.fetchNextPage()
@@ -1523,28 +1678,30 @@ export function Workbench({ client }: { client: MailxClient }) {
   // The assistant: the capsule and Cmd/Ctrl+J open its island beside the mail; on the Now page they
   // go to the page's own input, where the same conversation lives.
   const nowPageShown = mailbox.kind === 'now'
+  const contactsViewShown = mailbox.kind === 'contacts'
   const openAssistant = useCallback(() => {
     if (nowPageShown) {
       setAskToken((token) => token + 1)
       return
     }
+    if (contactsViewShown) return
     setAssistantOpen(true)
     setAssistantFocus((token) => token + 1)
-  }, [nowPageShown])
+  }, [contactsViewShown, nowPageShown])
   const askAi = useCallback(() => {
-    if (nowPageShown || accounts.length === 0) {
+    if (nowPageShown || contactsViewShown || accounts.length === 0) {
       showMailbox({ kind: 'now' })
       setAskToken((token) => token + 1)
     } else {
       openAssistant()
     }
-  }, [accounts.length, nowPageShown, openAssistant, showMailbox])
+  }, [accounts.length, contactsViewShown, nowPageShown, openAssistant, showMailbox])
   const assistantUsable = assistant.usable
   const assistantEnabled = settingsQuery.data?.settings.assistant.enabled ?? true
   const onAssistantKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.code !== 'KeyJ' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
       event.defaultPrevented || event.isComposing) return
-    if (onboarding || accounts.length === 0) return
+    if (onboarding || accounts.length === 0 || contactsViewShown) return
     event.preventDefault()
     if (!assistantUsable) {
       if (!aiSetupOpen && !settings && !accountsTarget && !addingAccount && !paletteOpen) setAiSetupOpen(true)
@@ -1619,13 +1776,14 @@ export function Workbench({ client }: { client: MailxClient }) {
     void blockSender(person.address, {
       label: person.name?.trim() || person.address,
       onBlocked: (normalized) => {
-        const keepingBlockedVisible = blockedView || inJunkOrTrash || contactViewAddress === normalized
+        const keepingBlockedVisible = (!globalSearchActive && (blockedView || inJunkOrTrash)) || (!globalSearchActive && contactViewAddress === normalized)
         if (!keepingBlockedVisible && openedSender === normalized) {
+          if (openedRef.current) navigationHistory.pruneEmail(openedRef.current.id)
           closeReader()
         }
       },
     })
-  }, [blockSender, blockedView, closeReader, contactViewAddress, inJunkOrTrash, openedSender])
+  }, [blockSender, blockedView, closeReader, contactViewAddress, globalSearchActive, inJunkOrTrash, navigationHistory, openedSender])
   const emailCategoryFallback = useCallback((address: string): MailCategory => {
     const lower = address.trim().toLowerCase()
     if (openedSummary && !openedSummary.localOnly && openedSummary.from.address.trim().toLowerCase() === lower && openedSummary.category) {
@@ -1683,7 +1841,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       }
       if (!mailView) setMailbox({ kind: 'unified', role: 'inbox' })
       if (oneAtATime) closeReader()
-      setSearch({ text: trimmed, date: null })
+      setSearch({ text: trimmed, date: null, scope: !isolatedMailbox ? preferredSearchScope : 'current' })
     },
     isAggregated: contactRules.isAddressAggregated,
     onAggregate: contactRules.setAddressAggregated,
@@ -1721,6 +1879,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     openContactView,
     opened?.accountId,
     queryClient,
+    isolatedMailbox,
+    preferredSearchScope,
     selectedAccountId,
     setCategoryOverride,
     setPriority,
@@ -1728,14 +1888,19 @@ export function Workbench({ client }: { client: MailxClient }) {
     unblockSender,
   ])
   // Every way of opening a message (list click, search result, notification) shows the reader.
-  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction) => {
+  const openEmail = (email: OpenedEmail, swipeAction?: SwipeReaderAction, options?: { preferEntry?: boolean }) => {
     leaveInlineFor()
     keepListed(email.id)
     setOpened({ id: email.id, accountId: email.accountId, source: source(email.accountId), swipeAction })
     const nextSession = ++threadSessionSeq.current
     savedThreadStates.current.clear()
     lostInSession.current.clear()
-    setThreadSession({ sessionId: nextSession, anchorId: email.id, entryId: email.id })
+    setThreadSession({
+      sessionId: nextSession,
+      anchorId: email.id,
+      entryId: email.id,
+      preferEntry: options?.preferEntry ?? hasActiveSearch,
+    })
     if (readerCollapsed && !singleReading) setReaderCollapsed(false)
     // Opening a message (from search or the palette) ends picking, so the reader can show it.
     exitSelection()
@@ -1905,6 +2070,148 @@ export function Workbench({ client }: { client: MailxClient }) {
   useMailShortcuts(singleKeys, runShortcut)
   const menuBlocked = Boolean(profileEditor || senderChoice || settings || accountsTarget || addingAccount || aiSetupOpen || onboarding || paletteOpen || helpOpen || snoozeDialog || tagPickerIds ||
     deleteEmail.confirmation.open || removeLocalChoice || moveEmail.picker.request)
+  const canRestoreSnapshot = (entry: NavigationSnapshot): boolean => {
+    const targetMailbox = entry.mailbox
+    const targetAccountId = mailboxAccountId(targetMailbox)
+    if (profileAccountIds !== null && targetAccountId !== null) {
+      const allowed = targetMailbox.kind === 'folder'
+        ? targetMailbox.folder.origin === 'local' || profileAccountIds.includes(targetAccountId)
+        : profileAccountIds.includes(targetAccountId)
+      if (!allowed) return false
+    }
+    if (targetMailbox.kind === 'folder') {
+      if (!folders.some((folder) => folder.id === targetMailbox.folder.id && folder.selectable)) return false
+    } else if (targetAccountId !== null && !accounts.some((account) => account.id === targetAccountId)) {
+      return false
+    }
+    if (targetMailbox.kind === 'tag' && !mailTags.isPending && !mailTags.isError && !mailTags.tagsById.has(targetMailbox.tagId)) {
+      return false
+    }
+    if (targetMailbox.kind === 'outbox' && !outbox.isPending && !outbox.isError && outboxCount === 0) {
+      return false
+    }
+    if (targetMailbox.kind === 'snoozed' && !treeLoading && totalSnoozedCount(profileFolders, targetMailbox.accountId) === 0) {
+      return false
+    }
+    if (targetMailbox.kind === 'blocked' && !senderRules.isLoading && !senderRules.isError && senderRules.blockedCount === 0) {
+      return false
+    }
+    if (isMailView(targetMailbox) && entry.opened !== null) {
+      if (!accounts.some((account) => account.id === entry.opened!.accountId)) return false
+    }
+    return true
+  }
+  const applyNavigationSnapshot = (
+    target: NavigationSnapshot,
+    from: NavigationSnapshot,
+    direction: NavigationDirection,
+  ): boolean => {
+    contactOpenSeq.current += 1
+    const mailboxChanged = !sameMailbox(from.mailbox, target.mailbox)
+    const contextChanged = !sameContext(from, target)
+    if (mailboxChanged) {
+      const nextIsSent = (target.mailbox.kind === 'unified' && target.mailbox.role === 'sent')
+        || (target.mailbox.kind === 'folder' && target.mailbox.folder.role === 'sent')
+      if (target.mailbox.kind === 'unread') setFilter('all')
+      if (target.mailbox.kind === 'blocked' || target.mailbox.kind === 'tag' || nextIsSent) {
+        setFilter((current) => current === 'priority' ? 'all' : current)
+      }
+      setMailbox(target.mailbox)
+    }
+    if (
+      (mailboxChanged && isMailView(from.mailbox) && isMailView(target.mailbox))
+      || target.contact !== null
+      || target.categoryView !== null
+    ) {
+      setSearch((current) => current.scope === 'all' ? { ...current, scope: 'current' } : current)
+    }
+    setCategoryView(target.categoryView)
+    setContact(target.contact)
+    if (
+      !mailboxChanged
+      && (from.categoryView !== target.categoryView || !sameContact(from.contact, target.contact))
+    ) {
+      const fromDepth = subviewDepth(from)
+      const targetDepth = subviewDepth(target)
+      setSlide(targetDepth < fromDepth ? 'back' : targetDepth > fromDepth ? 'forward' : direction)
+    } else if (mailboxChanged) {
+      setSlide(null)
+    }
+    if (target.contact === null && contextChanged) {
+      liveScroll.current = target.listScrollTop
+      setRestoreScroll(target.listScrollTop)
+      setScrollRestore((previous) => ({ top: target.listScrollTop, seq: (previous?.seq ?? 0) + 1 }))
+      if (target.categoryView === null) {
+        savedInboxScroll.current = target.listScrollTop
+        savedScroll.current = target.listScrollTop
+      } else {
+        savedScroll.current = target.listScrollTop
+      }
+    }
+    setDraftChoice(target.draftChoice)
+    setOutboxChoice(target.outboxChoice)
+    if (
+      (target.mailbox.kind === 'drafts' && target.draftChoice !== null)
+      || (target.mailbox.kind === 'outbox' && target.outboxChoice !== null)
+    ) {
+      if (readerCollapsed && !singleReading) setReaderCollapsed(false)
+    }
+    if (isMailView(target.mailbox)) {
+      if (target.opened === null) {
+        closeReader()
+      } else {
+        const account = latestTree.current.accounts.find((item) => item.id === target.opened!.accountId)
+        if (account) {
+          keepListed(target.opened.id)
+          setOpened({ id: target.opened.id, accountId: target.opened.accountId, source: account.mailboxSourceId })
+          if ((from.opened?.id ?? null) !== target.opened.id || !threadStateRef.current.threadSession) {
+            const nextSession = ++threadSessionSeq.current
+            savedThreadStates.current.clear()
+            lostInSession.current.clear()
+            setThreadSession({
+              sessionId: nextSession,
+              anchorId: target.thread?.anchorId ?? target.opened.id,
+              entryId: target.thread?.entryId ?? target.opened.id,
+            })
+          }
+          if (readerCollapsed && !singleReading) setReaderCollapsed(false)
+          setReveal((previous) => ({ id: target.opened!.id, seq: (previous?.seq ?? 0) + 1 }))
+        } else {
+          if (!contextChanged && from.opened === null) return false
+          closeReader()
+        }
+      }
+    }
+    exitSelection()
+    return true
+  }
+  useWorkbenchNavigation({
+    controller: navigationHistory,
+    snapshot: {
+      mailbox: activeMailbox,
+      categoryView: activeCategoryView,
+      contact: contactView,
+      opened: mailView && opened ? { id: opened.id, accountId: opened.accountId, source: opened.source } : null,
+      thread: mailView && threadSession ? { sessionId: threadSession.sessionId, anchorId: threadSession.anchorId, entryId: threadSession.entryId } : null,
+      draftChoice: activeMailbox.kind === 'drafts' ? draftChoice : null,
+      outboxChoice: activeMailbox.kind === 'outbox' ? outboxChoice : null,
+    },
+    getScrollTop: () => liveScroll.current,
+    canRestore: canRestoreSnapshot,
+    startupApplied,
+    blocked: menuBlocked || Boolean(onboarding) || inlineShown || selecting || Boolean(activeMailDrag),
+    escapeBlocked: menuBlocked || Boolean(onboarding) || inlineShown || Boolean(activeMailDrag),
+    readerActive,
+    inSubView,
+    escapeGoesBack,
+    selecting,
+    singleKeys,
+    onApplySnapshot: applyNavigationSnapshot,
+    onCloseReader: closeReader,
+    onStepBack: stepBack,
+    onExitSelection: exitSelection,
+    onRunShortcut: runShortcut,
+  })
   const responseEnabled = !menuBlocked && !selecting && Boolean(actionSummary)
   const flagsEnabled = !menuBlocked && (selecting
     ? pickedMessagesVisible && !selectionState.none && selectionState.changeable > 0
@@ -1919,8 +2226,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     selectAll: { run: selectionActions.onSelectAll, enabled: !menuBlocked && selectableListVisible && !selectionActions.busy },
     toggleReader: {
       run: () => setReaderCollapsed(!readerCollapsed),
-      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && !singlePane,
-      checked: !nowPage && !readerHidden,
+      enabled: !menuBlocked && accounts.length > 0 && layoutReady && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane,
+      checked: !nowPage && activeMailbox.kind !== 'contacts' && !readerHidden,
     },
     toggleAssistant: {
       run: () => {
@@ -1928,7 +2235,7 @@ export function Workbench({ client }: { client: MailxClient }) {
         if (assistantShown) { setAssistantOpen(false); setAssistantPrefill(null) }
         else openAssistant()
       },
-      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0,
+      enabled: !menuBlocked && (assistantUsable || assistantEnabled) && accounts.length > 0 && activeMailbox.kind !== 'contacts',
       checked: assistantShown,
     },
     reply: { run: () => { runShortcut('reply') }, enabled: responseEnabled },
@@ -1950,9 +2257,10 @@ export function Workbench({ client }: { client: MailxClient }) {
     },
   })
 
-  const refreshAccounts = () => void queryClient.invalidateQueries({ queryKey: mailKeys.all })
+  const refreshAccounts = () => queryClient.invalidateQueries({ queryKey: mailKeys.all })
   const finishOnboarding = useCallback(() => {
     markOnboardingCompleted()
+    navigationHistory.reset()
     if (onboarding?.mode === 'firstRun' && settingsQuery.data?.settings.general.startupView !== 'inbox') {
       setMailbox({ kind: 'now' })
     }
@@ -1974,9 +2282,10 @@ export function Workbench({ client }: { client: MailxClient }) {
         setNavEntrance(false)
       }, 460)
     }, 420)
-  }, [onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView])
+  }, [navigationHistory, onboarding?.mode, reducedMotion, settingsQuery.data?.settings.general.startupView])
 
   const resetProfileView = (next: Mailbox) => {
+    navigationHistory.reset()
     switchMailbox(next)
     setSearch(EMPTY_SEARCH)
     setFilter('all')
@@ -1993,7 +2302,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   const selectProfile = (id: string | null) => {
     if (id === activeProfileId || savingProfiles) return
     const preserve = !hasActiveSearch && !contactView && !mailboxAccountId(mailbox)
-      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts')
+      && (mailbox.kind === 'now' || mailbox.kind === 'unified' || mailbox.kind === 'unread' || mailbox.kind === 'starred' || mailbox.kind === 'drafts' || mailbox.kind === 'contacts')
     resetProfileView(preserve ? mailbox : INITIAL_MAILBOX)
     void updateActiveProfile(id)
   }
@@ -2206,7 +2515,7 @@ export function Workbench({ client }: { client: MailxClient }) {
           void snoozeAction.unsnooze(target.emailIds, {
             partial: target.emailIds.length > 1,
             onSuccess: () => {
-              if (snoozedView) {
+              if (snoozedView && !globalSearchActive) {
                 if (target.emailIds.length === 1 && actionSummary?.id === target.emailIds[0]) {
                   letGo(actionSummary)
                 } else {
@@ -2240,7 +2549,7 @@ export function Workbench({ client }: { client: MailxClient }) {
       </>
     )
   }
-  const showAccountBadges = !selectedAccountId && mailView && profileAccounts.length > 1
+  const showAccountBadges = (!selectedAccountId || globalSearchActive) && mailView && profileAccounts.length > 1
   // Drafts and outbox are not searched; the title-bar search then speaks for the inbox.
   const searchMailbox = !mailView ? mailboxTitle(INITIAL_MAILBOX) : contactView
     ? contactView.name ?? contactView.address
@@ -2249,7 +2558,9 @@ export function Workbench({ client }: { client: MailxClient }) {
       : selectedAccountId
         ? `${accounts.find((account) => account.id === selectedAccountId)?.displayName ?? ''} · ${baseTitle}`
         : baseTitle
-  const searchScope = activeProfile && !explicitLocalFolder ? `${activeProfile.name} · ${searchMailbox}` : searchMailbox
+  const currentSearchScope = activeProfile && !explicitLocalFolder ? `${activeProfile.name} · ${searchMailbox}` : searchMailbox
+  const allMailSearchScope = activeProfile ? `${activeProfile.name} · ${t('mail:allMail')}` : t('mail:allMail')
+  const inactiveSearchScope = !preferCurrentSearchScope && preferredSearchScope === 'all' ? allMailSearchScope : currentSearchScope
   const firstPageError = list.isError && !list.isFetchNextPageError ? errorText(list.error) : null
 
   const selectMailbox = showMailbox
@@ -2274,8 +2585,9 @@ export function Workbench({ client }: { client: MailxClient }) {
   // What the next message to the assistant is about: the draft being written, the emails picked in
   // the list, the draft previewed, or the email open in the reader (ai-chat-ui.md 5.1).
   const draftSubject = (id: string) => drafts.data?.find((draft) => draft.id === id)?.subject.trim() || t('mail:noSubject')
-  const assistantView: AssistantView | null = inlineShown && inline.current
-    ? { context: { type: 'draft', draftId: inline.current.draftId }, label: draftSubject(inline.current.draftId) }
+  const activeComposerDraft = (inlineShown || (floatingShown && !inline.minimized)) ? inline.current : null
+  const assistantView: AssistantView | null = activeComposerDraft
+    ? { context: { type: 'draft', draftId: activeComposerDraft.draftId }, label: draftSubject(activeComposerDraft.draftId) }
     : selecting && selection.items.length > 0
       ? { context: { type: 'emails', emailIds: selection.items.slice(0, 20).map((item) => item.id) }, label: t('ai:island.selected', { count: selection.items.length }) }
       : activeMailbox.kind === 'drafts'
@@ -2283,8 +2595,8 @@ export function Workbench({ client }: { client: MailxClient }) {
         : mailView && opened && !readerHidden
           ? { context: { type: 'email', emailId: opened.id }, label: body.email?.summary.subject.trim() || t('mail:noSubject') }
           : null
-  // The inline composer has its own AI button and the capsule would cover its attachments, so it steps aside.
-  const capsuleShown = assistant.usable && !nowPage && !assistantShown && layoutReady && !inlineShown
+  // The inline and floating composers have their own AI button and sit at the bottom-right, so the capsule steps aside.
+  const capsuleShown = assistant.usable && !nowPage && activeMailbox.kind !== 'contacts' && !assistantShown && layoutReady && !inlineShown && !floatingShown
   // What the capsule's suggestions may name: the sender of the open email, else of the newest unread one listed.
   const capsuleFacts = {
     sender: assistantView?.context.type === 'email'
@@ -2312,7 +2624,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     leaveLocalView()
     setCategoryView(null)
     if (oneAtATime) setOpened(null)
-    setSearch({ text: trimmed, date: null })
+    setSearch({ text: trimmed, date: null, scope: !preferCurrentSearchScope ? preferredSearchScope : 'current' })
   }
 
   const toggleReader = () => setReaderCollapsed(!readerCollapsed)
@@ -2359,6 +2671,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     plannerTab: activeMailbox.kind === 'planner' ? activeMailbox.tab : null,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
+    onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
     onCompose: (intent?: OpenIntent) => void compose.compose(intent),
     draftCount,
     draftCountsByAccount,
@@ -2375,6 +2688,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     onUpdateTag: mailTags.updateTag,
     onDeleteTag: mailTags.deleteTag,
     onReorderTags: mailTags.reorderTags,
+    offlineStatuses,
+    globalOfflineActive: (settingsQuery.data?.settings.mail.offlineWindow ?? 'off') !== 'off',
   }
 
   return (
@@ -2382,6 +2697,48 @@ export function Workbench({ client }: { client: MailxClient }) {
       {/* The assistant conversation lives here, above the views, so it survives leaving the Now page. */}
       <AssistantChatProvider client={client}>
       <AvatarSourceProvider client={client} enabled={senderAvatars}>
+      <ContactDirectoryProvider client={client}>
+      <MailDndContext.Provider value={mailDndValue}>
+      <DragDropProvider
+        sensors={[PointerSensor.configure({ activationConstraints: MAIL_DND_ACTIVATION })]}
+        plugins={(defaults) => defaults.filter((plugin) => plugin !== Accessibility)}
+        onDragStart={({ operation: { source } }) => {
+          if (source?.type === MAIL_DRAG_TYPE) {
+            const data = source.data as MailDragData | undefined
+            if (data?.kind === 'mail-item') {
+              setActiveMailDrag({ items: data.items, label: data.label, fromSelection: data.fromSelection })
+            }
+          }
+        }}
+        onDragEnd={(event) => {
+          setActiveMailDrag(null)
+          if (event.canceled) return
+          const source = event.operation.source
+          const target = event.operation.target
+          if (source?.type !== MAIL_DRAG_TYPE) return
+          const sourceData = source.data as MailDragData | undefined
+          const targetData = target?.data as FolderDropData | undefined
+          if (sourceData?.kind !== 'mail-item' || targetData?.kind !== 'folder-drop') return
+          const outcome = resolveMailDrop(sourceData.items, targetData.folder, accountsById, folders)
+          if (!outcome) return
+          if (outcome.kind === 'move') {
+            void moveEmail.moveTo(
+              outcome.items,
+              outcome.target,
+              sourceData.fromSelection
+                ? ({ done, failed }) => {
+                    if (failed.length === 0) selection.exit()
+                    else if (done.length > 0) selection.keep(failed)
+                  }
+                : undefined,
+            )
+            return
+          }
+          void saveLocal.saveTo(outcome.emailIds, outcome.target.id, false).then((ok) => {
+            if (ok && sourceData.fromSelection) selection.exit()
+          })
+        }}
+      >
       <ShellLayout
         navLabel={t('mail:mailboxNavigation')}
         navWidth={navWidth}
@@ -2430,37 +2787,59 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : undefined}
       >
         <TitleBarActions side="center">
-          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={searchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
+          <MailSearch value={mailView ? search : EMPTY_SEARCH} scope={inactiveSearchScope} allScope={allMailSearchScope} onOpen={() => setPaletteOpen(true)} onClear={() => setSearch(EMPTY_SEARCH)} />
         </TitleBarActions>
         <FailureBoundary area="e2eeSync" onFailure={reportFailureTo(client)}>
           <E2eeSyncTitleIcon client={client} />
         </FailureBoundary>
-        <SyncTasksButton client={client} accounts={accounts} tasks={backfillTasks} onTasksChange={setBackfillTasks} />
+        <SyncTasksButton
+          client={client}
+          accounts={accounts}
+          folders={folders}
+          tasks={backfillTasks}
+          offlineStatuses={offlineStatuses}
+          onTasksChange={setBackfillTasks}
+          onOpenOfflineStorage={() => setSettings({ section: 'offlineStorage' })}
+        />
         <ReaderAddons slots={addons}>{({ translation }) => (
         <CommandPalette
           client={client}
           open={paletteOpen}
           onOpenChange={setPaletteOpen}
-          scope={searchScope}
+          scope={currentSearchScope}
           search={mailView ? search : EMPTY_SEARCH}
           now={now}
           scopeQuery={mailView ? {
-            accountIds: listQuery.accountIds,
-            folderId: listQuery.folderId,
-            folderRole: listQuery.folderRole,
-            archive: listQuery.archive,
-            ...(listQuery.snooze ? { snooze: listQuery.snooze } : {}),
-            ...(listQuery.blocked ? { blocked: listQuery.blocked } : {}),
-            ...(listQuery.priority !== undefined ? { priority: listQuery.priority } : {}),
-            ...(listQuery.tagId ? { tagId: listQuery.tagId } : {}),
-            starred: listQuery.starred,
-            excludeFolderRoles: listQuery.excludeFolderRoles,
-            fromAddress: listQuery.fromAddress,
-            unread: listQuery.unread,
+            accountIds: underlyingListQuery.accountIds,
+            folderId: underlyingListQuery.folderId,
+            folderRole: underlyingListQuery.folderRole,
+            archive: underlyingListQuery.archive,
+            ...(underlyingListQuery.snooze ? { snooze: underlyingListQuery.snooze } : {}),
+            ...(underlyingListQuery.blocked ? { blocked: underlyingListQuery.blocked } : {}),
+            ...(underlyingListQuery.priority !== undefined ? { priority: underlyingListQuery.priority } : {}),
+            ...(underlyingListQuery.tagId ? { tagId: underlyingListQuery.tagId } : {}),
+            starred: underlyingListQuery.starred,
+            excludeFolderRoles: underlyingListQuery.excludeFolderRoles,
+            fromAddress: underlyingListQuery.fromAddress,
+            unread: underlyingListQuery.unread,
           } : { folderRole: 'inbox', accountIds: profileAccountIds, unread: filter === 'unread' ? true : null }}
+          allScope={allMailSearchScope}
+          allScopeQuery={{
+            accountIds: profileAccountIds,
+            archive: 'include',
+            snooze: 'include',
+            blocked: 'exclude',
+            excludeFolderRoles: STARRED_EXCLUDED_ROLES,
+            unread: filter === 'unread' ? true : null,
+            ...(globalPriorityFilter ? { priority: true } : {}),
+          }}
+          allSourceIdentity={globalSourceIdentity}
+          preferCurrentScope={preferCurrentSearchScope}
+          preferredScope={preferredSearchScope}
+          onPreferredScopeChange={changePreferredSearchScope}
           showBlocked={senderRules.blockedCount > 0 || blockedView}
           tags={mailTags.tags}
-          sourceIdentity={sourceIdentity}
+          sourceIdentity={underlyingSourceIdentity}
           accounts={navAccounts}
           syncAccounts={displayAccounts}
           folders={navFolders}
@@ -2474,14 +2853,22 @@ export function Workbench({ client }: { client: MailxClient }) {
           onApplySearch={(next) => {
             leaveLocalView()
             setCategoryView(null)
+            if (next.scope === 'all' && contact) {
+              setContact(null)
+              setSlide(null)
+            }
             if (oneAtATime) setOpened(null)
             setSearch(next)
           }}
           onOpenEmail={(email, next) => {
             leaveLocalView()
             setCategoryView(null)
+            if (next.scope === 'all' && contact) {
+              setContact(null)
+              setSlide(null)
+            }
             setSearch(next)
-            openEmail(email)
+            openEmail(email, undefined, { preferEntry: true })
           }}
           onCompose={() => void compose.compose()}
           onAskAi={askAi}
@@ -2492,6 +2879,7 @@ export function Workbench({ client }: { client: MailxClient }) {
             onDone: () => { if (!snoozedView) letGo(actionSummary) },
           }) : undefined}
           onUnsnoozeCurrent={actionSummary?.snoozedUntil ? () => handleUnsnoozeOne(actionSummary) : undefined}
+          onEditAsNewCurrent={actionSummary ? () => void compose.respond(actionSummary.id, 'editAsNew') : undefined}
           onConnectAi={() => setAiSetupOpen(true)}
           onSelectMailbox={selectMailbox}
           onOpenCategory={openCategoryFromNow}
@@ -2533,6 +2921,38 @@ export function Workbench({ client }: { client: MailxClient }) {
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
           <div className="min-h-0 flex-1 bg-mail-list" />
+        ) : activeMailbox.kind === 'contacts' ? (
+          <ContactsWorkspace
+            client={client}
+            accountIds={activeProfileId && profileAccountIds ? profileAccountIds : undefined}
+            onComposeTo={(recipient) => {
+              const sanitized = sanitizeDraftRecipient(recipient)
+              if (!sanitized) return
+              void compose.compose({
+                accountId: selectedAccountId ?? undefined,
+                prefill: { to: [sanitized] },
+              })
+            }}
+            onComposeToGroup={(recipients) => {
+              const sanitized = recipients
+                .map((recipient) => sanitizeDraftRecipient(recipient))
+                .filter((recipient): recipient is MailAddress => recipient !== null)
+              if (sanitized.length === 0) return
+              void compose.compose({
+                accountId: selectedAccountId ?? undefined,
+                prefill: { to: sanitized },
+              })
+            }}
+            onOpenEmail={(email) => openOutsideProfile(email.accountId, () => openFromNow(email))}
+            onViewContactMail={(person) => {
+              // The contact view lives inside the mail panels, so leave the Contacts workspace first.
+              setSearch(EMPTY_SEARCH)
+              setFilter('all')
+              setMailbox({ kind: 'unified', role: 'inbox' })
+              openContactView({ name: person.name, address: person.address })
+              if (oneAtATime) closeReader()
+            }}
+          />
         ) : (
         <ResizablePanelGroup
           orientation="horizontal"
@@ -2595,19 +3015,24 @@ export function Workbench({ client }: { client: MailxClient }) {
             >
             <ReaderAddons slots={addons}>{({ verification }) => (
             <EmailList
+              canDragEmails={!(activeMailbox.kind === 'folder' && activeMailbox.folder.role === 'drafts')}
               verification={verification ?? undefined}
               onRequestPreviews={requestPreviews}
-              title={contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
-              account={headerScopeAccount}
-              accountName={headerScopeName}
-              contact={contactView ? {
+              title={globalSearchActive ? t('mail:allMail') : contactView ? contactView.name ?? contactView.address : activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle}
+              account={globalSearchActive
+                ? (activeProfile ? { displayName: activeProfile.name, emailAddress: activeProfile.name, color: activeProfile.color } : null)
+                : headerScopeAccount}
+              accountName={globalSearchActive
+                ? (activeProfile ? undefined : t('profiles:allAccounts'))
+                : headerScopeName}
+              contact={!globalSearchActive && contactView ? {
                 name: contactView.name,
                 address: contactView.address,
                 senderName: contactView.senderName,
                 backTitle: activeCategoryView ? categoryLabel(activeCategoryView) : baseTitle,
                 onBack: leaveContact,
               } : undefined}
-              categoryHeading={showingCategoryList ? {
+              categoryHeading={!globalSearchActive && showingCategoryList ? {
                 category: showingCategoryList,
                 title: categoryLabel(showingCategoryList),
                 backTitle: baseTitle,
@@ -2636,21 +3061,24 @@ export function Workbench({ client }: { client: MailxClient }) {
                     if (targetAccountId && current.accountId !== targetAccountId) return
                     if (profileAccountIds !== null && !profileAccountIds.includes(current.accountId)) return
                     if (effectiveCategoryOf(current.from.address, current.category ?? 'personal') !== targetCategory) return
+                    navigationHistory.pruneEmail(current.id)
                     setOpened((openedNow) => openedNow?.id === current.id ? null : openedNow)
                   })
                 },
               } : undefined}
-              focusedInboxControl={inboxView && !showingCategoryList ? {
-                enabled: focusedInboxSetting,
-                onChange: (enabled) => {
-                  updateMailSettings.mutate({ focusedInbox: enabled }, {
+              inboxViewControl={inboxView && !showingCategoryList && !globalSearchActive ? {
+                value: inboxViewSetting,
+                onChange: (inboxView) => {
+                  updateMailSettings.mutate({ inboxView }, {
                     onError: (error) => {
                       toast.error(t('settings:saveFailed'), { description: errorText(error) })
                     },
                   })
                 },
+                onOpenSettings: () => setSettings({ section: 'receiving' }),
               } : undefined}
               initialScrollTop={contactView ? undefined : restoreScroll}
+              scrollRestore={contactView ? null : scrollRestore}
               onScrollOffset={contactView ? undefined : trackScroll}
               onViewContact={viewContact}
               onAggregate={contactRules.setAggregated}
@@ -2690,19 +3118,20 @@ export function Workbench({ client }: { client: MailxClient }) {
                   if (profileAccountIds !== null && !profileAccountIds.includes(current.accountId)) return
                   if (effectiveCategoryOf(current.from.address, current.category ?? 'personal') !== category) return
                   if (senderRules.isPriority(current.from.address) || isShownInMainList(current.from.address)) return
+                  navigationHistory.pruneEmail(current.id)
                   setOpened((openedNow) => openedNow?.id === current.id ? null : openedNow)
                 })
               }}
               sentView={sentView}
-              unreadView={unreadView && !contactView}
+              unreadView={unreadView && !contactView && !globalSearchActive}
               archiveScope={archiveScope}
-              archiveSource={archivedView && !contactView && serverFolders.length > 0 ? {
+              archiveSource={archivedView && !contactView && !globalSearchActive && serverFolders.length > 0 ? {
                 value: serverArchive ? 'server' : 'local',
                 onChange: (value) => showMailbox({ kind: 'archived', accountId: selectedAccountId, source: value === 'server' ? 'server' : undefined }),
               } : undefined}
-              blockedView={blockedView && !contactView}
-              snoozedView={snoozedView && !contactView}
-              activeTag={activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
+              blockedView={blockedView && !contactView && !globalSearchActive}
+              snoozedView={snoozedView && !contactView && !globalSearchActive}
+              activeTag={!globalSearchActive && activeTagId ? (mailTags.tagsById.get(activeTagId) ?? null) : null}
               tags={mailTags.tags}
               tagsById={mailTags.tagsById}
               onToggleTag={(email, tagId, attach) => { void toggleTagForIds([email.id], tagId, attach) }}
@@ -2712,18 +3141,32 @@ export function Workbench({ client }: { client: MailxClient }) {
               loading={treeLoading || list.isPending}
               syncStatus={folderSyncStatus(scopedFolders, currentSyncStates, pages?.at(-1)?.coverage.windowCapped ?? false)}
               localFolderRole={localFolderRole}
-              emptyProfile={workspaceAccountIds?.length === 0}
+              emptyProfile={(globalSearchActive ? profileAccountIds : workspaceAccountIds)?.length === 0}
               hasMore={list.hasNextPage}
               loadingMore={list.isFetchingNextPage}
               refreshing={list.isFetching && !list.isFetchingNextPage}
               stale={list.isPlaceholderData}
               loadMoreError={list.isFetchNextPageError ? errorText(list.error) : null}
               error={tree.isError ? errorText(tree.error) : firstPageError}
-              filter={filter}
+              filter={effectiveFilter}
               search={queryText}
               hasDateFilter={Boolean(search.date)}
               onDateGroup={(kind) => setSearch((current) => ({ ...current, date: { kind } }))}
               indexedBodies={pages?.at(-1)?.coverage.indexedBodies ?? 0}
+              searchScopeSwitch={mailView && hasActiveSearch ? (globalSearchActive ? {
+                label: t('mail:searchInCurrentScope', { scope: currentSearchScope }),
+                onSwitch: () => setSearch((current) => ({ ...current, scope: 'current' })),
+              } : {
+                label: t('mail:searchInAllMail'),
+                onSwitch: () => {
+                  if (contact) {
+                    setContact(null)
+                    setSlide(null)
+                  }
+                  setCategoryView(null)
+                  setSearch((current) => ({ ...current, scope: 'all' }))
+                },
+              }) : undefined}
               selectedId={highlighted}
               listDensity={listDensity}
               listDividers={listDividers}
@@ -2766,7 +3209,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onLoadMore={loadMore}
               selection={selection}
               selectionActions={selectionActions}
-              emptyFolderAction={activeMailbox.kind === 'folder' && !contactView && activeMailbox.folder.selectable && (activeMailbox.folder.role === 'trash' || activeMailbox.folder.role === 'junk') && (activeMailbox.folder.origin === 'local' || canManageRemoteFolders(accounts.find((account) => account.id === activeMailbox.folder.accountId))) ? {
+              emptyFolderAction={!globalSearchActive && activeMailbox.kind === 'folder' && !contactView && activeMailbox.folder.selectable && (activeMailbox.folder.role === 'trash' || activeMailbox.folder.role === 'junk') && (activeMailbox.folder.origin === 'local' || canManageRemoteFolders(accounts.find((account) => account.id === activeMailbox.folder.accountId))) ? {
                 label: activeMailbox.folder.role === 'junk' ? t('mail:folderEmptyJunk') : t('mail:folderEmptyTrash'),
                 disabled: emails.length === 0 && activeMailbox.folder.countsKnown && activeMailbox.folder.totalCount === 0,
                 onTrigger: () => setEmptyingFolder(activeMailbox.folder),
@@ -2774,7 +3217,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               reveal={reveal}
               historyCoverage={(() => {
                 const latestCoverage = pages?.at(-1)?.coverage
-                const singleFolderView = activeMailbox.kind === 'folder' && !contactView
+                const singleFolderView = activeMailbox.kind === 'folder' && !contactView && !globalSearchActive
                 const activeAccountBackfill = folderId
                   ? backfillTasks.find((task) => task.accountId === selectedAccountId && task.phase === 'running')
                   : undefined
@@ -2858,12 +3301,14 @@ export function Workbench({ client }: { client: MailxClient }) {
               folders={folders}
               downloadQueue={bodyDownloadQueue}
               attachmentDisplay={settingsQuery.data?.settings.appearance.attachmentDisplay}
+              attachmentPosition={settingsQuery.data?.settings.appearance.attachmentPosition}
               threaded={threaded}
               conversationPending={conversationPending}
               threadPage={threadPage}
               threadSession={threadSession}
               threadMode={threadMode}
               threadOrder={threadOrder}
+              threadExpand={threadExpand}
               onThreadModeChange={setThreadMode}
               onThreadOrderChange={(nextOrder) => {
                 updateAppearance.mutate({ threadOrder: nextOrder }, {
@@ -2882,6 +3327,7 @@ export function Workbench({ client }: { client: MailxClient }) {
               onClose={closeReader}
               onFlag={(email, flag, wanted) => void setFlag(email, flag, wanted)}
               onRespond={(emailId, kind, intent) => void compose.respond(emailId, kind, intent)}
+              isOwnSender={(email) => senderRules.isOwnAddress(email.from.address)}
               onDelete={deleteEmail.request}
               onRemoveLocal={removeLocalCopy}
               onArchive={archiveEmail}
@@ -2912,11 +3358,49 @@ export function Workbench({ client }: { client: MailxClient }) {
         </ResizablePanelGroup>
         )}
         {/* The Now page has no reader to fold. */}
-        {accounts.length > 0 && !nowPage && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
+        {accounts.length > 0 && !nowPage && activeMailbox.kind !== 'contacts' && !singlePane && <ReaderToggle collapsed={readerCollapsed} onToggle={toggleReader} />}
         {capsuleShown && <AssistantCapsule view={assistantView} onOpen={openAssistant} facts={capsuleFacts} onAsk={askAssistant} />}
       </ShellLayout>
-      </AvatarSourceProvider>
+      <DragOverlay dropAnimation={null}>
+        {(source) => {
+          const data = source?.data as MailDragData | PinnedDragData | SiblingDragData | undefined
+          if (data?.kind === 'mail-item') {
+            return (
+              <div className="pointer-events-none flex max-w-64 items-center gap-2 rounded-lg bg-popover px-3 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <HugeiconsIcon icon={Mail01Icon} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">{data.label}</span>
+                {data.items.length > 1 && (
+                  <span className="shrink-0 rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums">
+                    {data.items.length}
+                  </span>
+                )}
+              </div>
+            )
+          }
+          if (data?.kind === 'pinned-folder' || data?.kind === 'sibling-folder') {
+            return (
+              <div className="pointer-events-none flex max-w-52 items-center gap-2 rounded-lg bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-lg ring-1 ring-border">
+                <HugeiconsIcon icon={ROLE_ICONS[data.folder.role]} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate">
+                  {data.kind === 'pinned-folder' ? pinnedFolderLabel(data.folder) : folderLabel(data.folder)}
+                </span>
+              </div>
+            )
+          }
+          return null
+        }}
+      </DragOverlay>
+      </DragDropProvider>
+      </MailDndContext.Provider>
+      <FloatingComposer
+        client={client}
+        accounts={displayAccounts}
+        inline={inline}
+        onAskAi={assistant.usable ? () => { inline.setMinimized(false); openAssistant() } : undefined}
+      />
       {dialog}
+      </ContactDirectoryProvider>
+      </AvatarSourceProvider>
       <ReaderAddonSources
         slots={addons}
         client={client}
@@ -2971,7 +3455,10 @@ export function Workbench({ client }: { client: MailxClient }) {
           folder={emptyingFolder}
           onClose={() => setEmptyingFolder(null)}
           onConfirm={async () => {
-            await client.emptyFolder(emptyingFolder.id)
+            const emptiedId = emptyingFolder.id
+            await client.emptyFolder(emptiedId)
+            if (openedRef.current) navigationHistory.pruneEmail(openedRef.current.id)
+            navigationHistory.pruneWhere((entry) => entry.mailbox.kind === 'folder' && entry.mailbox.folder.id === emptiedId && entry.opened !== null)
             setOpened(null)
             toast.success(t('mail:folderEmptied', { name: folderLabel(emptyingFolder) }))
             refreshAccounts()

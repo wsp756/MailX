@@ -9,6 +9,8 @@ import { MoveToFolderDialog } from './move-to-folder-dialog'
 import { EmailList } from './email-list'
 import { canManageRemoteFolders } from './folder-capabilities'
 import { accountMoveAbility } from './use-move-email'
+import { buildFolderTree, partitionFolderTree } from './folder-tree'
+import { resolveMailDrop } from './folder-dnd'
 
 const imapAccount: Account = exampleAccount({
   id: 'acc-imap',
@@ -333,5 +335,247 @@ describe('mailbox folder operations', () => {
     await userEvent.hover(resetTrigger)
     await userEvent.click(await screen.findByRole('menuitem', { name: '恢复自动识别' }))
     await waitFor(() => expect(client.setFolderRoleOverride).toHaveBeenCalledWith(imapAccount.id, 'sent', null))
+  })
+
+  it('partitions hidden folder subtrees without promoting children or leaking unread counts', () => {
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox', unreadCount: 2 })
+    const projects = makeFolder({ id: 'f-proj', accountId: imapAccount.id, name: 'Projects', role: 'other', unreadCount: 1, hidden: true })
+    const child = makeFolder({ id: 'f-child', accountId: imapAccount.id, parentId: 'f-proj', name: 'Alpha', role: 'other', unreadCount: 5 })
+    const visible = makeFolder({ id: 'f-vis', accountId: imapAccount.id, name: 'Clients', role: 'other', unreadCount: 3, sortOrder: 0 })
+
+    const partitioned = partitionFolderTree([inbox, projects, child, visible])
+    expect(partitioned.visible.map((n) => n.folder.id)).toEqual(['f-vis', 'f-inbox'])
+    expect(partitioned.hidden.map((n) => n.folder.id)).toEqual(['f-proj'])
+    expect(partitioned.hidden[0]!.children.map((n) => n.folder.id)).toEqual(['f-child'])
+    expect(partitioned.hiddenCount).toBe(1)
+    // Visible tree rollup excludes the hidden subtree's 1 + 5 unread messages.
+    const visibleUnread = partitioned.visible.reduce((sum, n) => sum + n.unreadWithChildren, 0)
+    expect(visibleUnread).toBe(5)
+
+    // Custom sibling sortOrder overrides default role+name order.
+    const ordered = buildFolderTree([
+      makeFolder({ id: 'f-a', accountId: imapAccount.id, name: 'Alpha', role: 'other', sortOrder: 1 }),
+      makeFolder({ id: 'f-b', accountId: imapAccount.id, name: 'Beta', role: 'other', sortOrder: 0 }),
+    ])
+    expect(ordered.map((n) => n.folder.id)).toEqual(['f-b', 'f-a'])
+  })
+
+  it('validates email drag-and-drop outcomes for same-account move, remote-to-local copy, and cross-remote rejection', () => {
+    const otherImap = exampleAccount({ id: 'acc-imap-2', displayName: 'Personal', emailAddress: 'p@example.com' })
+    const localAccount: Account = {
+      ...exampleAccount({ id: 'acc-local', displayName: 'Local Folders', emailAddress: 'local@mailx.local' }),
+      authentication: { kind: 'local' },
+      backend: 'local',
+    }
+    const accountsById = new Map([imapAccount, otherImap, localAccount].map((a) => [a.id, a]))
+    const srcInbox = makeFolder({ id: 'f-src-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const sameTarget = makeFolder({ id: 'f-src-proj', accountId: imapAccount.id, name: 'Projects', role: 'other' })
+    const crossTarget = makeFolder({ id: 'f-other-proj', accountId: otherImap.id, name: 'Other', role: 'other' })
+    const localArchive = makeFolder({ id: 'f-local-arch', accountId: localAccount.id, name: '2026', role: 'other', origin: 'local' })
+    const drafts = makeFolder({ id: 'f-drafts', accountId: imapAccount.id, name: 'Drafts', role: 'drafts' })
+    const allFolders = [srcInbox, sameTarget, crossTarget, localArchive, drafts]
+    const item = { id: 'msg-1', accountId: imapAccount.id, folderId: srcInbox.id }
+
+    expect(resolveMailDrop([item], sameTarget, accountsById, allFolders)).toEqual({
+      kind: 'move',
+      items: [item],
+      target: sameTarget,
+    })
+    expect(resolveMailDrop([item], localArchive, accountsById, allFolders)).toEqual({
+      kind: 'copyToLocal',
+      emailIds: ['msg-1'],
+      target: localArchive,
+    })
+    expect(resolveMailDrop([item], crossTarget, accountsById, allFolders)).toBeNull()
+    expect(resolveMailDrop([item], drafts, accountsById, allFolders)).toBeNull()
+    expect(resolveMailDrop([item], srcInbox, accountsById, allFolders)).toBeNull()
+  })
+
+  it('pins, aliases, hides/reveals, pauses sync, and resets folder order in the sidebar', async () => {
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox', unreadCount: 1 })
+    const pinned = makeFolder({ id: 'f-pin', accountId: imapAccount.id, name: 'Newsletters', role: 'other', pinnedPosition: 0, pinnedAlias: 'Tech', unreadCount: 4 })
+    const hidden = makeFolder({ id: 'f-hid', accountId: imapAccount.id, name: 'OldArchive', role: 'other', hidden: true, unreadCount: 9 })
+    const normal = makeFolder({ id: 'f-norm', accountId: imapAccount.id, name: 'Work', role: 'other', sortOrder: 0 })
+    const client = testClient([imapAccount])
+    const onFoldersChanged = vi.fn()
+
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[imapAccount]}
+          folders={[inbox, pinned, hidden, normal]}
+          loading={false}
+          syncStates={{}}
+          mailbox={{ kind: 'folder', folder: inbox }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onCompose={vi.fn()}
+          draftCount={0}
+          outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+          client={client}
+          onFoldersChanged={onFoldersChanged}
+        />
+      </TooltipProvider>,
+    )
+
+    // Pinned section shows the custom alias and unread count.
+    const pinnedGroup = document.querySelector('[data-slot="sidebar-pinned-group"]') as HTMLElement
+    expect(pinnedGroup).not.toBeNull()
+    const pinnedButton = within(pinnedGroup).getByRole('button', { name: 'Tech' })
+    expect(pinnedButton).toBeInTheDocument()
+
+    // Edit pinned alias from the Pinned row's context menu.
+    fireEvent.contextMenu(pinnedButton)
+    await userEvent.click(await screen.findByRole('menuitem', { name: '设置置顶简称…' }))
+    const aliasInput = await screen.findByLabelText('显示简称')
+    await userEvent.clear(aliasInput)
+    await userEvent.type(aliasInput, 'Weekly')
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({
+      folderId: 'f-pin',
+      pinnedAlias: 'Weekly',
+    }))
+
+    // Pause background sync on a regular folder.
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '暂停后台同步' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({
+      folderId: 'f-norm',
+      syncPaused: true,
+    }))
+
+    // Hidden folder stays out of the visible tree until the inline toggle is clicked, then can be unhidden.
+    expect(screen.queryByRole('button', { name: 'OldArchive' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '显示已隐藏文件夹 (1)' }))
+    const revealedHidden = await screen.findByRole('button', { name: 'OldArchive' })
+    fireEvent.contextMenu(revealedHidden)
+    await userEvent.click(await screen.findByRole('menuitem', { name: '取消隐藏' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({
+      folderId: 'f-hid',
+      hidden: false,
+    }))
+
+    // Account context menu offers resetting custom folder order.
+    fireEvent.contextMenu(screen.getByRole('button', { name: imapAccount.displayName }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '恢复默认文件夹排序' }))
+    await waitFor(() => expect(client.resetFolderOrder).toHaveBeenCalledWith(imapAccount.id, null))
+  })
+
+  it('offers offline save, one-shot download, progress and cache clear in the folder menu', async () => {
+    const inbox = makeFolder({ id: 'f-inbox', accountId: imapAccount.id, name: 'INBOX', role: 'inbox' })
+    const work = makeFolder({ id: 'f-work', accountId: imapAccount.id, name: 'Work' })
+    const archive = makeFolder({ id: 'f-archive', accountId: imapAccount.id, name: 'Archive', keepOffline: true })
+    const failedOnly = makeFolder({ id: 'f-failed', accountId: imapAccount.id, name: 'FailedOnly' })
+    const client = testClient([imapAccount])
+    const onFoldersChanged = vi.fn()
+    client.listFolderOfflineStatus.mockResolvedValue([
+      {
+        folderId: 'f-archive',
+        accountId: imapAccount.id,
+        keepOffline: true,
+        phase: 'downloading',
+        done: 1,
+        total: 4,
+        failed: 1,
+        bytes: 1024,
+        estimatedBytes: 512,
+        failureReasons: [{ code: 'tooLarge', count: 1 }],
+      },
+      {
+        folderId: 'f-failed',
+        accountId: imapAccount.id,
+        keepOffline: false,
+        phase: 'complete',
+        done: 0,
+        total: 1,
+        failed: 1,
+        bytes: 0,
+        estimatedBytes: 0,
+        failureReasons: [{ code: 'corrupt', count: 1 }],
+      },
+    ])
+    client.estimateFolderOffline.mockImplementation(async (folderId) => ({
+      folderId,
+      accountId: imapAccount.id,
+      keepOffline: false,
+      total: 5,
+      ready: 1,
+      pending: 4,
+      failed: 0,
+      estimatedBytes: 2048,
+      diskFreeBytes: 10_000_000,
+      historyComplete: false,
+    }))
+
+    render(
+      <TooltipProvider>
+        <MailSidebar
+          accounts={[imapAccount]}
+          folders={[inbox, work, archive, failedOnly]}
+          loading={false}
+          syncStates={{}}
+          mailbox={{ kind: 'folder', folder: inbox }}
+          onSelect={vi.fn()}
+          onOpenAccounts={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onCompose={vi.fn()}
+          draftCount={0}
+          outboxCount={0}
+          onRefresh={vi.fn().mockResolvedValue(undefined)}
+          client={client}
+          onFoldersChanged={onFoldersChanged}
+        />
+      </TooltipProvider>,
+    )
+
+    // Folder row shows throttled progress and a separate failure count.
+    expect(await screen.findByText('下载中 25%')).toBeInTheDocument()
+    expect(screen.getAllByText('失败 1').length).toBeGreaterThan(0)
+
+    // Enabling keep-offline first shows the size/disk estimate and backfill hint.
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '离线保存此文件夹' }))
+    const enableDialog = await screen.findByRole('dialog', { name: '离线保存「Work」？' })
+    expect(within(enableDialog).getByText('2 KB')).toBeInTheDocument()
+    expect(within(enableDialog).getByText(/还有历史邮件尚未同步/)).toBeInTheDocument()
+    expect(within(enableDialog).getByRole('button', { name: '同步更早的邮件' })).toBeInTheDocument()
+    await userEvent.click(within(enableDialog).getByRole('button', { name: '开始离线保存' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({ folderId: 'f-work', keepOffline: true }))
+    expect(onFoldersChanged).toHaveBeenCalled()
+
+    // One-shot download does not change the switch and reuses the same dialog.
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Work' }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '立即下载离线正文' }))
+    const downloadDialog = await screen.findByRole('dialog', { name: '下载「Work」的离线正文？' })
+    await userEvent.click(within(downloadDialog).getByRole('button', { name: '开始下载' }))
+    await waitFor(() => expect(client.downloadFolderOffline).toHaveBeenCalledWith('f-work'))
+
+    // The menu exposes the skip reason and turns the switch off without deleting content.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Archive/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    expect(await screen.findByText('1 封失败：超出大小限制 1 封')).toBeInTheDocument()
+    await userEvent.click(await screen.findByRole('menuitem', { name: '取消离线保存' }))
+    await waitFor(() => expect(client.setFolderPreferences).toHaveBeenCalledWith({ folderId: 'f-archive', keepOffline: false }))
+
+    // Clearing the folder's offline cache asks for confirmation first.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^Archive/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '清除本文件夹离线缓存' }))
+    const clearDialog = await screen.findByRole('dialog', { name: '清除「Archive」的离线缓存？' })
+    await userEvent.click(within(clearDialog).getByRole('button', { name: '清除离线缓存' }))
+    await waitFor(() => expect(client.clearFolderOfflineCache).toHaveBeenCalledWith('f-archive'))
+
+    // A one-shot folder left with permanent failures can still be cleared to dismiss the reasons.
+    fireEvent.contextMenu(screen.getByRole('button', { name: /^FailedOnly/ }))
+    await userEvent.hover(await screen.findByRole('menuitem', { name: /^离线/ }))
+    const clearFailed = await screen.findByRole('menuitem', { name: '清除本文件夹离线缓存' })
+    expect(clearFailed).not.toHaveAttribute('aria-disabled', 'true')
+    await userEvent.click(clearFailed)
+    const failedClearDialog = await screen.findByRole('dialog', { name: '清除「FailedOnly」的离线缓存？' })
+    await userEvent.click(within(failedClearDialog).getByRole('button', { name: '取消' }))
   })
 })

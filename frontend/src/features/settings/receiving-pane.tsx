@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type { AttachmentDisplay, SyncWindow, ThreadOrder } from '@/generated/accounts'
+import type { AttachmentDisplay, AttachmentPosition, InboxView, OfflineWindow, SyncWindow, ThreadExpand, ThreadOrder } from '@/generated/accounts'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Image01Icon, Pdf01Icon } from '@hugeicons/core-free-icons'
 import { ErrorNotice } from '@/components/error-notice'
@@ -16,6 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { mailKeys } from '@/lib/query-client'
+import { InboxViewCards } from '@/features/mail/inbox-view-picker'
+import type { SettingsSection } from './settings-dialog'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import {
   useClearDownloadDirectory,
@@ -28,6 +30,14 @@ import {
 
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
 const POP3_POLL_INTERVALS = [15, 30, 60, 120, 300, 600] as const
+const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
+
+function offlineExceedsSync(offline: OfflineWindow, sync: SyncWindow): boolean {
+  if (offline === 'off') return false
+  const offlineRank: Record<OfflineWindow, number> = { off: 0, days7: 1, days30: 2, days90: 3, year1: 4, all: 5 }
+  const syncRank: Record<SyncWindow, number> = { days30: 2, days90: 3, year1: 4, all: 5 }
+  return offlineRank[offline] > syncRank[sync]
+}
 
 function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
   const [open, setOpen] = useState(false)
@@ -68,7 +78,7 @@ function AttachmentDisplayPreview({ mode }: { mode: AttachmentDisplay }) {
 }
 
 /** Settings → Mail → Receiving: inbox organization, sync/offline caching, reading state, and attachments. */
-export function ReceivingPane({ client }: { client: MailxClient }) {
+export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onNavigate?: (section: SettingsSection) => void }) {
   useTranslation(['settings', 'mail'])
   const queryClient = useQueryClient()
   const settings = useSettings(client)
@@ -105,13 +115,27 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
   const pop3IntervalItems: Record<string, string> = Object.fromEntries(
     POP3_POLL_INTERVALS.map((option) => [String(option), t(`settings:pop3PollInterval.${option}`)]),
   )
+  const offlineWindow: OfflineWindow = settings.data.settings.mail.offlineWindow ?? 'off'
+  const offlineWindowItems: Record<OfflineWindow, string> = Object.fromEntries(
+    OFFLINE_WINDOWS.map((option) => [option, t(`settings:offlineWindowOption.${option}`)]),
+  ) as Record<OfflineWindow, string>
   const threadOrderOptions: { value: ThreadOrder; label: string }[] = [
     { value: 'oldestFirst', label: t('settings:threadOrderOldestFirst') },
     { value: 'newestFirst', label: t('settings:threadOrderNewestFirst') },
   ]
+  const threadExpandOptions: { value: ThreadExpand; label: string }[] = [
+    { value: 'all', label: t('settings:threadExpandAll') },
+    { value: 'unreadAndLatest', label: t('settings:threadExpandUnreadAndLatest') },
+  ]
+  const attachmentPositionOptions: { value: AttachmentPosition; label: string }[] = [
+    { value: 'bottom', label: t('settings:attachmentPositionBottom') },
+    { value: 'top', label: t('settings:attachmentPositionTop') },
+  ]
   const showOfflineMarker = settings.data?.settings.appearance.showOfflineMarker ?? true
   const threadOrder = settings.data?.settings.appearance.threadOrder ?? 'oldestFirst'
+  const threadExpand = settings.data?.settings.appearance.threadExpand ?? 'all'
   const attachmentDisplay = settings.data?.settings.appearance.attachmentDisplay ?? 'full'
+  const attachmentPosition = settings.data?.settings.appearance.attachmentPosition ?? 'bottom'
   const downloadDirectory = settings.data?.settings.general.downloadDirectory ?? null
   const askDownloadLocation = settings.data?.settings.general.askDownloadLocation ?? true
   const downloadDirBusy = !settings.data || pickDownloadDirectory.isPending || clearDownloadDirectory.isPending
@@ -119,14 +143,19 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
   return (
     <SettingsPage>
       <SettingsGroup title={t('settings:focusedInboxGroup')}>
-        <SettingsRow label={t('settings:focusedInbox')} description={t('settings:focusedInboxHint')} htmlFor="mail.focusedInbox">
-          <Switch
-            id="mail.focusedInbox"
-            checked={settings.data?.settings.mail.focusedInbox ?? true}
+        <div className="flex flex-col gap-3 py-3.5">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">{t('settings:focusedInbox')}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground">{t('settings:focusedInboxHint')}</p>
+          </div>
+          <InboxViewCards
+            value={(settings.data?.settings.mail.inboxView ?? 'focused') as InboxView}
             disabled={!settings.data}
-            onCheckedChange={(focusedInbox) => updateMail.mutate({ focusedInbox })}
+            ariaLabel={t('settings:focusedInbox')}
+            onChange={(inboxView) => updateMail.mutate({ inboxView })}
+            className="max-w-md"
           />
-        </SettingsRow>
+        </div>
         <SettingsRow label={t('settings:unreadCountsMainListOnly')} description={t('settings:unreadCountsMainListOnlyHint')} htmlFor="mail.unreadCountsMainListOnly">
           <Switch
             id="mail.unreadCountsMainListOnly"
@@ -142,7 +171,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             }}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['focusedInbox', 'unreadCountsMainListOnly']} />
+        <SettingsSaveError update={updateMail} fields={['inboxView', 'unreadCountsMainListOnly']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:syncAndOfflineGroup')}>
@@ -180,15 +209,42 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             </SelectContent>
           </Select>
         </SettingsRow>
-        {client.onInboxBodiesCached && (
-          <SettingsRow label={t('settings:prefetchInboxBodies')} description={t('settings:prefetchInboxBodiesHint')} htmlFor="mail.prefetchInboxBodies">
-            <Switch
-              id="mail.prefetchInboxBodies"
-              checked={settings.data?.settings.mail.prefetchInboxBodies ?? false}
-              disabled={!settings.data}
-              onCheckedChange={(prefetchInboxBodies) => updateMail.mutate({ prefetchInboxBodies })}
-            />
-          </SettingsRow>
+        <SettingsRow label={t('settings:offlineWindow')} description={t('settings:offlineWindowHint')} htmlFor="mail.offlineWindow">
+          <Select
+            value={offlineWindow}
+            items={offlineWindowItems}
+            disabled={!settings.data}
+            onValueChange={(value) => { if (value) updateMail.mutate({ offlineWindow: value as OfflineWindow }) }}
+          >
+            <SelectTrigger id="mail.offlineWindow" aria-label={t('settings:offlineWindow')} className="w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {OFFLINE_WINDOWS.map((option) => (
+                <SelectItem key={option} value={option}>{offlineWindowItems[option]}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+        {(offlineExceedsSync(offlineWindow, syncWindow) || onNavigate) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
+            {offlineExceedsSync(offlineWindow, syncWindow) && (
+              <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">
+                {t('settings:offlineWindowExceedsSyncHint')}
+              </p>
+            )}
+            {onNavigate && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="ml-auto h-auto px-0 text-xs"
+                onClick={() => onNavigate('offlineStorage')}
+              >
+                {t('settings:openOfflineStorageLink')}
+              </Button>
+            )}
+          </div>
         )}
         <SettingsRow label={t('settings:offlineMarker')} description={t('settings:offlineMarkerHint')} htmlFor="appearance.showOfflineMarker">
           <Switch
@@ -198,7 +254,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             onCheckedChange={(next) => updateAppearance.mutate({ showOfflineMarker: next })}
           />
         </SettingsRow>
-        <SettingsSaveError update={updateMail} fields={['syncWindow', 'prefetchInboxBodies']} />
+        <SettingsSaveError update={updateMail} fields={['syncWindow', 'offlineWindow']} />
         <SettingsSaveError update={updateAppearance} fields={['showOfflineMarker']} />
       </SettingsGroup>
 
@@ -228,11 +284,29 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
             onChange={(next) => updateAppearance.mutate({ threadOrder: next })}
           />
         </SettingsRow>
+        <SettingsRow label={t('settings:threadExpand')} description={t('settings:threadExpandHint')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:threadExpand')}
+            value={threadExpand}
+            options={threadExpandOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ threadExpand: next })}
+          />
+        </SettingsRow>
         <SettingsSaveError update={updateMail} fields={['autoMarkAsRead', 'markReadOnArchiveOrDelete']} />
-        <SettingsSaveError update={updateAppearance} fields={['threadOrder']} />
+        <SettingsSaveError update={updateAppearance} fields={['threadOrder', 'threadExpand']} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:attachmentsGroup')}>
+        <SettingsRow label={t('settings:attachmentPosition')}>
+          <SettingsSegmentedControl
+            ariaLabel={t('settings:attachmentPosition')}
+            value={attachmentPosition}
+            options={attachmentPositionOptions}
+            disabled={!settings.data}
+            onChange={(next) => updateAppearance.mutate({ attachmentPosition: next })}
+          />
+        </SettingsRow>
         <SettingsRow label={t('settings:attachmentDisplay')}>
           <SettingsSegmentedControl
             ariaLabel={t('settings:attachmentDisplay')}
@@ -243,7 +317,7 @@ export function ReceivingPane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <AttachmentDisplayPreview key={attachmentDisplay} mode={attachmentDisplay} />
-        <SettingsSaveError update={updateAppearance} fields={['attachmentDisplay']} />
+        <SettingsSaveError update={updateAppearance} fields={['attachmentPosition', 'attachmentDisplay']} />
         {supports('downloadDirectory') && (
           <>
             <SettingsRow

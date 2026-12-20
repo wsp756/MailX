@@ -28,10 +28,11 @@ use crate::settings::{
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
-    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactPayload, SyncedIdentityDismissalPayload,
-    SyncedIdentityPayload, SyncedMailTagPayload, SyncedSenderRulePayload,
-    SyncedSignatureBindingPayload, SyncedSignaturePayload, SyncedTemplateBindingPayload,
-    SyncedTemplatePayload, account_dedup_key, account_secret_refs_from_snapshot,
+    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
+    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailTagPayload,
+    SyncedSenderRulePayload, SyncedSignatureBindingPayload, SyncedSignaturePayload,
+    SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    account_secret_refs_from_snapshot,
 };
 
 fn is_valid_hmac_hex(id: &str) -> bool {
@@ -276,6 +277,10 @@ pub struct ApplyReport {
     pub affected_account_ids: Vec<String>,
     /// Record keys whose `e2ee_sync_records` tracking rows were persisted during apply.
     pub applied_keys: HashSet<String>,
+    /// True when applying remote records merged duplicate local entities (e.g.
+    /// contacts/groups reconciled by natural key), requiring re-collection so the
+    /// merged state and retired-duplicate tombstones publish cleanly.
+    pub recollect_needed: bool,
 }
 
 fn now_rfc3339() -> String {
@@ -328,6 +333,13 @@ pub(super) fn collect_local_records(
         .into_iter()
         .map(|r| (r.record_key.clone(), r))
         .collect();
+    for row in existing_rows.values() {
+        if let Some(parsed) = HlcTimestamp::parse(&row.hlc)
+            && parsed > clock
+        {
+            clock = parsed;
+        }
+    }
 
     let map_account_id = |local_id: &str| -> String {
         account_aliases
@@ -631,13 +643,19 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SENDER_RULE.to_owned(), rec_id, bytes));
         }
-        for mut contact in storage.export_synced_contacts()? {
-            // Contacts belong to a mailbox; publish the vault-side account id
-            // so other devices can remap it to their local account.
-            contact.account_id = map_account_id(&contact.account_id);
+        for group in storage.export_synced_contact_groups()? {
+            let bytes =
+                serde_json::to_vec(&group).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::CONTACT_GROUP.to_owned(),
+                group.id.clone(),
+                bytes,
+            ));
+        }
+        for contact in storage.export_synced_contacts()? {
             let bytes =
                 serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id, bytes));
+            plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id.clone(), bytes));
         }
         for mut item in storage.export_synced_planner_items()? {
             // Planner entries may point at an account; publish the vault-side
@@ -966,7 +984,7 @@ pub(super) fn collect_local_records(
             {
                 continue;
             }
-            let (hlc, deleted_at_ms) = if row.deleted {
+            let (hlc, deleted_at_ms) = if row.deleted && !row.hlc.is_empty() {
                 (row.hlc.clone(), row.deleted_at_ms.or(Some(now_ms)))
             } else {
                 clock = HlcTimestamp::tick(&clock, now_ms, &device_id);
@@ -1168,6 +1186,7 @@ pub(super) fn apply_remote_winners(
             .affected_account_ids
             .extend(replay.affected_account_ids);
         report.applied_keys.extend(replay.applied_keys);
+        report.recollect_needed |= replay.recollect_needed;
     }
 
     Ok(report)
@@ -1191,6 +1210,7 @@ fn apply_remote_winners_inner(
     }
 
     let now = now_rfc3339();
+    let now_ms = Utc::now().timestamp_millis().max(0) as u64;
     let meta_key =
         derive_meta_key(dek, vault_id).map_err(|_| AppError::new(ErrorCode::Internal))?;
 
@@ -1244,12 +1264,13 @@ fn apply_remote_winners_inner(
             | record_kinds::IDENTITY_DISMISSAL => 3,
             record_kinds::MAIL_TAG
             | record_kinds::SENDER_RULE
+            | record_kinds::CONTACT_GROUP
             | record_kinds::CONTACT
             | record_kinds::PLANNER_ITEM => 4,
             record_kinds::MAIL_RULE => 5,
             k if k.starts_with("pref_") => 6,
             k if record_kinds::is_secret(k) => 7,
-            _ => 7,
+            _ => 8,
         }
     }
     decrypted.sort_by_key(|(_, env, _)| topo_rank(&env.kind));
@@ -1595,26 +1616,19 @@ fn apply_remote_winners_inner(
                     report.applied_records += 1;
                 }
             }
+
             record_kinds::CONTACT => {
                 if env.deleted {
                     service.storage().delete_synced_contact(&env.id)?;
                     report.applied_records += 1;
                 } else {
-                    let mut contact: SyncedContactPayload = serde_json::from_slice(plain)
+                    let contact: SyncedContactPayload = serde_json::from_slice(plain)
                         .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                    if let Some(mapped) = account_id_remap.get(&contact.account_id) {
-                        contact.account_id = mapped.clone();
-                    }
-                    match service.storage_mut().apply_synced_contact(&contact, &now) {
-                        Ok(()) => report.applied_records += 1,
-                        Err(e) if e.code == ErrorCode::NotFound => {
-                            service
-                                .storage()
-                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
-                            applied_ok = false;
-                        }
-                        Err(e) => return Err(e),
-                    }
+                    let merged = service
+                        .storage_mut()
+                        .apply_synced_contact(&contact, &now, now_ms)?;
+                    report.recollect_needed |= merged;
+                    report.applied_records += 1;
                 }
             }
             record_kinds::PLANNER_ITEM => {

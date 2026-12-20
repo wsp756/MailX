@@ -28,8 +28,11 @@ import type {
   CachedEmailSummary,
   ComposeAssistState,
   ComposeTask,
+  CollectedContact,
   ConnectionInput,
+  Contact,
   ContactAggregation,
+  ContactGroup,
   ContactSenderPreview,
   ContactSuggestion,
   ConversationDetail,
@@ -70,9 +73,15 @@ import type {
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
+  FolderBackupOutcome,
   FolderDeletion,
   FolderEmptyOutcome,
+  FolderExportOutcome,
+  FolderOfflineEstimate,
+  FolderOfflineStatus,
+  FolderPreferencePatch,
   FolderRole,
+  FolderTransferProgress,
   IdentitySmtpTarget,
   IdentitySuggestion,
   LocalFolderDeletion,
@@ -95,6 +104,8 @@ import type {
   UpdateMailRuleRequest,
   ReorderMailRulesRequest,
   ApplyRulesToHistoryRequest,
+  OfflineDownload,
+  OfflineStorageSummary,
   MarkReadScope,
   MarkScopeReadOutcome,
   MessagesDeleted,
@@ -150,6 +161,10 @@ import type {
   UpdateDraftRequest,
   UpdateMailTagRequest,
   UpdateProfileRequest,
+  UpsertContactGroupInput,
+  UpsertContactInput,
+  VcardExportResult,
+  VcardImportResult,
   VerificationCodeCopyOutcome,
   VerificationCodeStatus,
   DeleteOpenPgpKeyRequest,
@@ -230,6 +245,8 @@ export const HOST_EVENTS = {
   moves: 'mailx://moves',
   emailPreviews: 'mailx://email-previews',
   bodyDownloadProgress: 'mailx://body-download-progress',
+  offlineDownload: 'mailx://offline-download',
+  folderTransfer: 'mailx://folder-transfer',
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
@@ -352,6 +369,36 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<AccountFolderRoles>('folders_role_overrides_get', { accountId }),
     setFolderRoleOverride: (accountId: string, role: FolderRole, folderId: string | null = null) =>
       call<AccountFolderRoles>('folders_role_overrides_set', { accountId, role, folderId }),
+    setFolderPreferences: (patch: FolderPreferencePatch) =>
+      call<Folder>('folders_preferences_set', patch),
+    listFolderOfflineStatus: () =>
+      call<FolderOfflineStatus[]>('folders_offline_status'),
+    estimateFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_estimate', { folderId }),
+    downloadFolderOffline: (folderId: string) =>
+      call<FolderOfflineEstimate>('folders_offline_download', { folderId }),
+    clearFolderOfflineCache: (folderId: string) =>
+      call<Folder>('folders_offline_clear', { folderId }),
+    clearAllOfflineCache: () =>
+      call<OfflineStorageSummary>('folders_offline_clear_all'),
+    getOfflineStorage: () =>
+      call<OfflineStorageSummary>('folders_offline_storage'),
+    onOfflineDownload: (listener: (progress: OfflineDownload) => void) =>
+      subscribe<OfflineDownload>(HOST_EVENTS.offlineDownload, listener),
+    exportFolderMbox: (folderId: string, jobId?: string) =>
+      call<FolderExportOutcome>('folders_export_mbox', jobId ? { folderId, jobId } : { folderId }),
+    backupFolderToLocal: (folderId: string, jobId?: string) =>
+      call<FolderBackupOutcome>('folders_backup_to_local', jobId ? { folderId, jobId } : { folderId }),
+    cancelFolderTransfer: (jobId: string) =>
+      call<boolean>('folders_transfer_cancel', { jobId }),
+    onFolderTransfer: (listener: (progress: FolderTransferProgress) => void) =>
+      subscribe<FolderTransferProgress>(HOST_EVENTS.folderTransfer, listener),
+    reorderPinnedFolders: (folderIds: string[]) =>
+      call<void>('folders_pinned_reorder', { folderIds }),
+    reorderFolders: (accountId: string, parentId: string | null, folderIds: string[]) =>
+      call<void>('folders_reorder', { accountId, parentId, folderIds }),
+    resetFolderOrder: (accountId: string, parentId: string | null = null) =>
+      call<void>('folders_order_reset', { accountId, parentId }),
     createLocalFolder: (name: string, parentId: string | null = null) =>
       call<Folder>('folders_create_local', { name, parentId }),
     renameLocalFolder: (folderId: string, name: string) =>
@@ -463,6 +510,40 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<MessagesMoved>(HOST_EVENTS.moves, listener),
 
     // --- Contacts & Sender Rules ---
+    listContacts: () => call<Contact[]>('contacts_list'),
+    upsertContact: (request: UpsertContactInput) => call<Contact>('contacts_upsert', { request }),
+    deleteContact: (id: string) => call<boolean>('contacts_delete', { id }),
+    listContactGroups: () => call<ContactGroup[]>('contacts_list_groups'),
+    upsertContactGroup: (request: UpsertContactGroupInput) =>
+      call<ContactGroup>('contacts_upsert_group', { request }),
+    deleteContactGroup: (id: string) => call<boolean>('contacts_delete_group', { id }),
+    listCollectedContacts: (options?: { query?: string; limit?: number }) =>
+      call<CollectedContact[]>('contacts_list_collected', {
+        ...(options?.query !== undefined ? { query: options.query } : {}),
+        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    listSuppressedSuggestions: () => call<string[]>('contacts_list_suppressions'),
+    setSuggestionSuppression: (address: string, suppressed: boolean) =>
+      call<void>('contacts_set_suppression', { address, suppressed }),
+    importContactsVcard: (vcardText: string) =>
+      call<VcardImportResult>('contacts_import_vcard', { vcardText }),
+    exportContactsVcard: (contactIds?: string[]) =>
+      call<VcardExportResult>(
+        'contacts_export_vcard',
+        contactIds === undefined ? {} : { contactIds },
+      ),
+    setContactAutoSavePreference: (options: {
+      autoSaveContacts?: boolean
+      autoSaveContactsPromptDismissed?: boolean
+    }) =>
+      call<SettingsSnapshot>('contacts_set_auto_save_preference', {
+        ...(options.autoSaveContacts !== undefined
+          ? { autoSaveContacts: options.autoSaveContacts }
+          : {}),
+        ...(options.autoSaveContactsPromptDismissed !== undefined
+          ? { autoSaveContactsPromptDismissed: options.autoSaveContactsPromptDismissed }
+          : {}),
+      }),
     listSenderRules: () => call<SenderRulesSnapshot>('contacts_list_sender_rules'),
     setSenderRule: (
       address: string,
@@ -504,8 +585,12 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         'contacts_inspect_aggregation',
         senderName != null ? { address, senderName } : { address },
       ),
-    suggestContacts: (query: string, limit?: number) =>
-      call<ContactSuggestion[]>('contacts_suggest', limit === undefined ? { query } : { query, limit }),
+    suggestContacts: (query: string, limit?: number, includeGroups?: boolean) =>
+      call<ContactSuggestion[]>('contacts_suggest', {
+        query,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(includeGroups ? { includeGroups: true } : {}),
+      }),
 
     // --- Translation ---
     translationStatus: (emailId: string) => call<TranslationStatus>('translation_status', { emailId }),
@@ -645,13 +730,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<TemplatesState>(HOST_EVENTS.templatesChanged, listener),
 
     // --- Outbox ---
-    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt }: QueueSendRequest) =>
-      call<OutboxItem>(
-        'outbox_queue_send',
-        scheduledAt != null
-          ? { draftId, expectedRevision, clientMutationId, scheduledAt }
-          : { draftId, expectedRevision, clientMutationId },
-      ),
+    queueSend: ({ draftId, expectedRevision, clientMutationId, scheduledAt, openpgp }: QueueSendRequest) =>
+      call<OutboxItem>('outbox_queue_send', {
+        draftId,
+        expectedRevision,
+        clientMutationId,
+        ...(scheduledAt != null ? { scheduledAt } : {}),
+        ...(openpgp != null ? { openpgp } : {}),
+      }),
     listOutbox: ({ accountId = null, includeAll = false }: { accountId?: string | null; includeAll?: boolean } = {}) =>
       call<OutboxItem[]>('outbox_list', { accountId, includeAll }),
     getOutbox: (id: string) => call<OutboxItem>('outbox_get', { id }),

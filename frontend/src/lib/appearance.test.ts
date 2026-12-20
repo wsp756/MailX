@@ -11,6 +11,7 @@ import {
   clampMailFontSize,
   defaultInterfaceFonts,
   fontFamilyCss,
+  installCrossTabAppearanceSync,
   parseFontFamilies,
 } from './appearance'
 
@@ -124,7 +125,7 @@ describe('applyAppearance', () => {
 
 describe('first-paint cache', () => {
   it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, listDividers: true, groupByDate: false, weekStartsOn: 'sunday' as const }
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
@@ -133,7 +134,7 @@ describe('first-paint cache', () => {
     localStorage.setItem('mailx.appearance', '{"fontSize":"small"}')
     expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 15, mailFontSize: 13 })
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","interfaceFontSize":99,"mailFontSize":3,"listDividers":"yes"}')
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","interfaceFontSize":99,"mailFontSize":3,"attachmentPosition":"side","threadExpand":"none","listDividers":"yes"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
@@ -142,5 +143,24 @@ describe('first-paint cache', () => {
   it('falls back to the legacy theme key before settings exist', () => {
     localStorage.setItem('mailx.theme', 'dark')
     expect(cachedAppearance().theme).toBe('dark')
+  })
+})
+
+describe('cross-tab appearance sync', () => {
+  it('updates document theme and appearance on storage changes and stops after cleanup', () => {
+    const stop = installCrossTabAppearanceSync()
+    cacheAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#2563eb', interfaceFontSize: 18 })
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.unrelated' }))
+    expect(root()).not.toHaveClass('dark')
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.appearance' }))
+    expect(root()).toHaveClass('dark')
+    expect(root().style.getPropertyValue('--primary')).toBe('#2563eb')
+    expect(root().style.fontSize).toBe('18px')
+
+    stop()
+    cacheAppearance(DEFAULT_APPEARANCE)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'mailx.appearance' }))
+    expect(root()).toHaveClass('dark')
   })
 })

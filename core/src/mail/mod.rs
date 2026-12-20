@@ -7,6 +7,7 @@ use ts_rs::TS;
 pub mod action_detect;
 pub mod action_items;
 pub mod address_book;
+pub mod attachment_risk;
 pub mod body_source;
 pub mod calendar;
 pub mod category;
@@ -71,6 +72,19 @@ impl FolderRole {
             Self::Junk => "junk",
             Self::Trash => "trash",
             Self::Other => "other",
+        }
+    }
+
+    pub const fn from_db_str(value: &str) -> Option<Self> {
+        match value.as_bytes() {
+            b"inbox" => Some(Self::Inbox),
+            b"sent" => Some(Self::Sent),
+            b"drafts" => Some(Self::Drafts),
+            b"archive" => Some(Self::Archive),
+            b"junk" => Some(Self::Junk),
+            b"trash" => Some(Self::Trash),
+            b"other" => Some(Self::Other),
+            _ => None,
         }
     }
 }
@@ -168,6 +182,293 @@ pub struct Folder {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(as = "Option<bool>", optional)]
     pub role_overridden: bool,
+    /// Zero-based position in the sidebar's Pinned section (`None` when not pinned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub pinned_position: Option<u32>,
+    /// Optional custom display label in the sidebar's Pinned section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    /// `true` when hidden from the sidebar's default folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub hidden: bool,
+    /// `true` when automatic background sync is paused by the user (still syncs on demand when opened).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub sync_paused: bool,
+    /// `true` when the user asked MailX to keep the folder's bodies available offline.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_offline: bool,
+    /// Optional zero-based local display order among siblings under the same parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub sort_order: Option<u32>,
+}
+
+/// Partial update to a folder's local sidebar preferences.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FolderPreferencePatch {
+    pub folder_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned: Option<bool>,
+    /// `Some("")` (or whitespace) clears the alias; non-empty sets a trimmed 1..=120 char alias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub hidden: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sync_paused: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub keep_offline: Option<bool>,
+}
+
+/// Lifecycle phase of a folder's offline body queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderOfflinePhase {
+    /// Nothing is pending for this folder.
+    Idle,
+    /// Messages are being downloaded into the local body cache.
+    Downloading,
+    /// The queue is waiting for a condition to clear or a backoff delay to pass.
+    Paused,
+    /// Every known message is offline-ready or permanently skipped.
+    Complete,
+}
+
+/// Why a folder's offline queue is paused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum OfflinePauseReason {
+    /// Automatic background sync is paused for this folder (`sync_paused = 1`).
+    SyncPaused,
+    /// The account is offline or a network transfer failed; retried with backoff.
+    Network,
+    /// Sign-in expired or a credential is missing; resumes after re-authentication.
+    Authentication,
+    /// Provider security policy paused this account's mail access.
+    ProviderPolicy,
+    /// A protocol error; retried with backoff.
+    Protocol,
+    /// Local storage is temporarily unavailable; retried with backoff.
+    Storage,
+}
+
+/// Count of messages permanently skipped offline for one controlled reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineFailureCount {
+    pub code: BodyFailureCode,
+    #[ts(type = "number")]
+    pub count: u32,
+}
+
+/// Per-folder offline download state, used by folder list snapshots and live events.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOfflineStatus {
+    pub folder_id: String,
+    pub account_id: String,
+    pub keep_offline: bool,
+    /// True when this folder is only participating because of the global
+    /// `offlineWindow` setting (not an explicit per-folder `keep_offline` or
+    /// one-shot download). Hidden from the sidebar folder tree.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub window_only: bool,
+    pub phase: FolderOfflinePhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pause_reason: Option<OfflinePauseReason>,
+    /// Messages whose complete RFC 5322 payload is stored locally.
+    #[ts(type = "number")]
+    pub done: u32,
+    /// Known linked messages in the folder considered for offline download.
+    #[ts(type = "number")]
+    pub total: u32,
+    /// Messages permanently skipped (oversized, corrupt, or stale).
+    #[ts(type = "number")]
+    pub failed: u32,
+    /// Bytes of complete bodies kept for offline use in this folder.
+    #[ts(type = "number")]
+    pub bytes: u64,
+    /// Estimated bytes still to download (sum of known sizes of pending messages).
+    #[ts(type = "number")]
+    pub estimated_bytes: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
+}
+
+/// Throttled offline download progress for one account's folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineDownload {
+    pub account_id: String,
+    pub folders: Vec<FolderOfflineStatus>,
+    /// Message IDs newly cached/pinned since the previous event for this account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub cached_email_ids: Vec<String>,
+}
+
+/// Offline storage used by one folder, listed in settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOfflineStorage {
+    pub folder_id: String,
+    pub account_id: String,
+    pub folder_name: String,
+    pub account_name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_offline: bool,
+    #[ts(type = "number")]
+    pub bytes: u64,
+    #[ts(type = "number")]
+    pub messages: u32,
+}
+
+/// Total offline cache usage across all folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineStorageSummary {
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    #[ts(type = "number")]
+    pub total_messages: u32,
+    pub folders: Vec<FolderOfflineStorage>,
+}
+
+/// Pre-download estimate for one folder, shown before starting a large download.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderOfflineEstimate {
+    pub folder_id: String,
+    pub account_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_offline: bool,
+    #[ts(type = "number")]
+    pub total: u32,
+    #[ts(type = "number")]
+    pub ready: u32,
+    #[ts(type = "number")]
+    pub pending: u32,
+    #[ts(type = "number")]
+    pub failed: u32,
+    #[ts(type = "number")]
+    pub estimated_bytes: u64,
+    /// Free space on the volume that holds the local data directory, when known.
+    #[ts(type = "number | null")]
+    pub disk_free_bytes: Option<u64>,
+    /// `false` when the folder still has unsynced remote history to backfill.
+    pub history_complete: bool,
+}
+
+/// Kind of long-running folder transfer operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferKind {
+    Export,
+    Backup,
+}
+
+/// Lifecycle phase of a folder `.mbox` export or backup-to-local job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderTransferPhase {
+    Preparing,
+    Downloading,
+    Writing,
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+/// Progress snapshot emitted for an active folder export or local backup job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderTransferProgress {
+    pub job_id: String,
+    pub folder_id: String,
+    pub kind: FolderTransferKind,
+    pub phase: FolderTransferPhase,
+    #[ts(type = "number")]
+    pub done: u32,
+    #[ts(type = "number")]
+    pub total: u32,
+    #[ts(type = "number")]
+    pub skipped: u32,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+/// Terminal state of `folders_export_mbox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderExportStatus {
+    /// Desktop host wrote the `.mbox` file to the user-selected destination.
+    Saved,
+    /// Shared/web host ensured fetchable bodies are ready locally so the host
+    /// can stream the `.mbox` archive from its download endpoint.
+    Ready,
+    /// The user cancelled the save dialog or the running export.
+    Cancelled,
+}
+
+/// Result of exporting a local or remote folder as mboxrd.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderExportOutcome {
+    pub status: FolderExportStatus,
+    pub filename: String,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub exported_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[ts(type = "number")]
+    pub bytes_written: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
+}
+
+/// Terminal state of `folders_backup_to_local`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderBackupStatus {
+    Complete,
+    Cancelled,
+}
+
+/// Result of backing up a remote folder into a newly created local folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderBackupOutcome {
+    pub status: FolderBackupStatus,
+    /// Target local folder created for this backup (`None` if cancelled before any batch committed).
+    pub target_folder: Option<Folder>,
+    #[ts(type = "number")]
+    pub total_count: u32,
+    #[ts(type = "number")]
+    pub backed_up_count: u32,
+    #[ts(type = "number")]
+    pub skipped_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<OfflineFailureCount>>", optional)]
+    pub failure_reasons: Vec<OfflineFailureCount>,
 }
 
 /// One overridable special folder role (`archive`, `sent`, `drafts`, `junk`,
@@ -764,16 +1065,30 @@ pub struct SenderRulesSnapshot {
     pub own_addresses: Vec<String>,
 }
 
-/// A recipient address offered while typing in the composer, built from mail
-/// already on this device (sending.md section 17.4).
+/// A recipient address (or contact group) offered while typing in the composer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactSuggestion {
-    /// The newest non-empty display name seen with the address, trimmed.
-    /// Untrusted text.
+    /// Display name: saved contact display name, group name, or newest mail display name.
     pub name: Option<String>,
-    /// ASCII-lowercased.
+    /// ASCII-lowercased address (empty for contact-group suggestions).
     pub address: String,
+    /// Saved contact ID when backed by a formal contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub contact_id: Option<String>,
+    /// Contact group ID when this suggestion expands a mailing group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub group_id: Option<String>,
+    /// Primary email addresses of members when `group_id` is set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<MailAddress>>", optional)]
+    pub group_members: Vec<MailAddress>,
+    /// True when this entry comes from a saved contact (rather than mail history).
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_saved: bool,
 }
 
 /// One run of a search snippet; `hit` marks the matched text. Plain text only.
@@ -890,6 +1205,12 @@ pub struct EmailListQuery {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub from_sender_name: Option<String>,
+    /// Bidirectional correspondence filter: matches messages received from OR sent
+    /// to any of these normalized email addresses (including local Sent copies).
+    /// Mutually exclusive with `from_address` / `from_sender_name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub correspondent_addresses: Vec<String>,
     /// Collapse messages of aggregated senders into one row each. Ignored in
     /// a text search and together with `from_address`.
     pub group_senders: bool,

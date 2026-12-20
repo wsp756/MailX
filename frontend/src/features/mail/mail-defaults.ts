@@ -1,7 +1,7 @@
 import type { MailSettings } from '@/generated/accounts'
 
 export const DEFAULT_MAIL_SETTINGS: MailSettings = {
-  prefetchInboxBodies: false,
+  offlineWindow: 'off',
   autoCopyVerificationCodes: false,
   trashVerificationMailAfterCopy: false,
   syncWindow: 'days30',
@@ -11,6 +11,6 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   swipeRight: 'read',
   autoMarkAsRead: true,
   markReadOnArchiveOrDelete: false,
-  focusedInbox: true,
+  inboxView: 'focused',
   unreadCountsMainListOnly: false,
 }

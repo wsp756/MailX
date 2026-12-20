@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next'
 import type {
   Account,
   AttachmentDisplay,
+  AttachmentPosition,
   ConversationPage,
   EmailDetail,
   EmailSummary,
   Folder,
   MailTag,
+  ThreadExpand,
   ThreadOrder,
   WeekStartsOn,
 } from '@/generated/accounts'
@@ -27,6 +29,7 @@ import type { BodyDownloadQueue } from './body-download-queue'
 import type { SavedThreadUiState, ThreadMode } from './conversation-state'
 import { ConversationView, type ActiveCardBody } from './conversation-view'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import type { EmailSummaryState } from './summary/use-email-summary'
@@ -50,12 +53,14 @@ export type MailReaderPaneProps = {
   folders: Folder[]
   downloadQueue: BodyDownloadQueue
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   threaded: boolean
   conversationPending?: boolean
   threadPage: ConversationPage | null
-  threadSession: { sessionId: number; anchorId: string; entryId: string } | null
+  threadSession: { sessionId: number; anchorId: string; entryId: string; preferEntry?: boolean } | null
   threadMode: ThreadMode
   threadOrder: ThreadOrder
+  threadExpand?: ThreadExpand
   onThreadModeChange: (mode: ThreadMode) => void
   onThreadOrderChange: (order: ThreadOrder) => void
   savedThreadState?: SavedThreadUiState
@@ -68,6 +73,8 @@ export type MailReaderPaneProps = {
   onClose: () => void
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
   onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete: (email: EmailSummary) => void
   onRemoveLocal: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -110,12 +117,14 @@ export function MailReaderPane({
   folders,
   downloadQueue,
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   threaded,
   conversationPending = false,
   threadPage,
   threadSession,
   threadMode,
   threadOrder,
+  threadExpand = 'all',
   onThreadModeChange,
   onThreadOrderChange,
   savedThreadState,
@@ -128,6 +137,7 @@ export function MailReaderPane({
   onClose,
   onFlag,
   onRespond,
+  isOwnSender,
   onDelete,
   onRemoveLocal,
   onArchive,
@@ -251,6 +261,7 @@ export function MailReaderPane({
                 const targetId = activeSummary?.id ?? opened?.id
                 if (targetId) onRespond(targetId, kind, intent)
               }}
+              editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
               onDelete={onDelete}
               onRemoveLocal={activeSummary ? () => setConfirmRemoveLocal(activeSummary) : undefined}
               onArchive={activeArchivable ? onArchive : undefined}
@@ -293,8 +304,10 @@ export function MailReaderPane({
                 forceLightIds={forceLightIds}
                 onToggleForceLight={toggleForceLight}
                 attachmentDisplay={attachmentDisplay}
+                attachmentPosition={attachmentPosition}
                 page={threadPage}
                 entryId={threadSession.entryId}
+                preferEntry={threadSession.preferEntry}
                 activeMessageId={opened.id}
                 activeBody={activeBody}
                 identity={identity}
@@ -305,6 +318,7 @@ export function MailReaderPane({
                 client={client}
                 downloadQueue={downloadQueue}
                 threadOrder={threadOrder}
+                threadExpand={threadExpand}
                 onThreadOrderChange={onThreadOrderChange}
                 hidden={hidden}
                 backButton={backButton}
@@ -317,6 +331,7 @@ export function MailReaderPane({
                 onMarkRead={onMarkReadInThread}
                 autoMarkAsRead={autoMarkAsRead}
                 onRespond={onRespond}
+                isOwnSender={isOwnSender}
                 onDelete={onDelete}
                 onRemoveLocal={onRemoveLocal}
                 onArchive={onArchive}
@@ -365,6 +380,7 @@ export function MailReaderPane({
                 hideToolbar
                 externalActionItems={actionItems}
                 attachmentDisplay={attachmentDisplay}
+                attachmentPosition={attachmentPosition}
                 verification={verification}
                 hidden={hidden}
                 backButton={backButton}
@@ -388,6 +404,7 @@ export function MailReaderPane({
                 onRespond={(kind, intent) => {
                   if (opened) onRespond(opened.id, kind, intent)
                 }}
+                isOwnSender={isOwnSender}
                 onRemoveLocal={onRemoveLocal}
                 translation={translation}
                 aiSummary={aiSummary}

@@ -218,3 +218,86 @@ async fn conversation_never_includes_another_accounts_identical_thread_id() {
     assert!(hits.iter().all(|email| email["accountId"] == f.account));
     assert!(!hits.iter().any(|email| email["id"] == f.emails[2]));
 }
+
+#[tokio::test]
+async fn contacts_search_tool_finds_saved_contacts_by_notes_company_and_group() {
+    let f = fx();
+    let group = f
+        .core
+        .upsert_contact_group(crate::UpsertContactGroupInput {
+            id: None,
+            name: "Finance".into(),
+            member_contact_ids: None,
+        })
+        .unwrap();
+    let contact = f
+        .core
+        .upsert_contact(crate::UpsertContactInput {
+            id: None,
+            display_name: "张总".into(),
+            emails: vec![crate::ContactEmailInput {
+                address: "zhang@acme.test".into(),
+                label: "work".into(),
+                is_primary: true,
+            }],
+            company: "Acme Corp".into(),
+            title: "CFO".into(),
+            phone: "13800009999".into(),
+            notes: "负责华东采购发票".into(),
+            is_starred: true,
+            group_ids: vec![group.id.clone()],
+        })
+        .unwrap();
+    f.core
+        .upsert_contact_group(crate::UpsertContactGroupInput {
+            id: None,
+            name: "Operations".into(),
+            member_contact_ids: None,
+        })
+        .unwrap();
+
+    let by_notes = f
+        .call(&mcp(), "contacts_search", json!({"query": "华东采购"}))
+        .unwrap();
+    assert_eq!(by_notes["contacts"].as_array().unwrap().len(), 1);
+    assert_eq!(by_notes["contacts"][0]["id"], contact.id);
+    assert_eq!(by_notes["contacts"][0]["displayName"], "张总");
+    assert_eq!(
+        by_notes["contacts"][0]["emails"][0]["address"],
+        "zhang@acme.test"
+    );
+    assert_eq!(by_notes["contacts"][0]["groupNames"], json!(["Finance"]));
+
+    let by_phone = f
+        .call(&mcp(), "contacts_search", json!({"query": "13800009999"}))
+        .unwrap();
+    assert_eq!(by_phone["contacts"].as_array().unwrap().len(), 1);
+    assert_eq!(by_phone["contacts"][0]["id"], contact.id);
+
+    let by_group = f
+        .call(
+            &mcp(),
+            "contacts_search",
+            json!({"groupId": group.id, "starredOnly": true}),
+        )
+        .unwrap();
+    assert_eq!(by_group["contacts"].as_array().unwrap().len(), 1);
+
+    let limited = f
+        .call(&mcp(), "contacts_search", json!({"limit": 1}))
+        .unwrap();
+    assert_eq!(limited["groups"].as_array().unwrap().len(), 1);
+
+    let bad_group = f
+        .call(&mcp(), "contacts_search", json!({"groupId": "   "}))
+        .unwrap_err();
+    assert_eq!(bad_group.code, ToolErrorCode::InvalidInput);
+
+    let no_accounts = with_grant(
+        mcp(),
+        Grant::new(AccountScope::Only(vec![]), [Action::MailRead]),
+    );
+    let restricted = f.call(&no_accounts, "contacts_search", json!({})).unwrap();
+    assert_eq!(restricted["contacts"].as_array().unwrap().len(), 0);
+    assert_eq!(restricted["groups"].as_array().unwrap().len(), 0);
+}

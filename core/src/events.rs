@@ -71,6 +71,10 @@ pub enum CoreEvent {
     /// Local planner items changed (by the UI, the agent, MCP or remote sync);
     /// open planner views refetch so agent writes become visible immediately.
     PlannerChanged(PlannerChanged),
+    /// Throttled progress of per-folder offline body downloads.
+    OfflineDownload(crate::mail::OfflineDownload),
+    /// Progress of a folder `.mbox` export or backup-to-local transfer.
+    FolderTransfer(crate::mail::FolderTransferProgress),
 }
 
 impl CoreEvent {
@@ -103,6 +107,8 @@ impl CoreEvent {
             Self::SettingsChanged(_) => "mailx://settings-changed",
             Self::PlannerReminder(_) => "mailx://planner-reminder",
             Self::PlannerChanged(_) => "mailx://planner-changed",
+            Self::OfflineDownload(_) => "mailx://offline-download",
+            Self::FolderTransfer(_) => "mailx://folder-transfer",
         }
     }
 }

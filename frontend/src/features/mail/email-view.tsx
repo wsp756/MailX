@@ -43,6 +43,7 @@ import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { ReaderTagChips } from './tag-badge'
 import { TagPickerDialog } from './tag-picker'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { canArchive } from './use-archive-email'
 import { canSnoozeEmail } from './use-snooze-email'
 import { useCloseOnEscape } from './use-close-on-escape'
@@ -82,6 +83,7 @@ export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open:
 
 export type EmailViewProps = {
   attachmentDisplay?: import('@/generated/accounts').AttachmentDisplay
+  attachmentPosition?: import('@/generated/accounts').AttachmentPosition
   client: MailxClient
   /** Marks the open message read or starred; the list shows it at once. */
   onFlag: (email: EmailSummary, flag: 'read' | 'starred', wanted: boolean) => void
@@ -115,9 +117,11 @@ export type EmailViewProps = {
   onToggleForceLight?: () => void
   /** External action-items state when the persistent parent shell owns the toolbar & ActionItemsSource. */
   externalActionItems?: EmailActionItemsState | null
-  /** Starts a reply, reply-all or forward of the open message (opens the composer window). */
+  /** Starts a reply, reply-all, forward or edit-as-new draft of the open message (opens the composer window). */
   /** `intent` carries a Shift-click (open the other way this once). */
   onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   /** Drops a local-only sent copy from this device after the user confirmed; the server is untouched. */
   onRemoveLocal?: (email: EmailSummary) => void
   /** Deletes a server email (to Trash, or for good after confirming), with undo. */
@@ -167,6 +171,7 @@ export function ActionItemsSource({ slot, client, email, summaryWorking }: {
 
 export function EmailView({
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   email,
   fallbackSummary = null,
   accounts,
@@ -184,6 +189,7 @@ export function EmailView({
   onClose,
   backButton,
   onRespond,
+  isOwnSender,
   onRemoveLocal,
   onDelete,
   onArchive,
@@ -224,6 +230,7 @@ export function EmailView({
   const { dark: bodyDark } = useBodyEnvironment(client)
 
   const displaySummary = email?.summary ?? fallbackSummary
+  const sentLike = displaySummary ? isSentLikeEmail(displaySummary, folders, isOwnSender) : false
   const open = Boolean(displaySummary) || loading || Boolean(error)
   useCloseOnEscape(open && !hidden && !hideToolbar, onClose)
 
@@ -312,6 +319,7 @@ export function EmailView({
         <BodyMenuActionsContext.Provider value={bodyMenuActions}>
           <EmailCardContent
             attachmentDisplay={attachmentDisplay}
+            attachmentPosition={attachmentPosition}
             summary={displaySummary}
             email={email}
             loading={loading}
@@ -331,6 +339,7 @@ export function EmailView({
             onAskAi={onAskAi}
             onOpenAiSettings={onOpenAiSettings}
             onRespond={onRespond}
+            isOwnSender={isOwnSender}
             onSnooze={onSnooze}
             onUnsnooze={onUnsnooze}
             weekStartsOn={weekStartsOn}
@@ -385,6 +394,7 @@ export function EmailView({
             onClose={onClose}
             backButton={backButton}
             onRespond={onRespond}
+            editAsNewProminent={sentLike}
             onRemoveLocal={onRemoveLocal && displaySummary ? () => setConfirmingRemoveTarget(displaySummary) : undefined}
             onDelete={onDelete}
             onArchive={onArchive}
@@ -469,6 +479,7 @@ export function EmailView({
 type CardContentProps = Pick<
   EmailViewProps,
   | 'attachmentDisplay'
+  | 'attachmentPosition'
   | 'accounts'
   | 'folders'
   | 'client'
@@ -482,6 +493,7 @@ type CardContentProps = Pick<
   | 'onAskAi'
   | 'onOpenAiSettings'
   | 'onRespond'
+  | 'isOwnSender'
   | 'onSnooze'
   | 'onUnsnooze'
   | 'weekStartsOn'
@@ -513,12 +525,14 @@ function EmailCardContent({
   onAskAi,
   onOpenAiSettings,
   onRespond,
+  isOwnSender,
   onSnooze,
   onUnsnooze,
   weekStartsOn,
   ...props
 }: CardContentProps) {
   useTranslation()
+  const editAsNew = isSentLikeEmail(summary, folders, isOwnSender)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const report = reportFailureTo(props.client)
@@ -534,7 +548,7 @@ function EmailCardContent({
   }, [summary.id])
 
   return (
-    <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 pt-1 pb-6">
+    <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pt-1 pb-6">
       <div className="flex w-full flex-col gap-3">
         <BlockedBannerSlot summary={summary} actions={props.addressActions} report={report} className="mx-0" />
         {error && <ErrorNotice message={error} />}
@@ -601,10 +615,14 @@ function EmailCardContent({
               addressActions={props.addressActions}
               onMailto={props.onMailto}
               setImageDetailsSlot={setImageDetailsSlot}
-              detailsExpanded
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
+              hideAttachmentButton={props.attachmentPosition === 'top'}
             />
+
+            {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="top" client={props.client} emailId={summary.id} attachments={attachments} />
+            )}
 
             <div className="flex flex-col gap-2 pb-1 text-sm">
               {aiSummary && (
@@ -657,7 +675,7 @@ function EmailCardContent({
                   if (decrypted) {
                     return (
                       <FailureBoundary area="openPgp" onFailure={report} resetKey={summary.id} fallback={() => body}>
-                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} forceLight={forceLight} />
+                        <DecryptedBody client={props.client} emailId={summary.id} sender={summary.from.address} message={decrypted} attachmentDisplay={props.attachmentDisplay} attachmentPosition={props.attachmentPosition} forceLight={forceLight} />
                       </FailureBoundary>
                     )
                   }
@@ -675,14 +693,15 @@ function EmailCardContent({
               </ImageDetailsSlot.Provider>
             </div>
 
-            {!decrypted && attachments.some((attachment) => !attachment.isInline) && (
-              <AttachmentList key={summary.id} mode={props.attachmentDisplay} client={props.client} emailId={summary.id} attachments={attachments} />
+            {props.attachmentPosition !== 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
+              <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="bottom" client={props.client} emailId={summary.id} attachments={attachments} />
             )}
 
             <CardQuickReplyBar
               variant="pills"
               recipientCount={recipientCount}
               onRespond={onRespond}
+              editAsNew={editAsNew}
             />
           </MessageCardSurface>
         </article>

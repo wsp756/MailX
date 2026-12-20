@@ -12,10 +12,12 @@ import {
   MailReply01Icon,
   MailReplyAll01Icon,
   MoreHorizontalIcon,
+  PencilEdit02Icon,
   RefreshIcon,
   StarIcon,
 } from '@hugeicons/core-free-icons'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
+import { isSentLikeEmail } from './edit-as-new'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type {
@@ -27,6 +29,8 @@ import type {
   Folder,
   MailTag,
   AttachmentDisplay,
+  AttachmentPosition,
+  ThreadExpand,
   ThreadOrder,
   WeekStartsOn,
 } from '@/generated/accounts'
@@ -46,7 +50,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { IconButton } from '@/components/icon-button'
 import { ProviderAuthHelp } from '@/features/accounts/provider-auth-help'
-import type { OpenIntent } from '@/features/outbox/use-compose'
+import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import { useDelayedFlag } from '@/hooks/use-delayed-flag'
 import type { MailxClient } from '@/lib/mailx-client'
 import { reportFailureTo } from '@/lib/report-failure'
@@ -74,12 +78,13 @@ import { RemoveLocalCopyDialog } from './email-view'
 import type { AddressActions } from './address-popover'
 import { BlockedBannerSlot } from './blocked-sender-banner'
 import { isSenderBlockedSafe } from './use-sender-rules'
-import { displayName, formatListTime, formatScheduledTime, threadSubject } from './format'
+import { displayName, formatFullTime, formatListTime, formatScheduledTime, threadSubject } from './format'
 import { ImageDetailsSlot } from './image-status'
 import { ReaderToolbar, type ReaderToolbarThreadControls } from './reader-toolbar'
 import { SnoozePickerDialog, SnoozePopover } from './snooze-picker'
 import { TagPickerDialog } from './tag-picker'
 import { SenderAvatar } from './sender-avatar'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { SummaryCard } from './summary/summary-panel'
 import type { EmailSummaryState } from './summary/use-email-summary'
 import { TranslationBar } from './translation/translation-bar'
@@ -111,6 +116,8 @@ export type ActiveCardBody = {
 export type ConversationViewProps = {
   page: ConversationPage
   entryId: string
+  /** Whether to anchor on `entryId` (e.g. search hit / notification) instead of the newest message when all messages are read. */
+  preferEntry?: boolean
   activeMessageId: string
   activeBody: ActiveCardBody
   identity: string
@@ -121,8 +128,11 @@ export type ConversationViewProps = {
   client: MailxClient
   downloadQueue: BodyDownloadQueue
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   /** Which end of the conversation shows the newest message. */
   threadOrder: ThreadOrder
+  /** Which messages expand automatically on initial open. */
+  threadExpand?: ThreadExpand
   onThreadOrderChange?: (order: ThreadOrder) => void
   hidden?: boolean
   /** Suppresses the internal toolbar when a persistent parent shell renders `ReaderToolbar`. */
@@ -144,6 +154,8 @@ export type ConversationViewProps = {
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead?: boolean | null
   onRespond: (emailId: string, kind: RespondKind, intent?: OpenIntent) => void
+  /** Whether the sender is one of the account's own addresses (sent-like "Edit as New"). */
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRemoveLocal?: (email: EmailSummary) => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -173,6 +185,7 @@ export type ConversationViewProps = {
 export function ConversationView({
   page,
   entryId,
+  preferEntry = true,
   activeMessageId,
   activeBody,
   identity,
@@ -183,7 +196,9 @@ export function ConversationView({
   client,
   downloadQueue,
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   threadOrder,
+  threadExpand = 'all',
   onThreadOrderChange,
   hidden = false,
   hideToolbar = false,
@@ -201,6 +216,7 @@ export function ConversationView({
   onMarkRead,
   autoMarkAsRead = true,
   onRespond,
+  isOwnSender,
   onDelete,
   onRemoveLocal,
   onArchive,
@@ -244,7 +260,7 @@ export function ConversationView({
       const valid = savedState.expandedIds.filter((id) => messages.some((m) => m.id === id))
       if (valid.length > 0) return valid
     }
-    return initialExpandedIds(messages, entryId)
+    return initialExpandedIds(messages, entryId, threadExpand, preferEntry)
   })
   const [showAllMiddle, setShowAllMiddle] = useState<boolean>(() => savedState?.showAllMiddle ?? false)
   const messageIdKey = messages.map((m) => m.id).join('|')
@@ -360,11 +376,11 @@ export function ConversationView({
     }
     // Newest-on-top already starts with the newest message in view.
     if (threadOrder === 'newestFirst') return
-    const target = initialScrollTarget(messages, expandedIds, entryId)
+    const target = initialScrollTarget(messages, expandedIds, entryId, preferEntry)
     if (!target) return
     pinnedTargetRef.current = target
     scrollCardToTop(target)
-  }, [entryId, expandedIds, messages, savedState, scrollCardToTop, threadOrder])
+  }, [entryId, expandedIds, messages, preferEntry, savedState, scrollCardToTop, threadOrder])
 
   // Keep the opening target in view while card bodies finish loading, giving way as
   // soon as the user takes over scrolling or clicking.
@@ -615,6 +631,7 @@ export function ConversationView({
           onRespond={(kind, intent) => {
             if (activeSummary) onRespond(activeSummary.id, kind, intent)
           }}
+          editAsNewProminent={activeSummary ? isSentLikeEmail(activeSummary, folders, isOwnSender) : false}
           onDelete={onDelete}
           onRemoveLocal={activeSummary && onRemoveLocal ? () => setConfirmRemoveLocal(activeSummary) : undefined}
           onArchive={activeArchivable ? onArchive : undefined}
@@ -743,6 +760,7 @@ export function ConversationView({
                 >
                   <ExpandedCard
                     attachmentDisplay={attachmentDisplay}
+                    attachmentPosition={attachmentPosition}
                     message={message}
                     mine={mine}
                     isActive={isActive}
@@ -792,6 +810,7 @@ export function ConversationView({
                     onMarkRead={onMarkRead}
                     autoMarkAsRead={autoMarkAsRead}
                     onRespond={(kind, intent) => onRespond(message.id, kind, intent)}
+                    isOwnSender={isOwnSender}
                     onDelete={onDelete}
                     onRequestRemoveLocal={onRemoveLocal ? () => setConfirmRemoveLocal(message) : undefined}
                     onArchive={onArchive}
@@ -885,7 +904,9 @@ function CollapsedRow({
   onExpand: (message: EmailSummary) => void
 }) {
   useTranslation()
-  const name = mine ? t('mail:threadMe') : displayName(message.from)
+  const contactDirectory = useContactDirectory()
+  const resolvedSender = mine ? message.from : withContactName(contactDirectory, message.from)
+  const name = mine ? t('mail:threadMe') : displayName(resolvedSender)
   const time = formatListTime(message.receivedAt)
   const known = message.bodyState === 'ready' || message.previewState === 'ready'
   const preview = (known ? message.preview : '') || message.subject || t('mail:noSubject')
@@ -897,11 +918,17 @@ function CollapsedRow({
       aria-label={t(message.isRead ? 'mail:threadRowLabel' : 'mail:threadRowLabelUnread', { name, time, preview })}
       onClick={() => onExpand(message)}
     >
-      <SenderAvatar sender={message.from} accountId={message.accountId} size="default" />
+      <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-      <time dateTime={message.receivedAt} className="shrink-0 text-xs text-muted-foreground">{time}</time>
+      <time
+        dateTime={message.receivedAt}
+        title={formatFullTime(message.receivedAt)}
+        className="shrink-0 text-xs text-muted-foreground"
+      >
+        {time}
+      </time>
       <span aria-hidden className={cn('size-2 shrink-0 rounded-full', !message.isRead && 'bg-blue-500 dark:bg-blue-400')} />
     </button>
   )
@@ -909,6 +936,7 @@ function CollapsedRow({
 
 function ExpandedCard({
   attachmentDisplay,
+  attachmentPosition = 'bottom',
   message,
   mine,
   isActive,
@@ -939,6 +967,7 @@ function ExpandedCard({
   onMarkRead,
   autoMarkAsRead,
   onRespond,
+  isOwnSender,
   onDelete,
   onRequestRemoveLocal,
   onArchive,
@@ -964,6 +993,7 @@ function ExpandedCard({
   isLastExpanded: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
+  attachmentPosition?: AttachmentPosition
   identity: string
   providerId: string | null
   accounts?: Account[]
@@ -989,6 +1019,7 @@ function ExpandedCard({
   onMarkRead: (email: EmailSummary) => void
   autoMarkAsRead: boolean | null
   onRespond: (kind: RespondKind, intent?: OpenIntent) => void
+  isOwnSender?: (email: EmailSummary) => boolean
   onDelete?: (email: EmailSummary) => void
   onRequestRemoveLocal?: () => void
   onArchive?: (email: EmailSummary, archive: boolean) => void
@@ -1213,7 +1244,7 @@ function ExpandedCard({
         client={client}
         report={report}
         mine={mine}
-        timeFormat="list"
+        timeFormat="full"
         showInlineStar
         showCardTags
         accounts={accounts}
@@ -1233,6 +1264,7 @@ function ExpandedCard({
           else onCollapse()
         }}
         setImageDetailsSlot={setImageDetailsSlot}
+        hideAttachmentButton={attachmentPosition === 'top'}
         trailingActions={(
           <>
             <IconButton
@@ -1254,17 +1286,21 @@ function ExpandedCard({
                 <HugeiconsIcon icon={MoreHorizontalIcon} />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => onRespond('reply')}>
+                <DropdownMenuItem onClick={(event) => onRespond('reply', openIntent(event))}>
                   <HugeiconsIcon icon={MailReply01Icon} />
                   {t('mail:reply')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('replyAll')}>
+                <DropdownMenuItem onClick={(event) => onRespond('replyAll', openIntent(event))}>
                   <HugeiconsIcon icon={MailReplyAll01Icon} />
                   {t('mail:replyAll')}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => onRespond('forward')}>
+                <DropdownMenuItem onClick={(event) => onRespond('forward', openIntent(event))}>
                   <HugeiconsIcon icon={Forward01Icon} />
                   {t('mail:forward')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={(event) => onRespond('editAsNew', openIntent(event))}>
+                  <HugeiconsIcon icon={PencilEdit02Icon} />
+                  {t('mail:editAsNew')}
                 </DropdownMenuItem>
                 {!localOnly && (
                   <>
@@ -1319,6 +1355,9 @@ function ExpandedCard({
       <div className="flex flex-col gap-2 pb-1 text-sm">
         <BlockedBannerSlot summary={summary} actions={addressActions} report={report} className="mt-0" />
         {detailError && email && <div className="px-4"><ErrorNotice message={detailError} /></div>}
+        {attachmentPosition === 'top' && email && email.attachments.some((attachment) => !attachment.isInline) && (
+          <AttachmentList mode={attachmentDisplay} position="top" client={client} emailId={summary.id} attachments={email.attachments} />
+        )}
         {isActive && aiSummary && (
           <div className="px-4 empty:hidden">
             <FailureBoundary area="summary" onFailure={report} resetKey={summary.id}>
@@ -1386,14 +1425,15 @@ function ExpandedCard({
         </ImageDetailsSlot.Provider>
       </div>
 
-      {email && email.attachments.some((attachment) => !attachment.isInline) && (
-        <AttachmentList mode={attachmentDisplay} client={client} emailId={summary.id} attachments={email.attachments} />
+      {attachmentPosition !== 'top' && email && email.attachments.some((attachment) => !attachment.isInline) && (
+        <AttachmentList mode={attachmentDisplay} position="bottom" client={client} emailId={summary.id} attachments={email.attachments} />
       )}
 
       <CardQuickReplyBar
         variant={isLastExpanded ? 'pills' : 'icons'}
         recipientCount={recipientCount}
         onRespond={onRespond}
+        editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
       />
     </article>
   )

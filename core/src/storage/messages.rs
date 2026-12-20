@@ -242,6 +242,7 @@ impl Storage {
     /// Every selectable folder on the current source that participates in
     /// automatic background sync, with a stable order so a busy account still
     /// gives each folder one bounded attempt per round.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn sync_folders(
         &self,
         account_id: &str,
@@ -267,13 +268,13 @@ impl Storage {
         if !capabilities.supports_sync {
             return Ok(Vec::new());
         }
-        let mirror_sql = super::folders::virtual_mirror_folder_sql!("f");
+        let on_demand_sql = super::folders::on_demand_sync_folder_sql!("f");
         if requested_ids.is_empty() {
             let mut statement = self.db.prepare(&format!(
                 "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
                  AND f.selectable = 1 AND f.origin = 'remote'
-                 AND NOT {mirror_sql}
+                 AND NOT {on_demand_sql}
                  ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
             ))?;
             Ok(statement
@@ -287,7 +288,7 @@ impl Storage {
                 "SELECT f.id, f.remote_name FROM folders f JOIN accounts a ON a.id = f.account_id
                  WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2 AND a.mailbox_source_id = ?2
                  AND f.selectable = 1 AND f.origin = 'remote'
-                 AND (NOT {mirror_sql} OR f.id IN (SELECT value FROM json_each(?3)))
+                 AND (NOT {on_demand_sql} OR f.id IN (SELECT value FROM json_each(?3)))
                  ORDER BY (f.role = 'inbox') DESC, f.remote_name, f.id"
             ))?;
             Ok(statement
@@ -299,8 +300,8 @@ impl Storage {
     }
 
     /// Returns the owning account id when `folder_id` is a selectable remote
-    /// virtual mirror folder (`\Flagged`, `\Starred`, `\Important`) that syncs
-    /// on demand when opened directly.
+    /// folder synced on demand when opened directly (either a virtual mirror
+    /// folder `\Flagged`/`\Starred`/`\Important` or a user-paused folder).
     pub(crate) fn on_demand_mirror_folder_account(
         &self,
         folder_id: &str,
@@ -313,14 +314,15 @@ impl Storage {
                  JOIN accounts a ON a.id = f.account_id AND a.mailbox_source_id = f.mailbox_source_id
                  WHERE f.id = ?1 AND f.selectable = 1 AND f.origin = 'remote'
                    AND {}",
-                super::folders::virtual_mirror_folder_sql!("f")
+                super::folders::on_demand_sync_folder_sql!("f")
             ))?
             .query_row([folder_id], |row| row.get(0))
             .optional()?)
     }
 
-    /// All selectable remote virtual mirror folder ids on `(account_id, source)`
-    /// so `SyncManager` preserves their `FolderSyncState` across quiet rounds.
+    /// All selectable remote on-demand folder ids (virtual mirrors and
+    /// user-paused folders) on `(account_id, source)` so `SyncManager` preserves
+    /// their `FolderSyncState` across quiet rounds.
     pub(crate) fn on_demand_mirror_folder_ids(
         &self,
         account_id: &str,
@@ -333,7 +335,7 @@ impl Storage {
              WHERE f.account_id = ?1 AND f.mailbox_source_id = ?2
                AND f.selectable = 1 AND f.origin = 'remote'
                AND {}",
-            super::folders::virtual_mirror_folder_sql!("f")
+            super::folders::on_demand_sync_folder_sql!("f")
         ))?;
         Ok(statement
             .query_map(params![account_id, source], |row| row.get(0))?
@@ -1000,6 +1002,11 @@ impl Storage {
         } else {
             self.has_pending_deletions()?
         };
+        let own_addresses = if query.correspondent_addresses.is_empty() {
+            Vec::new()
+        } else {
+            self.own_addresses(query.account_ids.as_deref())?
+        };
         let code_cutoff = verification_code_cutoff();
         let (base_content, local_content, terms, snooze_scope, blocked_scope) = content_filters(
             query,
@@ -1007,6 +1014,7 @@ impl Storage {
             &code_cutoff,
             &overlapping_accounts,
             has_deletions,
+            &own_addresses,
         )?;
         if scoped_folders.is_empty() {
             return Ok(EmailPage {
@@ -1533,6 +1541,11 @@ impl Storage {
         } else {
             self.has_pending_deletions()?
         };
+        let own_addresses = if query.correspondent_addresses.is_empty() {
+            Vec::new()
+        } else {
+            self.own_addresses(query.account_ids.as_deref())?
+        };
         let code_cutoff = verification_code_cutoff();
         let (base_content, local_content, _, snooze_scope, blocked_scope) = content_filters(
             query,
@@ -1540,6 +1553,7 @@ impl Storage {
             &code_cutoff,
             &overlapping_accounts,
             has_deletions,
+            &own_addresses,
         )?;
         if scoped_folders.is_empty() {
             return Ok(EmailSelection {
@@ -1902,7 +1916,7 @@ impl Storage {
                          AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                          AND NOT {}
                          AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-                    super::folders::virtual_mirror_folder_sql!("f")
+                    super::folders::on_demand_sync_folder_sql!("f")
                 ),
                 [&own.account_id],
                 |row| row.get(0),
@@ -2027,7 +2041,7 @@ impl Storage {
                          AND COALESCE(f.role, '') NOT IN ('junk', 'trash')
                          AND NOT {}
                          AND (c.folder_id IS NULL OR c.window_capped = 1 OR c.backfill_done = 0))",
-                    super::folders::virtual_mirror_folder_sql!("f")
+                    super::folders::on_demand_sync_folder_sql!("f")
                 ),
                 [&own.account_id],
                 |row| row.get(0),
@@ -2666,6 +2680,7 @@ fn grouping(query: &EmailListQuery) -> bool {
     query.group_senders
         && query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && !matches!(query.snooze, Some(SnoozeScope::Only))
         && !matches!(query.blocked, Some(BlockedScope::Only))
 }
@@ -2709,6 +2724,7 @@ const MAX_PER_FOLDER_PARAMS: usize = 16_000;
 fn per_folder_ok(query: &EmailListQuery, folders: usize, extra_values: usize) -> bool {
     query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && query.tag_id.is_none()
         && folders <= MAX_PER_FOLDER_ARMS
         && folders * (extra_values + 2) <= MAX_PER_FOLDER_PARAMS
@@ -2739,6 +2755,7 @@ fn content_filters(
     code_cutoff: &str,
     overlapping_accounts: &[String],
     has_deletions: bool,
+    own_addresses: &[String],
 ) -> Result<
     (
         ScopeFilter,
@@ -2826,6 +2843,43 @@ fn content_filters(
                 sender_name_key.clone(),
             );
         }
+    }
+    if !query.correspondent_addresses.is_empty() {
+        let addrs_json = serde_json::to_string(&query.correspondent_addresses)
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let own_json =
+            serde_json::to_string(own_addresses).map_err(|_| AppError::new(ErrorCode::Internal))?;
+        filter.clauses.push(
+            "m.id IN (
+                SELECT m2.id FROM messages m2
+                 WHERE lower(m2.from_address) IN (SELECT value FROM json_each(?))
+                UNION
+                SELECT m3.id FROM messages m3
+                 WHERE m3.folder_id IN (SELECT id FROM folders WHERE role = 'sent')
+                   AND (
+                     EXISTS (SELECT 1 FROM json_each(m3.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                     OR EXISTS (SELECT 1 FROM json_each(m3.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                   )
+                UNION
+                SELECT m4.id FROM messages m4
+                 WHERE lower(m4.from_address) IN (SELECT value FROM json_each(?))
+                   AND (
+                     EXISTS (SELECT 1 FROM json_each(m4.to_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                     OR EXISTS (SELECT 1 FROM json_each(m4.cc_addresses) j WHERE lower(json_extract(j.value, '$.address')) IN (SELECT value FROM json_each(?)))
+                   )
+            )"
+            .into(),
+        );
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(own_json.into());
+        filter.values.push(addrs_json.clone().into());
+        filter.values.push(addrs_json.clone().into());
+        local.add(
+            "EXISTS (SELECT 1 FROM json_each(o.envelope, '$.recipients') j WHERE j.key < COALESCE(json_extract(o.envelope, '$.explicitRecipientCount'), json_array_length(o.envelope, '$.recipients')) AND lower(j.value) IN (SELECT value FROM json_each(?)))",
+            addrs_json,
+        );
     }
     if let Some(category) = query.category {
         filter.add(
@@ -2999,6 +3053,7 @@ fn is_focused_main(
         && query.category.is_none()
         && query.text.is_none()
         && query.from_address.is_none()
+        && query.correspondent_addresses.is_empty()
         && query.received_after.is_none()
         && query.received_before.is_none()
         && query.priority != Some(true)

@@ -7,6 +7,7 @@ import { MailxClientError } from '@/lib/mailx-client'
 import { Toaster } from '@/components/ui/toast'
 import { withTitleBar } from '@/test/title-bar'
 import { createBodyDownloadQueue } from './body-download-queue'
+import { formatFullTime, formatListTime } from './format'
 import { Workbench } from './workbench'
 
 const account = exampleAccount({ emailAddress: 'Work@Example.com' })
@@ -691,5 +692,76 @@ describe('conversation reader', () => {
     })
     expect(await screen.findByText('正文 b2')).toBeInTheDocument()
     expect(screen.getByRole('toolbar', { name: '邮件操作' })).toBe(toolbarBefore)
+  })
+
+  it('expands only unread messages when threadExpand is unreadAndLatest, and only the newest/entry message when all are read', async () => {
+    const unreadThread = [
+      email('m1', 8, { isRead: true }),
+      email('m2', 9, { from: mine, subject: 'Re: 团建地点', isRead: false }),
+      email('m3', 10, { isRead: false }),
+    ]
+    const unreadClient = setup(unreadThread, unreadThread[2])
+    const snapshot = await unreadClient.getSettings()
+    await unreadClient.updateSettings({
+      appearance: { ...snapshot.settings.appearance, threadExpand: 'unreadAndLatest' },
+    })
+
+    const { unmount } = render(<>{withTitleBar(<Workbench client={unreadClient} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(await screen.findByText('正文 m2')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m1')).not.toBeInTheDocument()
+    expect(collapsedRows('m1')).toHaveLength(1)
+
+    unmount()
+
+    const allReadThread = [email('m1', 8), email('m2', 9), email('m3', 10)]
+    const readClient = setup(allReadThread, allReadThread[2])
+    const readSnapshot = await readClient.getSettings()
+    await readClient.updateSettings({
+      appearance: { ...readSnapshot.settings.appearance, threadExpand: 'unreadAndLatest' },
+    })
+
+    render(<>{withTitleBar(<Workbench client={readClient} />)}<Toaster /></>)
+    const readList = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(readList).getAllByRole('listitem')[0])
+
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m1')).not.toBeInTheDocument()
+    expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
+    expect(collapsedRows('m1')).toHaveLength(1)
+    expect(collapsedRows('m2')).toHaveLength(1)
+  })
+
+  it('expands the newest message and shows full timestamps on expanded cards when opening a read thread from an older folder entry', async () => {
+    const thread = [
+      email('m1', 8),
+      email('m2', 9),
+      email('m3', 10, { folderId: 'sent', from: mine, subject: 'Re: 团建地点' }),
+    ]
+    // List row in Inbox points to m2 (e.g. newest reply m3 lives in Sent).
+    const client = setup(thread, thread[1])
+    const snapshot = await client.getSettings()
+    await client.updateSettings({
+      appearance: { ...snapshot.settings.appearance, threadExpand: 'unreadAndLatest' },
+    })
+
+    render(<>{withTitleBar(<Workbench client={client} />)}<Toaster /></>)
+    const list = await screen.findByRole('list', { name: '邮件列表' })
+    await userEvent.click(within(list).getAllByRole('listitem')[0])
+
+    expect(await screen.findByText('正文 m3')).toBeInTheDocument()
+    expect(screen.queryByText('正文 m1')).not.toBeInTheDocument()
+    expect(screen.queryByText('正文 m2')).not.toBeInTheDocument()
+
+    // Expanded card displays the full timestamp.
+    expect(screen.getByText(formatFullTime(thread[2].receivedAt))).toBeInTheDocument()
+
+    // Collapsed rows keep the compact list timestamp with a full-timestamp tooltip.
+    const rowM1 = collapsedRows('m1')[0]
+    const timeM1 = within(rowM1).getByText(formatListTime(thread[0].receivedAt))
+    expect(timeM1).toHaveAttribute('title', formatFullTime(thread[0].receivedAt))
   })
 })

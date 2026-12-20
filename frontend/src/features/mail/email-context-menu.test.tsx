@@ -50,18 +50,18 @@ const kinds = (groups: ReturnType<typeof emailMenuActions>) => groups.map((group
 describe('emailMenuActions', () => {
   it('offers every action for inbox mail, in groups', () => {
     expect(kinds(emailMenuActions(email('a'), everything()))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['unread', 'star'], ['archive'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['unread', 'star'], ['archive'], ['delete'],
     ])
   })
 
   it('offers moving next to archive, and moving back to the inbox only where it applies', () => {
     const callbacks = { ...everything(), canMove: () => true }
     expect(kinds(emailMenuActions(email('a'), callbacks))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['unread', 'star'], ['archive', 'move'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['unread', 'star'], ['archive', 'move'], ['delete'],
     ])
     const inTrash = { ...callbacks, canArchive: () => false, canMoveToInbox: () => true }
     const groups = emailMenuActions(email('a', { folderId: 'trash' }), inTrash)
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['unread', 'star'], ['moveToInbox', 'move'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['unread', 'star'], ['moveToInbox', 'move'], ['delete']])
     groups[3][0].run()
     expect(inTrash.onMoveToInbox).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }))
     // A local sent copy has no server message to move.
@@ -88,18 +88,18 @@ describe('emailMenuActions', () => {
 
   it('follows the read, star and archive state', () => {
     const groups = emailMenuActions(email('a', { isRead: false, isStarred: true, archived: true }), everything())
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['read', 'unstar'], ['unarchive'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['read', 'unstar'], ['unarchive'], ['delete']])
     expect(groups.at(-1)![0].destructive).toBe(true)
   })
 
   it('drops archive where the folder cannot archive locally', () => {
     const groups = emailMenuActions(email('a'), { ...everything(), canArchive: () => false })
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['unread', 'star'], ['delete']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['unread', 'star'], ['delete']])
   })
 
   it('offers only open, respond and removal for a local-only copy', () => {
     const groups = emailMenuActions(email('a', { localOnly: true }), everything())
-    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['removeLocal']])
+    expect(kinds(groups)).toEqual([['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['removeLocal']])
     expect(groups.at(-1)![0]).toMatchObject({ label: 'mail:removeLocalCopy', destructive: true })
   })
 
@@ -130,7 +130,7 @@ describe('the contact items of the menu', () => {
 
   it('offers viewing and grouping a sender, between respond and flags', () => {
     expect(kinds(emailMenuActions(email('a'), { ...everything(), ...contactCallbacks() }))).toEqual([
-      ['open'], ['reply', 'replyAll', 'forward', 'editAgain'], ['viewContact', 'aggregate'], ['unread', 'star'], ['archive'], ['delete'],
+      ['open'], ['reply', 'replyAll', 'forward', 'editAgain', 'editAsNew'], ['viewContact', 'aggregate'], ['unread', 'star'], ['archive'], ['delete'],
     ])
   })
 

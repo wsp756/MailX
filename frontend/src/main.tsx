@@ -5,10 +5,10 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { host, isMac, os } from './lib/host'
-import { applyAppearance, cachedAppearance } from './lib/appearance'
+import { applyAppearance, cachedAppearance, installCrossTabAppearanceSync } from './lib/appearance'
 import { installBrowserDefaultGuards } from './lib/browser-defaults'
 import { installWindowActivityTracking } from './lib/window-activity'
-import { initializeLanguage } from './i18n/locale'
+import { initializeLanguage, installCrossTabLanguageSync } from './i18n/locale'
 
 // Apply the last known appearance before the first paint to avoid a flash;
 // the core's settings replace it once IPC answers.
@@ -26,6 +26,10 @@ if (host === 'desktop') document.documentElement.setAttribute('data-os', os)
 // idle inbox does not keep a WebKit core busy (Linux issue #558).
 installWindowActivityTracking()
 initializeLanguage()
+if (host === 'browser') {
+  installCrossTabAppearanceSync()
+  installCrossTabLanguageSync()
+}
 
 // A packaged app should not act like a browser tab. Development builds keep
 // reload and the inspector for working on the UI.

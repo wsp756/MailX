@@ -1,7 +1,8 @@
-import { act, render, screen, waitFor, within } from '@/test/render'
+import { act, fireEvent, render, screen, waitFor, within } from '@/test/render'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { exampleAccount, exampleFolderSyncState, exampleSyncState, testClient } from '@/features/accounts/test-fixtures'
 import { Workbench } from '@/features/mail/workbench'
 import type { Draft, DraftChanged, DraftSummary, EmailDetail, EmailSummary, Folder, OutboxChanged, OutboxItem } from '@/generated/accounts'
@@ -75,7 +76,7 @@ function setup(options: { drafts?: Draft[]; outbox?: OutboxItem[]; defaultAccoun
     client.listEmails.mockResolvedValue({ items: [secondMail, mail], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } })
     client.getEmail.mockImplementation(async (id) => id === secondMail.id ? { ...detail, summary: secondMail } : detail)
   }
-  render(withTitleBar(<><Toaster /><Workbench client={client} /></>))
+  render(withTitleBar(<TooltipProvider><Toaster /><Workbench client={client} /></TooltipProvider>))
   return { client, listeners, outbox, drafts, emitDraft: (change: DraftChanged) => draftListeners.forEach((listener) => listener(change)) }
 }
 
@@ -145,6 +146,20 @@ describe('compose entry points', () => {
     await screen.findByRole('heading', { level: 2, name: '季度计划' })
     await userEvent.click(screen.getByRole('button', { name: label }))
     await waitFor(() => expect(client.createDraftFrom).toHaveBeenCalledWith({ emailId: 'mail-1', kind, clientMutationId: expect.any(String) }))
+    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222', true))
+  })
+
+  it('the reader more menu edits the open message as a brand-new mail', async () => {
+    const { client } = setup()
+    await userEvent.click(await row('邮件列表'))
+    await screen.findByRole('heading', { level: 2, name: '季度计划' })
+    await screen.findByText('正文')
+    const toolbar = screen.getByRole('toolbar', { name: '邮件操作' })
+    // jsdom has no layout, so pointerdown is claimed by the panel resize handle;
+    // fireEvent.click opens Base UI menus (see workbench-conversation.test.tsx).
+    fireEvent.click(within(toolbar).getByRole('button', { name: '更多操作' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    await waitFor(() => expect(client.createDraftFrom).toHaveBeenCalledWith({ emailId: 'mail-1', kind: 'new', clientMutationId: expect.any(String) }))
     await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222', true))
   })
 
@@ -306,7 +321,7 @@ describe('outbox items', () => {
     expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '撤销' }))
     await waitFor(() => expect(client.cancelOutbox).toHaveBeenCalledWith('out-1'))
-    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1'))
+    await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('draft-1', false))
   })
 
   it('queued with a scheduled retry offers 立即重试', async () => {
@@ -315,6 +330,22 @@ describe('outbox items', () => {
     expect(screen.getByText(/无法连接发信服务器/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '立即重试' }))
     await waitFor(() => expect(client.retryOutboxNow).toHaveBeenCalledWith('out-1'))
+  })
+
+  it('queued but held for sign-in shows why in the list and the detail instead of a send time', async () => {
+    const reason = '邮箱登录已过期，请在账号设置中重新登录，之后会自动继续发送'
+    await openOutbox(item({
+      scheduledAt: '2026-10-23T12:00:10.000Z',
+      error: { reason: 'authorizationRequired', smtpCode: null, text: null, rejected: [] },
+    }))
+    const listed = screen.getByTitle(reason)
+    expect(listed).toHaveTextContent('等待发送')
+    expect(listed).toHaveClass('text-amber-600')
+    expect(screen.getByText(reason)).toBeInTheDocument()
+    expect(screen.queryByText(/预计发送时间|将在 .* 自动发出/)).not.toBeInTheDocument()
+    expect(screen.queryByText('定时发送')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即发送' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '立即重试' })).not.toBeInTheDocument()
   })
 
   it('failed: shows rejected recipients and the Chinese reason, and 编辑并重新发送 opens the draft', async () => {

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   ArrowDown01Icon,
@@ -29,9 +30,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { normalizeContactAddress, useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { useAssistantUsable } from '@/features/ai/use-assistant-usable'
+import { contactKeys } from '@/lib/query-client'
 import { effectiveNotificationScope } from '@/features/notifications/defaults'
 import { openIntent, type OpenIntent } from '@/features/outbox/use-compose'
 import {
@@ -47,7 +51,6 @@ import { reportFailureTo } from '@/lib/report-failure'
 import { cn } from '@/lib/utils'
 import { sanitizeDraftRecipient } from './mailto'
 import { SenderAvatar } from './sender-avatar'
-import { withContactName, type ContactNameResolver } from './contact-name-context'
 
 export type AddressActions = {
   onComposeTo?: (recipient: MailAddress, intent?: OpenIntent, accountId?: string) => void
@@ -91,7 +94,9 @@ export function PlainAddress({
   if (label !== undefined) {
     return (
       <span className={cn('select-text', className)} title={title || undefined}>
-        {label}
+        {showAngleAddress && trimmedAddress && !label.includes(trimmedAddress)
+          ? `${label} <${trimmedAddress}>`
+          : label}
       </span>
     )
   }
@@ -151,6 +156,7 @@ export function AddressChip({
   accountId,
   address,
   label,
+  originalName,
   variant = 'inline',
   align = 'start',
   actions,
@@ -162,6 +168,8 @@ export function AddressChip({
   address: MailAddress
   /** Optional display label override (e.g. `我` in thread card headers). */
   label?: string
+  /** The display name exactly as it appeared in the mail header, before any local contact override. */
+  originalName?: string | null
   variant?: 'sender' | 'inline'
   align?: 'start' | 'end'
   actions?: AddressActions
@@ -171,27 +179,36 @@ export function AddressChip({
   useTranslation()
   const [open, setOpen] = useState(false)
   const trimmedAddress = address.address.trim()
-  const title = formattedAddress(address)
 
   if (!trimmedAddress) {
     return <PlainAddress address={address} label={label} className={className} />
   }
 
   const name = address.name?.trim()
+  const hasDistinctName = Boolean(name && name.toLowerCase() !== trimmedAddress.toLowerCase())
+  const title = hasDistinctName ? formattedAddress(address) : trimmedAddress
+  const wrapClass = 'break-words [overflow-wrap:anywhere]'
   const triggerContent = variant === 'sender'
     ? label !== undefined
       ? (
-        <span className="truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
-          {label}
-        </span>
+        <>
+          <span className="min-w-0 truncate font-bold text-foreground transition-colors group-hover/address:text-blue-600 group-data-popup-open/address:text-blue-600 dark:group-hover/address:text-blue-400 dark:group-data-popup-open/address:text-blue-400">
+            {label}
+          </span>
+          {!label.includes(trimmedAddress) && (
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+              {trimmedAddress}
+            </span>
+          )}
+        </>
       )
-      : name
+      : hasDistinctName
         ? (
           <>
-            <span className="max-w-full shrink-0 truncate font-bold text-foreground">
+            <span className="min-w-0 truncate font-bold text-foreground">
               {name}
             </span>
-            <span className="ml-1.5 min-w-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
+            <span className="ml-1.5 max-w-full shrink-0 truncate font-normal text-blue-600 decoration-blue-600/70 underline-offset-3 group-hover/address:underline group-data-popup-open/address:underline dark:text-blue-400 dark:decoration-blue-400/70">
               {trimmedAddress}
             </span>
           </>
@@ -203,14 +220,14 @@ export function AddressChip({
         )
     : label !== undefined
       ? <span className="break-words font-semibold">{label}</span>
-      : name
+      : hasDistinctName
         ? (
-          <span className="break-words">
+          <span className={wrapClass}>
             <span className="font-semibold">{name}</span>
             <span className="font-normal"> &lt;{trimmedAddress}&gt;</span>
           </span>
         )
-        : <span className="break-words">{trimmedAddress}</span>
+        : <span className={wrapClass}>{trimmedAddress}</span>
 
   return (
     <Popover
@@ -245,6 +262,7 @@ export function AddressChip({
             client={client}
             accountId={accountId}
             address={address}
+            originalName={originalName}
             actions={actions}
             onClose={() => setOpen(false)}
           />
@@ -258,21 +276,40 @@ function AddressPopoverBody({
   client,
   accountId,
   address,
+  originalName,
   actions,
   onClose,
 }: {
   client: MailxClient
   accountId: string
   address: MailAddress
+  originalName?: string | null
   actions?: AddressActions
   onClose: () => void
 }) {
   useTranslation()
+  const queryClient = useQueryClient()
   const [copied, setCopied] = useState(false)
+  const [editingContact, setEditingContact] = useState<'create' | 'rename' | null>(null)
+  const [contactNameDraft, setContactNameDraft] = useState('')
+  const [savingContact, setSavingContact] = useState(false)
   const settings = useSettings(client)
   const updateNotifications = useUpdateNotifications(client)
   const updateAssistant = useUpdateAssistant(client)
   const assistant = useAssistantUsable(client)
+  const contactsQuery = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
+  })
+  const canonical = address.address.trim()
+  const canonicalLower = canonical.toLowerCase()
+  const resolvedContact = (() => {
+    for (const contact of contactsQuery.data ?? []) {
+      const email = contact.emails.find((entry) => normalizeContactAddress(entry.address) === canonicalLower)
+      if (email) return { contact, email }
+    }
+    return null
+  })()
 
   useEffect(() => {
     if (!copied) return
@@ -280,9 +317,8 @@ function AddressPopoverBody({
     return () => window.clearTimeout(timer)
   }, [copied])
 
-  const canonical = address.address.trim()
-  const canonicalLower = canonical.toLowerCase()
   const name = address.name?.trim() || null
+  const savedName = resolvedContact?.contact.displayName ?? null
   const draftRecipient = sanitizeDraftRecipient(address)
   const canCompose = Boolean(actions?.onComposeTo && draftRecipient)
   const viewingAddr = typeof actions?.viewingContact === 'string'
@@ -291,7 +327,7 @@ function AddressPopoverBody({
   const viewingSender = typeof actions?.viewingContact === 'object' && actions.viewingContact !== null
     ? (actions.viewingContact.senderName?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null)
     : null
-  const currentSenderKey = name?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
+  const currentSenderKey = (originalName?.trim() || name)?.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, '').replace(/[A-Z]/g, (ch) => ch.toLowerCase()) || null
   const sameViewedContact = viewingAddr !== null
     && canonicalLower === viewingAddr
     && (viewingSender === null || viewingSender === currentSenderKey)
@@ -390,22 +426,91 @@ function AddressPopoverBody({
     )
   }
 
+  const beginCreateContact = () => {
+    setContactNameDraft(originalName?.trim() || name || canonicalLower.split('@')[0] || canonicalLower)
+    setEditingContact('create')
+  }
+
+  const beginRenameContact = () => {
+    setContactNameDraft(resolvedContact?.contact.displayName ?? '')
+    setEditingContact('rename')
+  }
+
+  const submitContact = () => {
+    if (savingContact || !editingContact) return
+    const displayName = contactNameDraft.trim()
+    if (!displayName) return
+    const request = editingContact === 'rename' && resolvedContact
+      ? {
+          id: resolvedContact.contact.id,
+          displayName,
+          emails: resolvedContact.contact.emails.map((email) => ({ address: email.address, label: email.label, isPrimary: email.isPrimary })),
+          company: resolvedContact.contact.company,
+          title: resolvedContact.contact.title,
+          phone: resolvedContact.contact.phone,
+          notes: resolvedContact.contact.notes,
+          isStarred: resolvedContact.contact.isStarred,
+          groupIds: resolvedContact.contact.groupIds,
+        }
+      : {
+          displayName,
+          emails: [{ address: canonicalLower, label: '', isPrimary: true }],
+          company: '',
+          title: '',
+          phone: '',
+          notes: '',
+          isStarred: false,
+          groupIds: [] as string[],
+        }
+    setSavingContact(true)
+    void client.upsertContact(request).then(
+      () => {
+        setSavingContact(false)
+        setEditingContact(null)
+        toast.success(t('mail:addressCardSaved'))
+        void queryClient.invalidateQueries({ queryKey: contactKeys.list() })
+      },
+      (error) => {
+        setSavingContact(false)
+        toast.error(t('mail:addressCardSaveFailed'), { description: errorText(error) })
+      },
+    )
+  }
+
+  const headingName = savedName ?? name
+  const headerOriginal = originalName?.trim() || null
+  const showOriginalName = Boolean(resolvedContact && headerOriginal && headerOriginal !== savedName)
+  const orgLine = [resolvedContact?.contact.company.trim(), resolvedContact?.contact.title.trim()]
+    .filter(Boolean)
+    .join(' · ')
+  const contactNotes = resolvedContact?.contact.notes.trim() || null
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2.5 px-1 pt-0.5">
         <SenderAvatar sender={address} accountId={accountId} size="lg" />
         <div className="min-w-0 flex-1">
-          {name && (
-            <div className="truncate text-sm font-semibold text-foreground select-text" title={name}>
-              {name}
+          {headingName && (
+            <div className="truncate text-sm font-semibold text-foreground select-text" title={headingName}>
+              {headingName}
             </div>
           )}
           <div
-            className={cn('truncate text-xs select-text', name ? 'text-muted-foreground' : 'font-semibold text-foreground')}
+            className={cn('truncate text-xs select-text', headingName ? 'text-muted-foreground' : 'font-semibold text-foreground')}
             title={canonical}
           >
             {canonical}
           </div>
+          {showOriginalName && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={headerOriginal ?? undefined}>
+              {t('mail:addressCardOriginalName', { name: headerOriginal })}
+            </div>
+          )}
+          {orgLine && (
+            <div className="truncate text-[11px] text-muted-foreground select-text" title={orgLine}>
+              {orgLine}
+            </div>
+          )}
           {canChangeCategory && categoryInfo && (
             <div className="mt-1">
               <DropdownMenu>
@@ -480,6 +585,54 @@ function AddressPopoverBody({
         </Button>
       </div>
 
+      {contactNotes && !editingContact && (
+        <p className="line-clamp-3 px-1 text-xs whitespace-pre-wrap text-muted-foreground select-text">
+          {contactNotes}
+        </p>
+      )}
+
+      {editingContact ? (
+        <form
+          className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submitContact()
+          }}
+        >
+          <label htmlFor="address-card-contact-name" className="text-[11px] text-muted-foreground">
+            {t('mail:addressCardSaveContactName')}
+          </label>
+          <Input
+            id="address-card-contact-name"
+            value={contactNameDraft}
+            autoFocus
+            maxLength={120}
+            disabled={savingContact}
+            onChange={(event) => setContactNameDraft(event.target.value)}
+          />
+          <div className="flex justify-end gap-1">
+            <Button type="button" variant="ghost" size="sm" disabled={savingContact} onClick={() => setEditingContact(null)}>
+              {t('composer:action.cancel')}
+            </Button>
+            <Button type="submit" size="sm" disabled={savingContact || !contactNameDraft.trim()}>
+              {t('mail:addressCardSave')}
+            </Button>
+          </div>
+        </form>
+      ) : contactsQuery.isPending ? (
+        <div className="px-2 py-1.5 text-xs text-muted-foreground">{t('mail:addressCardLoadingContact')}</div>
+      ) : contactsQuery.isError ? (
+        <ActionRow icon={RefreshIcon} label={t('mail:addressCardLoadFailed')} onClick={() => void contactsQuery.refetch()} />
+      ) : (
+        <div className="flex flex-col gap-0.5">
+          {resolvedContact ? (
+            <ActionRow icon={PencilEdit02Icon} label={t('mail:addressCardEditName')} onClick={() => beginRenameContact()} />
+          ) : (
+            <ActionRow icon={UserIcon} label={t('mail:addressCardSaveContact')} onClick={() => beginCreateContact()} />
+          )}
+        </div>
+      )}
+
       {(canCompose || canAddContact || canViewContact || canSearch) && (
         <div className="flex flex-col gap-0.5">
           {canCompose && draftRecipient && (
@@ -508,7 +661,7 @@ function AddressPopoverBody({
               label={t('mail:viewContactMail')}
               onClick={() => {
                 onClose()
-                actions?.onViewContact?.(address)
+                actions?.onViewContact?.({ ...address, name: originalName?.trim() || address.name })
               }}
             />
           )}
@@ -669,7 +822,7 @@ export function AddressListRow({
   onOpen,
   resetKey,
   className,
-  resolveName,
+  layout = 'inline',
 }: {
   label: string
   addresses: MailAddress[]
@@ -679,27 +832,59 @@ export function AddressListRow({
   onOpen?: () => void
   resetKey?: string | null
   className?: string
-  /** Optional address-book lookup for displaying contact names in the envelope. */
-  resolveName?: ContactNameResolver
+  /** `detail` renders a label/value pair for the expanded header's definition grid. */
+  layout?: 'inline' | 'detail'
 }) {
+  const contactDirectory = useContactDirectory()
   if (addresses.length === 0) return null
+  if (layout === 'detail') {
+    return (
+      <>
+        <dt className="shrink-0 text-muted-foreground">{label}</dt>
+        <dd className={cn('min-w-0 text-foreground/85 select-text [overflow-wrap:anywhere]', className)}>
+          {addresses.map((address, index) => {
+            const resolved = withContactName(contactDirectory, address)
+            return (
+              <span key={`${address.address}:${index}`}>
+                <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
+                  <AddressChip
+                    client={client}
+                    accountId={accountId}
+                    address={resolved}
+                    originalName={address.name}
+                    actions={actions}
+                    onOpen={onOpen}
+                  />
+                </AddressBoundary>
+                {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
+              </span>
+            )
+          })}
+        </dd>
+      </>
+    )
+  }
   return (
     <div className={cn('flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs text-muted-foreground', className)}>
       <span>{label}</span>
-      {addresses.map((address, index) => (
-        <span key={`${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
-          <AddressBoundary client={client} address={address} resetKey={resetKey}>
-            <AddressChip
-              client={client}
-              accountId={accountId}
-              address={resolveName ? withContactName(address, resolveName, accountId) : address}
-              actions={actions}
-              onOpen={onOpen}
-            />
-          </AddressBoundary>
-          {index < addresses.length - 1 && <span aria-hidden>，</span>}
-        </span>
-      ))}
+      {addresses.map((address, index) => {
+        const resolved = withContactName(contactDirectory, address)
+        return (
+          <span key={`${address.address}:${index}`} className="inline-flex min-w-0 max-w-full items-baseline">
+            <AddressBoundary client={client} address={resolved} resetKey={resetKey}>
+              <AddressChip
+                client={client}
+                accountId={accountId}
+                address={resolved}
+                originalName={address.name}
+                actions={actions}
+                onOpen={onOpen}
+              />
+            </AddressBoundary>
+            {index < addresses.length - 1 && <span aria-hidden>{t('mail:addressSeparator')}</span>}
+          </span>
+        )
+      })}
     </div>
   )
 }

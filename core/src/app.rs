@@ -43,6 +43,7 @@ use crate::sync::previews::PreviewManager;
 
 mod action_items;
 mod ai;
+mod attachment_store;
 mod attachments;
 mod avatars;
 mod badge;
@@ -54,6 +55,7 @@ mod ews_discovery;
 pub use ews_discovery::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 mod address_book;
 mod flags;
+mod folder_transfer;
 mod folders;
 mod local_files;
 mod oauth;
@@ -77,7 +79,11 @@ pub use ai::{
     AiConnectionState, AiHeaderInput, AiService, AiState, RemoveAiModel, SaveAiConnection,
     SaveAiModel, SavedAiConnection,
 };
-pub use attachments::{AttachmentFile, AttachmentInfo};
+pub use attachment_store::{
+    AttachmentCopyKey, CleanupReport, DECRYPTED_RETENTION_DAYS, OPENED_ATTACHMENTS_DIR,
+    OpenedAttachmentStore, REGULAR_RETENTION_DAYS, StageRequest, StagedCopy, unix_now,
+};
+pub use attachments::{AttachmentFile, AttachmentInfo, attachment_part_index};
 pub use avatars::{AvatarImage, AvatarKind};
 pub use bodies::{BodyBinding, BodyDocument, BodyLinks, RemoteImageStatus};
 pub use draft_bodies::DraftBodyBinding;
@@ -154,6 +160,7 @@ pub struct MailxCore {
     settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     notification_codes: Arc<verification_codes::NotificationCodes>,
+    folder_transfers: Arc<folder_transfer::FolderTransferRegistry>,
     mark_read_on_archive_or_delete: Arc<std::sync::atomic::AtomicBool>,
     unread_counts_main_list_only: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -304,6 +311,14 @@ impl MailxCore {
             runtime.clone(),
             events.clone(),
         ));
+        {
+            let weak_bodies = Arc::downgrade(&bodies);
+            sync.set_offline_notifier(Arc::new(move |account_id| {
+                if let Some(bodies) = weak_bodies.upgrade() {
+                    bodies.wake_offline(account_id);
+                }
+            }));
+        }
         let pop3 = Arc::new(crate::sync::pop3::Pop3Manager::new(
             &service,
             runtime.clone(),
@@ -348,11 +363,13 @@ impl MailxCore {
         crate::accounts::lock_service(&service).purge_blank_drafts()?;
         for account in &accounts {
             Self::start_workers(&sync, &pop3, &outbox, account);
+            bodies.notify_offline(&account.id);
         }
         let reconcile_service = service.clone();
         let reconcile_sync = sync.clone();
         let reconcile_pop3 = pop3.clone();
         let reconcile_outbox = outbox.clone();
+        let reconcile_bodies = bodies.clone();
         let e2ee_sync = crate::e2ee_sync::CloudSyncManager::new(
             path,
             service.clone(),
@@ -380,9 +397,55 @@ impl MailxCore {
                         &reconcile_outbox,
                         account,
                     );
+                    reconcile_bodies.notify_offline(&account.id);
                 }
             }),
         );
+        // Auto-save newly sent UI recipients once the undo-send window closes
+        // (`attempts == 1`), before delivery deletes the draft row.
+        {
+            let weak_service = Arc::downgrade(&service);
+            let weak_sync = Arc::downgrade(&e2ee_sync);
+            let commit_settings = shared_settings.clone();
+            outbox.on_committed(move |draft_id| {
+                let enabled = commit_settings
+                    .read()
+                    .ok()
+                    .and_then(|s| s.get().ok())
+                    .is_some_and(|snap| snap.settings.compose.auto_save_contacts);
+                if !enabled {
+                    return;
+                }
+                let Some(svc_arc) = weak_service.upgrade() else {
+                    return;
+                };
+                let created_ids = {
+                    let mut svc = crate::accounts::lock_service(&svc_arc);
+                    match svc.auto_save_sent_draft_recipients(draft_id) {
+                        Ok(ids) => ids,
+                        Err(err) => {
+                            if let Some(sink) = svc.diagnostics.get() {
+                                sink(
+                                    crate::diagnostics::DiagnosticEvent::AutoSaveContactsFailure {
+                                        code: err.code,
+                                    },
+                                );
+                            }
+                            return;
+                        }
+                    }
+                };
+                if let Some(sync_mgr) = weak_sync.upgrade() {
+                    for cid in created_ids {
+                        sync_mgr.notify_local_dirty(
+                            crate::e2ee_sync::model::record_kinds::CONTACT,
+                            &cid,
+                            false,
+                        );
+                    }
+                }
+            });
+        }
         Ok(Self {
             _closing: Arc::new(Closing {
                 service: Arc::downgrade(&service),
@@ -422,6 +485,7 @@ impl MailxCore {
             settings: shared_settings,
             e2ee_sync,
             notification_codes: Arc::default(),
+            folder_transfers: Arc::default(),
             mark_read_on_archive_or_delete,
             unread_counts_main_list_only,
         })
@@ -481,6 +545,7 @@ impl MailxCore {
         };
         for account in &inheriting {
             Self::start_workers(&self.sync, &self.pop3, &self.outbox, account);
+            self.bodies.notify_offline(&account.id);
             self.outbox.wake(&account.id);
             self.verification.invalidate(&account.id);
         }
@@ -1151,6 +1216,7 @@ impl MailxCore {
     pub fn create_account(&self, request: CreateAccountRequest) -> Result<Account, AppError> {
         let account = self.accounts()?.create(request)?;
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
             self.notify_e2ee_dirty(
                 crate::e2ee_sync::model::record_kinds::ACCOUNT,
@@ -1231,6 +1297,7 @@ impl MailxCore {
         // The configuration is committed even if resetting a body state fails.
         // Always retire the old header connection before returning that error.
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         // Queued mail follows the new route and credentials on its next
         // attempt; a changed address fails the unsent items.
         self.outbox.wake(&account.id);
@@ -1265,6 +1332,7 @@ impl MailxCore {
             (account, body_restart)
         };
         Self::start_workers(&self.sync, &self.pop3, &self.outbox, &account);
+        self.bodies.notify_offline(&account.id);
         self.outbox.wake(&account.id);
         self.verification.invalidate(&account.id);
         if account.connection.backend() != crate::accounts::backend::MailBackend::Local {
@@ -1380,14 +1448,137 @@ impl MailxCore {
         self.read_accounts()?.list_contact_aggregations()
     }
 
-    /// Recipient suggestions for a composer address field, from mail
-    /// already on this device. `limit` defaults to 8, at most 20.
+    /// Recipient suggestions for a composer address field, from saved contacts
+    /// and mail already on this device. `limit` defaults to 8, at most 20.
     pub fn mail_contacts(
         &self,
         query: &str,
         limit: Option<u32>,
     ) -> Result<Vec<ContactSuggestion>, AppError> {
         self.read_accounts()?.mail_contacts(query, limit)
+    }
+
+    pub fn mail_contacts_with_options(
+        &self,
+        query: &str,
+        limit: Option<u32>,
+        include_groups: bool,
+    ) -> Result<Vec<ContactSuggestion>, AppError> {
+        self.read_accounts()?
+            .mail_contacts_with_options(query, limit, include_groups)
+    }
+
+    pub fn list_contacts(&self) -> Result<Vec<crate::Contact>, AppError> {
+        self.read_accounts()?.list_contacts()
+    }
+
+    pub fn get_contact(&self, id: &str) -> Result<Option<crate::Contact>, AppError> {
+        self.read_accounts()?.get_contact(id)
+    }
+
+    pub fn upsert_contact(
+        &self,
+        input: crate::UpsertContactInput,
+    ) -> Result<crate::Contact, AppError> {
+        let contact = self.accounts()?.upsert_contact(input)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT,
+            &contact.id,
+            false,
+        );
+        Ok(contact)
+    }
+
+    pub fn delete_contact(&self, id: &str) -> Result<bool, AppError> {
+        let id = id.trim();
+        let deleted = self.accounts()?.delete_contact(id)?;
+        if deleted {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, id, true);
+        }
+        Ok(deleted)
+    }
+
+    pub fn list_contact_groups(&self) -> Result<Vec<crate::ContactGroup>, AppError> {
+        self.read_accounts()?.list_contact_groups()
+    }
+
+    pub fn upsert_contact_group(
+        &self,
+        input: crate::UpsertContactGroupInput,
+    ) -> Result<crate::ContactGroup, AppError> {
+        let (group, affected_contacts) = self.accounts()?.upsert_contact_group(input)?;
+        self.notify_e2ee_dirty(
+            crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+            &group.id,
+            false,
+        );
+        for cid in affected_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(group)
+    }
+
+    pub fn delete_contact_group(&self, id: &str) -> Result<bool, AppError> {
+        let id = id.trim();
+        let (deleted, affected_contacts) = self.accounts()?.delete_contact_group(id)?;
+        if deleted {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                id,
+                true,
+            );
+            for cid in affected_contacts {
+                self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+            }
+        }
+        Ok(deleted)
+    }
+
+    pub fn list_collected_contacts(
+        &self,
+        query: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<crate::CollectedContact>, AppError> {
+        self.read_accounts()?.list_collected_contacts(query, limit)
+    }
+
+    pub fn list_suppressed_suggestions(&self) -> Result<Vec<String>, AppError> {
+        self.read_accounts()?.list_suppressed_suggestions()
+    }
+
+    pub fn set_suggestion_suppression(
+        &self,
+        address: &str,
+        suppressed: bool,
+    ) -> Result<(), AppError> {
+        self.accounts()?
+            .set_suggestion_suppression(address, suppressed)
+    }
+
+    pub fn import_contacts_vcard(
+        &self,
+        vcard_text: &str,
+    ) -> Result<crate::VcardImportResult, AppError> {
+        let (result, touched_contacts, created_groups) =
+            self.accounts()?.import_contacts_vcard(vcard_text)?;
+        for gid in created_groups {
+            self.notify_e2ee_dirty(
+                crate::e2ee_sync::model::record_kinds::CONTACT_GROUP,
+                &gid,
+                false,
+            );
+        }
+        for cid in touched_contacts {
+            self.notify_e2ee_dirty(crate::e2ee_sync::model::record_kinds::CONTACT, &cid, false);
+        }
+        Ok(result)
+    }
+
+    pub fn export_contacts_vcard(
+        &self,
+        contact_ids: Option<&[String]>,
+    ) -> Result<crate::VcardExportResult, AppError> {
+        self.read_accounts()?.export_contacts_vcard(contact_ids)
     }
 
     /// Starts or stops aggregating an email address or `(address + senderName)`
@@ -1538,18 +1729,24 @@ impl MailxCore {
         self.bodies.refetch(email_id).await
     }
 
-    /// The desktop opts into warming its inbox cache through the same body manager.
-    pub fn set_inbox_prefetch(&self, enabled: bool, revision: u64) -> Result<bool, AppError> {
-        self.bodies.set_prefetch_enabled(enabled, revision)
+    /// Set the global background full-message offline download window across
+    /// regular remote folders.
+    pub fn set_offline_window(
+        &self,
+        window: crate::settings::OfflineWindow,
+        revision: u64,
+    ) -> Result<bool, AppError> {
+        self.bodies.set_offline_window(window, revision)
     }
 
-    /// Queue a bounded pass for a successfully synced desktop account.
-    pub fn request_inbox_prefetch(
+    /// Warm up to two nearby uncached bodies in each direction when a reusable
+    /// same-folder IMAP session is already open.
+    pub fn request_neighbor_prefetch(
         &self,
-        account_id: String,
+        email_id: String,
         on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
-        self.bodies.prefetch_inbox(account_id, on_cached);
+        self.bodies.prefetch_neighbors(email_id, on_cached);
     }
 
     /// Blocking variant of [`Self::fetch_body`] for the shared tool layer,
@@ -1891,8 +2088,13 @@ impl MailxCore {
         intro_html: Option<&str>,
     ) -> Result<(Draft, bool), AppError> {
         let mut source = self.accounts()?.draft_source(&request)?;
+        // A forward and an edit-as-new draft carry the original's attachments
+        // and inline images, which a partial body cache does not hold.
         if matches!(source, crate::accounts::DraftSource::Fresh { .. })
-            && request.kind == crate::DraftKind::Forward
+            && matches!(
+                request.kind,
+                crate::DraftKind::Forward | crate::DraftKind::New
+            )
         {
             let should_upgrade = {
                 let service = self.read_accounts()?;
@@ -1904,26 +2106,39 @@ impl MailxCore {
                 source = self.accounts()?.draft_source(&request)?;
             }
         }
-        let (detail, account_address, message_id, raw) = match source {
+        let (detail, account_address, message_id, raw, envelope_recipients) = match source {
             crate::accounts::DraftSource::Existing(draft) => return Ok((*draft, false)),
             crate::accounts::DraftSource::Fresh {
                 detail,
                 account_address,
                 message_id,
                 raw,
-            } => (*detail, account_address, message_id, raw),
+                envelope_recipients,
+            } => (
+                *detail,
+                account_address,
+                message_id,
+                raw,
+                envelope_recipients,
+            ),
         };
         // The raw message is read and parsed without holding the store lock.
         let raw = match raw {
             Some((blobs, blob)) => blobs.read(&blob)?,
             None => Vec::new(),
         };
-        let headers = crate::drafts::compose::parse_headers(&raw, message_id);
-        // A forward or an edited-again message carries the original files over
-        // (sending.md section 16.8). Only this first creation prefills; a replay
-        // returned above adds nothing.
+        let mut headers = crate::drafts::compose::parse_headers(&raw, message_id);
+        // For edit-as-new on a `local-sent:` copy, explicit envelope recipients
+        // supply Bcc addresses omitted from the frozen MIME; `compose` fills
+        // To/Cc first so only remaining Bcc addresses are kept.
+        if request.kind == crate::DraftKind::New {
+            headers.bcc.extend(envelope_recipients);
+        }
+        // A forward, an edit-as-new or an edited-again message carries the
+        // original files over (sending.md section 16.8). Only this first
+        // creation prefills; a replay returned above adds nothing.
         let forwarded = match request.kind {
-            crate::DraftKind::Forward | crate::DraftKind::EditAgain => {
+            crate::DraftKind::Forward | crate::DraftKind::New | crate::DraftKind::EditAgain => {
                 let blobs = self.accounts()?.body_blobs();
                 let mut files = crate::drafts::attachments::forwarded_files(&raw, &blobs)?;
                 // The images it referenced come along too, under new IDs
@@ -2347,7 +2562,7 @@ impl MailxCore {
         // Every principal may queue: the composer window and the main window's
         // inline composer are the user at the keyboard; MCP / model callers are
         // checked against their grant by the tool layer and `allowed_accounts`.
-        _caller: Caller,
+        caller: Caller,
         request: QueueSendRequest,
         undo_send_seconds: u32,
         allowed_accounts: Option<&[String]>,
@@ -2376,6 +2591,9 @@ impl MailxCore {
             }
         };
         if let Some(locked) = locked {
+            if !matches!(caller, Caller::Composer | Caller::MainWindow) {
+                self.outbox.mark_non_ui(&item.id);
+            }
             self.outbox.shared.announce(vec![Changed {
                 item: item.clone(),
                 draft: Some(locked),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { EmailSummary } from '@/generated/accounts'
-import { displayOrder, initialScrollTarget, neighborAfterRemoval } from './conversation-state'
+import { displayOrder, initialExpandedIds, initialScrollTarget, neighborAfterRemoval } from './conversation-state'
 
 function email(id: string, overrides: Partial<EmailSummary> = {}): EmailSummary {
   return {
@@ -21,9 +21,14 @@ describe('initialScrollTarget', () => {
     expect(initialScrollTarget(messages, expandedAll(messages), 'm3')).toBe('m2')
   })
 
-  it('lands on the entry message when everything is already read', () => {
+  it('lands on the entry message when everything is already read and preferEntry is true', () => {
     const messages = [email('m1'), email('m2'), email('m3')]
     expect(initialScrollTarget(messages, expandedAll(messages), 'm2')).toBe('m2')
+  })
+
+  it('lands on the newest expanded message when everything is read and preferEntry is false', () => {
+    const messages = [email('m1'), email('m2'), email('m3')]
+    expect(initialScrollTarget(messages, expandedAll(messages), 'm2', false)).toBe('m3')
   })
 
   it('lands on the newest message instead of the oldest when the entry card is collapsed', () => {
@@ -77,5 +82,37 @@ describe('neighborAfterRemoval', () => {
 
   it('has no neighbor when the removed message is unknown and nothing else survived', () => {
     expect(neighborAfterRemoval(messages, 'gone', () => true, 'oldestFirst')).toBeNull()
+  })
+})
+
+describe('initialExpandedIds', () => {
+  it('expands unread messages (capped at 5 latest) plus the opened entry under unreadAndLatest', () => {
+    const thread = [
+      email('m1'),
+      email('m2', { isRead: false }),
+      email('m3', { isRead: false }),
+    ]
+    expect(initialExpandedIds(thread, 'm3', 'unreadAndLatest')).toEqual(['m3', 'm2'])
+    expect(initialExpandedIds(thread, 'm1', 'unreadAndLatest')).toEqual(['m1', 'm2', 'm3'])
+
+    const manyUnread = Array.from({ length: 8 }, (_, index) => email(`u${index + 1}`, { isRead: false }))
+    expect(initialExpandedIds(manyUnread, 'u8', 'unreadAndLatest')).toEqual(['u8', 'u4', 'u5', 'u6', 'u7'])
+  })
+
+  it('expands only the opened entry or newest message when all messages are read under unreadAndLatest', () => {
+    const thread = [email('m1'), email('m2'), email('m3')]
+    expect(initialExpandedIds(thread, 'm3', 'unreadAndLatest')).toEqual(['m3'])
+    expect(initialExpandedIds(thread, 'm1', 'unreadAndLatest')).toEqual(['m1'])
+    expect(initialExpandedIds(thread, 'm1', 'unreadAndLatest', false)).toEqual(['m3'])
+    expect(initialExpandedIds(thread, 'missing', 'unreadAndLatest')).toEqual(['m3'])
+  })
+
+  it('expands the newest message alongside unread ones when preferEntry is false', () => {
+    const thread = [
+      email('m1', { isRead: true }),
+      email('m2', { isRead: false }),
+      email('m3', { isRead: true }),
+    ]
+    expect(initialExpandedIds(thread, 'm1', 'unreadAndLatest', false)).toEqual(['m3', 'm2'])
   })
 })

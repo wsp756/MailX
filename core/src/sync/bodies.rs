@@ -3,7 +3,10 @@
 //! removes the flight under those same locks, including for queued blocking work.
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,16 +26,18 @@ use crate::{
     events::{BodyDownloadProgress, CoreEvent, Events},
     imap::{self, ImapError},
     mail::{
-        BodyFailureCode, BodyState, EmailDetail, EmailListQuery, FolderRole,
+        BodyFailureCode, BodyState, EmailDetail, FolderRole,
         render::{self, MAX_MESSAGE_BYTES, SANITIZER_VERSION},
     },
+    settings::OfflineWindow,
     storage::bodies::{BlobStore, BodyIdentity, CachedBody},
     sync::diagnostics::account_alias,
 };
 
+mod offline;
+
 type Outcome = Result<(), AppError>;
 type Waiter = watch::Receiver<Option<FlightOutcome>>;
-const PREFETCH_INBOX_LIMIT: u32 = 20;
 const PREFETCH_MAX_BYTES: usize = 1024 * 1024;
 const PREFETCH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PREFETCH_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,12 +50,25 @@ const BODY_SESSION_IDLE_TTL: Duration = Duration::from_secs(30);
 const PREFETCH_PACE: Duration = Duration::from_millis(250);
 #[cfg(test)]
 const PREFETCH_PACE: Duration = Duration::ZERO;
+const OFFLINE_CANDIDATE_BATCH: u32 = 64;
+#[cfg(not(test))]
+const OFFLINE_PACE: Duration = Duration::from_millis(150);
+#[cfg(test)]
+const OFFLINE_PACE: Duration = Duration::ZERO;
+#[cfg(not(test))]
+const OFFLINE_IDLE_RESCAN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const OFFLINE_IDLE_RESCAN: Duration = Duration::from_millis(40);
+#[cfg(not(test))]
+const OFFLINE_EMIT_INTERVAL: Duration = Duration::from_millis(200);
+#[cfg(test)]
+const OFFLINE_EMIT_INTERVAL: Duration = Duration::ZERO;
 
 #[derive(Clone)]
 enum FlightOutcome {
     Ready,
     /// A download failed and wrote `body_state = 'failed'` to SQLite.
-    RecordedFailure,
+    RecordedFailure(BodyFailureCode),
     /// A forced reload failed while preserving an already-cached ready body.
     PreservedFailure(BodyFailureCode),
     /// Speculative prefetch skipped this message for a message-specific reason
@@ -67,7 +85,13 @@ enum ReadMode {
     Full,
     ForceReload,
     CachedOnly,
-    Prefetch,
+    Neighbor,
+    /// A background offline download: always fetches the complete RFC 5322
+    /// payload and is interruptible by foreground work. When `pin` is true
+    /// (explicit `keep_offline` or one-shot), the committed body is pinned.
+    Offline {
+        pin: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -75,10 +99,18 @@ struct Token {
     id: Uuid,
     identity: BodyIdentity,
     prefetch: bool,
+    warm_only: bool,
     force_reload: bool,
     force_full: bool,
     preserve_ready_cache: bool,
+    offline: bool,
+    /// Set to false when the offline cache is cleared while a flight shared
+    /// with a foreground reader is still running: the reader gets its body
+    /// but the commit must not pin it.
+    offline_pin: Arc<AtomicBool>,
 }
+
+type OfflineWakeHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 struct Flight {
     token: Token,
@@ -88,15 +120,30 @@ struct Flight {
     abort: AbortHandle,
 }
 
+struct OfflineWorker {
+    run_id: Uuid,
+    wake: Arc<tokio::sync::Notify>,
+    /// Set when a wake arrives; the worker checks it under the flights lock
+    /// before exiting so a notification can never be lost.
+    dirty: Arc<AtomicBool>,
+    abort: AbortHandle,
+    pause_reason: Option<crate::mail::OfflinePauseReason>,
+}
+
 #[derive(Default)]
 struct Flights {
     messages: HashMap<String, Flight>,
     accounts: HashMap<String, Arc<Semaphore>>,
     idle_sessions: HashMap<String, IdleBodySession>,
-    prefetch_enabled: bool,
-    prefetch_settings_revision: u64,
+    offline_window: OfflineWindow,
+    offline_window_revision: u64,
     prefetch_accounts: HashMap<String, (Uuid, AbortHandle)>,
     prefetch_skipped: HashMap<String, HashSet<String>>,
+    offline_workers: HashMap<String, OfflineWorker>,
+    offline_one_shot: HashMap<String, HashSet<String>>,
+    /// Completed one-shot folders whose permanent failures stay visible until
+    /// cleared or replaced. Display-only: never treated as queued work.
+    offline_one_shot_failures: HashMap<String, HashSet<String>>,
 }
 
 struct IdleBodySession {
@@ -113,6 +160,14 @@ impl IdleBodySession {
             && self.account_revision == identity.account_revision
             && self.last_used.elapsed() < BODY_SESSION_IDLE_TTL
     }
+
+    fn selected_matches(&self, identity: &BodyIdentity) -> bool {
+        self.matches_account(identity)
+            && self.selected.as_ref().is_some_and(|(folder, validity)| {
+                folder == &identity.remote_name && *validity == identity.uid_validity
+            })
+            && self.session.is_body_reusable()
+    }
 }
 
 struct Shared {
@@ -121,6 +176,12 @@ struct Shared {
     rebuild_gate: Arc<Semaphore>,
     diagnostics: Option<DiagnosticSink>,
     events: Option<Events>,
+    /// Installed lazily from `notify_offline` so foreground commits can wake
+    /// an idle offline queue without holding a weak reference at construction.
+    offline_wake: Mutex<Option<OfflineWakeHook>>,
+    /// Newly cached/pinned message IDs per account waiting for the next
+    /// `CoreEvent::OfflineDownload` emit.
+    offline_cached_ids: Mutex<HashMap<String, Vec<String>>>,
     #[cfg(test)]
     connector: Mutex<Option<TestConnector>>,
     #[cfg(test)]
@@ -139,7 +200,9 @@ struct ProgressReporter {
 impl ProgressReporter {
     fn new(shared: &Shared, token: &Token) -> Self {
         Self {
-            events: (!token.prefetch).then(|| shared.events.clone()).flatten(),
+            events: (!token.prefetch && !token.offline)
+                .then(|| shared.events.clone())
+                .flatten(),
             email_id: token.identity.message_id.clone(),
             last_emit: None,
             last_downloaded: 0,
@@ -333,6 +396,14 @@ type TestEwsFetcher = tokio::sync::mpsc::UnboundedSender<(
     tokio::sync::oneshot::Sender<Result<Option<Vec<u8>>, ImapError>>,
 )>;
 
+/// Outcome of fetching a complete RFC 5322 body for export or backup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullBodyFetchOutcome {
+    Ready,
+    PermanentFailure(BodyFailureCode),
+    TransientFailure(BodyFailureCode),
+}
+
 /// Why a blocking body download produced no detail. Server text never
 /// travels with it; a failed download itself is recorded on the message.
 #[derive(Debug)]
@@ -356,6 +427,17 @@ fn stale() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
 
+fn wake_offline_hook(shared: &Shared, account_id: &str) {
+    let hook = shared
+        .offline_wake
+        .lock()
+        .ok()
+        .and_then(|hook| hook.clone());
+    if let Some(hook) = hook {
+        hook(account_id);
+    }
+}
+
 impl BodyManager {
     #[cfg(test)]
     pub(crate) fn set_test_connector(&self, connector: TestConnector) {
@@ -363,6 +445,7 @@ impl BodyManager {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn set_test_ews_fetcher(&self, fetcher: TestEwsFetcher) {
         *self.shared.ews_fetcher.lock().unwrap() = Some(fetcher);
     }
@@ -391,6 +474,8 @@ impl BodyManager {
                 rebuild_gate: Arc::new(Semaphore::new(LOCAL_REBUILD_CONCURRENCY)),
                 diagnostics,
                 events: None,
+                offline_wake: Mutex::new(None),
+                offline_cached_ids: Mutex::new(HashMap::new()),
                 #[cfg(test)]
                 connector: Mutex::new(None),
                 #[cfg(test)]
@@ -411,8 +496,130 @@ impl BodyManager {
         self.fetch_with_mode(id, ReadMode::Foreground).await
     }
 
+    /// Aborts a live `ReadMode::Full` flight for `message_id` when no other
+    /// waiter is subscribed, releasing the account semaphore immediately on
+    /// transfer cancellation while leaving shared or offline flights intact.
+    pub(crate) async fn abort_unshared_flight(&self, message_id: String) {
+        let Some(service) = self.shared.service.upgrade() else {
+            return;
+        };
+        let shared = self.shared.clone();
+        let _ = self
+            .runtime
+            .spawn_blocking(move || {
+                let mut service = crate::accounts::lock_service(&service);
+                let Ok(mut flights) = shared.flights.lock() else {
+                    return;
+                };
+                let can_abort = flights.messages.get(&message_id).is_some_and(|flight| {
+                    flight.token.force_full
+                        && !flight.token.offline
+                        && !flight.token.force_reload
+                        && flight.result.receiver_count() == 0
+                });
+                if can_abort && let Some(flight) = flights.messages.remove(&message_id) {
+                    flight.abort.abort();
+                    flight
+                        .result
+                        .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+                    if !flight.token.preserve_ready_cache {
+                        let _ = service.body_reset(&flight.token.identity);
+                    }
+                }
+            })
+            .await;
+    }
+
     pub(crate) async fn fetch_full(&self, id: String) -> Result<EmailDetail, AppError> {
         self.fetch_with_mode(id, ReadMode::Full).await
+    }
+
+    /// Fetches the complete RFC 5322 body for folder export or backup,
+    /// reusing active flights (including 4A's offline queue) and preserving
+    /// readable partial caches on failure. Distinguishes permanent per-message
+    /// skips from transient/account-level errors.
+    pub(crate) async fn fetch_full_outcome(
+        &self,
+        id: String,
+    ) -> Result<FullBodyFetchOutcome, AppError> {
+        let started = Instant::now();
+        loop {
+            let registered = match self.register(id.clone(), ReadMode::Full, started).await {
+                Ok(Some(pair)) => pair,
+                Ok(None) => {
+                    return Ok(FullBodyFetchOutcome::PermanentFailure(
+                        BodyFailureCode::Stale,
+                    ));
+                }
+                Err(error)
+                    if matches!(
+                        error.code,
+                        ErrorCode::BodyNotCached | ErrorCode::BodyFetchFailed
+                    ) =>
+                {
+                    let service = self.shared.service.upgrade().ok_or_else(internal)?;
+                    let msg_id = id.clone();
+                    let code = self
+                        .runtime
+                        .spawn_blocking(move || {
+                            let service = crate::accounts::lock_service(&service);
+                            service
+                                .prepare_email_read(&msg_id)
+                                .ok()
+                                .and_then(|read| read.finish().body_failure)
+                                .unwrap_or(BodyFailureCode::Stale)
+                        })
+                        .await
+                        .map_err(|_| internal())?;
+                    return Ok(FullBodyFetchOutcome::PermanentFailure(
+                        if code.is_retryable() {
+                            BodyFailureCode::Stale
+                        } else {
+                            code
+                        },
+                    ));
+                }
+                Err(error) => return Err(error),
+            };
+            let (waiter, joined) = registered;
+            match wait_for_body(waiter).await {
+                FlightOutcome::Ready if joined => continue,
+                FlightOutcome::Ready => break,
+                FlightOutcome::RecordedFailure(code) | FlightOutcome::PreservedFailure(code) => {
+                    return Ok(if code.is_retryable() {
+                        FullBodyFetchOutcome::TransientFailure(code)
+                    } else {
+                        FullBodyFetchOutcome::PermanentFailure(code)
+                    });
+                }
+                FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if joined => {
+                    continue;
+                }
+                FlightOutcome::Err(error) => return Err(error),
+                _ => return Err(internal()),
+            }
+        }
+        let service = self.shared.service.upgrade().ok_or_else(internal)?;
+        let ready_full = self
+            .runtime
+            .spawn_blocking(move || {
+                let service = crate::accounts::lock_service(&service);
+                let identity = service.body_identity(&id)?;
+                Ok::<_, AppError>(
+                    service
+                        .body_cache(&identity)?
+                        .is_some_and(|cached| !cached.is_partial),
+                )
+            })
+            .await
+            .map_err(|_| internal())??;
+        if ready_full {
+            Ok(FullBodyFetchOutcome::Ready)
+        } else {
+            Ok(FullBodyFetchOutcome::TransientFailure(
+                BodyFailureCode::Protocol,
+            ))
+        }
     }
 
     async fn fetch_with_mode(&self, id: String, mode: ReadMode) -> Result<EmailDetail, AppError> {
@@ -425,12 +632,12 @@ impl BodyManager {
             match wait_for_body(waiter).await {
                 FlightOutcome::Ready if joined && mode == ReadMode::Full => continue,
                 FlightOutcome::Ready => break,
-                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_)
+                FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_)
                     if mode == ReadMode::Full =>
                 {
                     return Err(AppError::new(ErrorCode::BodyFetchFailed));
                 }
-                FlightOutcome::RecordedFailure | FlightOutcome::PreservedFailure(_) => break,
+                FlightOutcome::RecordedFailure(_) | FlightOutcome::PreservedFailure(_) => break,
                 FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted if joined => {
                     continue;
                 }
@@ -476,7 +683,7 @@ impl BodyManager {
             .await?
             .ok_or_else(stale)?;
         let preserved_failure = match wait_for_body(waiter).await {
-            FlightOutcome::Ready | FlightOutcome::RecordedFailure => None,
+            FlightOutcome::Ready | FlightOutcome::RecordedFailure(_) => None,
             FlightOutcome::PreservedFailure(code) => Some(code),
             FlightOutcome::Err(error) => return Err(error),
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => {
@@ -560,7 +767,7 @@ impl BodyManager {
             .ok_or_else(stale)?;
         match wait_for_body(waiter).await {
             FlightOutcome::Ready
-            | FlightOutcome::RecordedFailure
+            | FlightOutcome::RecordedFailure(_)
             | FlightOutcome::PreservedFailure(_) => Ok(()),
             FlightOutcome::Err(error) => Err(error),
             FlightOutcome::PrefetchSkipped | FlightOutcome::PrefetchAborted => Err(stale()),
@@ -581,47 +788,129 @@ impl BodyManager {
             .map_err(|_| internal())?
     }
 
-    pub(crate) fn set_prefetch_enabled(
-        &self,
-        enabled: bool,
+    pub(crate) fn set_offline_window(
+        self: &Arc<Self>,
+        window: OfflineWindow,
         revision: u64,
     ) -> Result<bool, AppError> {
-        let service = self.shared.service.upgrade().ok_or_else(internal)?;
-        let mut service = crate::accounts::lock_service(&service);
-        let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
-        if revision < flights.prefetch_settings_revision {
-            return Ok(false);
+        let mut wake_accounts: Vec<String> = Vec::new();
+        let mut cancel_emit_accounts: Vec<String> = Vec::new();
+        let changed = {
+            let service = self.shared.service.upgrade().ok_or_else(internal)?;
+            let mut service = crate::accounts::lock_service(&service);
+            let mut flights = self.shared.flights.lock().map_err(|_| internal())?;
+            if revision < flights.offline_window_revision {
+                return Ok(false);
+            }
+            flights.offline_window_revision = revision;
+            let changed = flights.offline_window != window;
+            flights.offline_window = window;
+            if !window.is_enabled() {
+                for (_, (_, abort)) in flights.prefetch_accounts.drain() {
+                    abort.abort();
+                }
+                flights.prefetch_skipped.clear();
+                let prefetch_ids: Vec<_> = flights
+                    .messages
+                    .iter()
+                    .filter(|(_, flight)| flight.interruptible && flight.token.prefetch)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in prefetch_ids {
+                    interrupt_prefetch(&mut service, &mut flights, &id)?;
+                }
+                // Cancel only unjoined window-only offline flights. Any flight
+                // joined by a foreground reader (`!flight.interruptible`) keeps
+                // running so the reader never fails.
+                let window_ids: Vec<_> = flights
+                    .messages
+                    .iter()
+                    .filter(|(_, flight)| {
+                        flight.token.offline && !flight.token.offline_pin.load(Ordering::SeqCst)
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in window_ids {
+                    if let Some(flight) = flights.messages.get(&id)
+                        && !flight.interruptible
+                    {
+                        flight.token.offline_pin.store(false, Ordering::SeqCst);
+                        continue;
+                    }
+                    if let Some(flight) = flights.messages.remove(&id) {
+                        flight.abort.abort();
+                        flight
+                            .result
+                            .send_replace(Some(FlightOutcome::Err(AppError::new(
+                                ErrorCode::Conflict,
+                            ))));
+                        service.body_reset(&flight.token.identity)?;
+                    }
+                }
+                for (account_id, worker) in &flights.offline_workers {
+                    worker.dirty.store(true, Ordering::SeqCst);
+                    worker.wake.notify_one();
+                    cancel_emit_accounts.push(account_id.clone());
+                }
+            } else if changed {
+                wake_accounts = service
+                    .list()?
+                    .into_iter()
+                    .map(|account| account.id)
+                    .collect();
+            }
+            changed
+        };
+        for account_id in cancel_emit_accounts {
+            self.emit_offline_status_async(account_id);
         }
-        flights.prefetch_settings_revision = revision;
-        let changed = flights.prefetch_enabled != enabled;
-        flights.prefetch_enabled = enabled;
-        if !enabled {
-            for (_, (_, abort)) in flights.prefetch_accounts.drain() {
-                abort.abort();
-            }
-            flights.prefetch_skipped.clear();
-            let ids: Vec<_> = flights
-                .messages
-                .iter()
-                .filter(|(_, flight)| flight.interruptible)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in ids {
-                interrupt_prefetch(&mut service, &mut flights, &id)?;
-            }
+        for account_id in wake_accounts {
+            self.notify_offline(&account_id);
         }
         Ok(changed)
     }
 
-    pub(crate) fn prefetch_inbox(
+    pub(crate) fn prefetch_neighbors(
+        self: &Arc<Self>,
+        id: String,
+        on_cached: impl FnMut(Vec<String>) + Send + 'static,
+    ) {
+        if !self.shared.flights.lock().is_ok_and(|flights| {
+            flights.offline_window.is_enabled() && !flights.idle_sessions.is_empty()
+        }) {
+            return;
+        }
+        let manager = self.clone();
+        self.runtime.spawn_blocking(move || {
+            let Some(service) = manager.shared.service.upgrade() else {
+                return;
+            };
+            let Ok(identity) = crate::accounts::lock_service(&service).body_identity(&id) else {
+                return;
+            };
+            if manager.shared.flights.lock().is_ok_and(|flights| {
+                flights
+                    .idle_sessions
+                    .get(&identity.account_id)
+                    .is_some_and(|idle| idle.selected_matches(&identity))
+            }) {
+                manager.start_prefetch(identity.account_id, id, on_cached);
+            }
+        });
+    }
+
+    fn start_prefetch(
         self: &Arc<Self>,
         account_id: String,
+        anchor_id: String,
         mut on_cached: impl FnMut(Vec<String>) + Send + 'static,
     ) {
         let Ok(mut flights) = self.shared.flights.lock() else {
             return;
         };
-        if !flights.prefetch_enabled || flights.prefetch_accounts.contains_key(&account_id) {
+        if !flights.offline_window.is_enabled()
+            || flights.prefetch_accounts.contains_key(&account_id)
+        {
             return;
         }
         let run_id = Uuid::new_v4();
@@ -650,7 +939,9 @@ impl BodyManager {
                 account_id: account.clone(),
                 run_id,
             };
-            manager.prefetch_recent(&account, &mut on_cached).await;
+            manager
+                .prefetch_recent(&account, anchor_id, &mut on_cached)
+                .await;
         });
         flights
             .prefetch_accounts
@@ -674,39 +965,18 @@ impl BodyManager {
     async fn prefetch_recent(
         &self,
         account_id: &str,
+        anchor_id: String,
         on_cached: &mut (impl FnMut(Vec<String>) + Send),
     ) {
         let Some(service) = self.shared.service.upgrade() else {
             return;
         };
-        let account = account_id.to_owned();
+        let mode = ReadMode::Neighbor;
         let candidates = self
             .runtime
             .spawn_blocking(move || {
                 let service = crate::accounts::lock_service(&service);
-                let info = service.get(&account)?;
-                if !info
-                    .connection
-                    .backend()
-                    .capabilities()
-                    .supports_on_demand_body
-                {
-                    return Ok(Vec::new());
-                }
-                let recent = service.list_emails(&EmailListQuery {
-                    account_ids: Some(vec![account]),
-                    folder_role: Some(FolderRole::Inbox),
-                    limit: Some(PREFETCH_INBOX_LIMIT),
-                    ..EmailListQuery::default()
-                })?;
-                Ok::<_, AppError>(
-                    recent
-                        .items
-                        .into_iter()
-                        .filter(|row| row.body_state == BodyState::Missing)
-                        .map(|row| row.id)
-                        .collect(),
-                )
+                service.body_prefetch_neighbors(&anchor_id)
             })
             .await;
         let Ok(Ok(candidates)) = candidates else {
@@ -721,10 +991,7 @@ impl BodyManager {
             if attempted_any && !PREFETCH_PACE.is_zero() {
                 tokio::time::sleep(PREFETCH_PACE).await;
             }
-            match self
-                .register(id.clone(), ReadMode::Prefetch, Instant::now())
-                .await
-            {
+            match self.register(id.clone(), mode, Instant::now()).await {
                 Ok(Some((waiter, _))) => {
                     attempted_any = true;
                     match wait_for_body(waiter).await {
@@ -736,7 +1003,7 @@ impl BodyManager {
                         }
                         FlightOutcome::PrefetchSkipped => continue,
                         FlightOutcome::PrefetchAborted
-                        | FlightOutcome::RecordedFailure
+                        | FlightOutcome::RecordedFailure(_)
                         | FlightOutcome::PreservedFailure(_)
                         | FlightOutcome::Err(_) => break,
                     }
@@ -762,6 +1029,11 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        if let Some(worker) = flights.offline_workers.remove(account_id) {
+            worker.abort.abort();
+        }
+        flights.offline_one_shot.remove(account_id);
+        flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         let ids: Vec<_> = flights
@@ -806,6 +1078,11 @@ impl BodyManager {
         if let Some((_, abort)) = flights.prefetch_accounts.remove(account_id) {
             abort.abort();
         }
+        if let Some(worker) = flights.offline_workers.remove(account_id) {
+            worker.abort.abort();
+        }
+        flights.offline_one_shot.remove(account_id);
+        flights.offline_one_shot_failures.remove(account_id);
         flights.idle_sessions.remove(account_id);
         flights.prefetch_skipped.remove(account_id);
         flights.messages.retain(|_, flight| {
@@ -827,13 +1104,19 @@ impl BodyManager {
     pub(crate) fn shutdown(&self) -> Vec<AbortHandle> {
         let mut stopped = Vec::new();
         if let Ok(mut flights) = self.shared.flights.lock() {
-            flights.prefetch_enabled = false;
+            flights.offline_window = OfflineWindow::Off;
             flights.idle_sessions.clear();
             flights.prefetch_skipped.clear();
             for (_, (_, abort)) in flights.prefetch_accounts.drain() {
                 abort.abort();
                 stopped.push(abort);
             }
+            for (_, worker) in flights.offline_workers.drain() {
+                worker.abort.abort();
+                stopped.push(worker.abort);
+            }
+            flights.offline_one_shot.clear();
+            flights.offline_one_shot_failures.clear();
             for (_, flight) in flights.messages.drain() {
                 flight.abort.abort();
                 flight
@@ -866,19 +1149,61 @@ fn register(
     let diagnostic_mode = match mode {
         ReadMode::Foreground | ReadMode::Full | ReadMode::ForceReload => BodyFetchMode::Foreground,
         ReadMode::CachedOnly => BodyFetchMode::Refresh,
-        ReadMode::Prefetch => BodyFetchMode::Prefetch,
+        ReadMode::Neighbor => BodyFetchMode::Prefetch,
+        ReadMode::Offline { .. } => BodyFetchMode::Offline,
     };
     let mut flights = shared.flights.lock().map_err(|_| internal())?;
-    let prefetch = mode == ReadMode::Prefetch;
+    let prefetch = mode == ReadMode::Neighbor;
+    let offline_pin = match mode {
+        ReadMode::Offline { pin } => Some(pin),
+        _ => None,
+    };
+    let offline = offline_pin.is_some();
+    if let Some(pin) = offline_pin {
+        // Serialize the queue eligibility check with preference changes and
+        // cache clearing under the same service -> flights lock order: a
+        // cleared, paused, or window-disabled folder must not start a new flight.
+        let one_shot = flights
+            .offline_one_shot
+            .get(&identity.account_id)
+            .is_some_and(|ids| ids.contains(&identity.folder_id));
+        let window_on = flights.offline_window.is_enabled();
+        let queued = service
+            .offline_folder_spec(&identity.folder_id)?
+            .is_some_and(|spec| {
+                spec.account_id == identity.account_id
+                    && !spec.sync_paused
+                    && if pin {
+                        spec.keep_offline || one_shot
+                    } else {
+                        window_on && spec.eligible_for_window
+                    }
+            });
+        if !queued {
+            return Ok(None);
+        }
+    }
+    let warm_only = mode == ReadMode::Neighbor;
     let force_reload = mode == ReadMode::ForceReload;
-    let force_full = matches!(mode, ReadMode::Full | ReadMode::ForceReload);
+    let force_full = matches!(
+        mode,
+        ReadMode::Full | ReadMode::ForceReload | ReadMode::Offline { .. }
+    );
     if prefetch {
-        if !flights.prefetch_enabled
+        if !flights.offline_window.is_enabled()
             || flights.messages.values().any(|flight| {
                 !flight.cached && flight.token.identity.account_id == identity.account_id
             })
         {
             return Err(AppError::new(ErrorCode::Conflict));
+        }
+        if warm_only
+            && !flights
+                .idle_sessions
+                .get(&identity.account_id)
+                .is_some_and(|idle| idle.selected_matches(&identity))
+        {
+            return Ok(None);
         }
         if flights
             .prefetch_skipped
@@ -900,6 +1225,41 @@ fn register(
         && let Some(skipped) = flights.prefetch_skipped.get_mut(&identity.account_id)
     {
         skipped.remove(id);
+    }
+    if offline
+        && let Some(flight) = flights.messages.get(id)
+        && flight.token.prefetch
+        && flight.interruptible
+        && flight.token.identity.same_message(&identity)
+    {
+        // A durable offline download supersedes a speculative prefetch flight
+        // for the same message.
+        if let Some(flight) = flights.messages.remove(id) {
+            flight.abort.abort();
+            flight
+                .result
+                .send_replace(Some(FlightOutcome::Err(AppError::new(ErrorCode::Conflict))));
+            service.body_reset(&flight.token.identity)?;
+        }
+    }
+    if matches!(mode, ReadMode::Foreground | ReadMode::CachedOnly)
+        && flights.messages.get(id).is_some_and(|flight| {
+            flight.token.offline && flight.token.identity.same_message(&identity)
+        })
+        && let Some(cached) = service.body_cache(&identity)?
+        && cached.sanitizer_version == SANITIZER_VERSION
+    {
+        // Reading priority: an offline full-MIME upgrade in progress must not
+        // make opening a message with a readable partial cache wait for it.
+        let (tx, rx) = watch::channel(Some(FlightOutcome::Ready));
+        drop(tx);
+        if mode == ReadMode::Foreground {
+            let metrics = BodyMetrics::new(&identity.account_id, backend, diagnostic_mode, started);
+            drop(flights);
+            drop(service);
+            metrics.emit(&shared, BodyFetchOutcome::CacheHit, None);
+        }
+        return Ok(Some((rx, false)));
     }
     if let Some(flight) = flights.messages.get_mut(id)
         && flight.token.identity.same_message(&identity)
@@ -923,10 +1283,17 @@ fn register(
             true
         };
         if can_join {
-            flight.interruptible = false;
+            if offline_pin == Some(true) {
+                flight.token.offline_pin.store(true, Ordering::SeqCst);
+            }
+            if !offline {
+                flight.interruptible = false;
+            }
             return Ok(Some((
                 flight.result.subscribe(),
-                flight.token.prefetch || (mode == ReadMode::Full && !flight.token.force_full),
+                flight.token.prefetch
+                    || (matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
+                        && !flight.token.force_full),
             )));
         }
     }
@@ -989,9 +1356,9 @@ fn register(
             (None, false)
         }
     } else {
-        let upgrading_partial =
-            mode == ReadMode::Full && cached.as_ref().is_some_and(|body| body.is_partial);
-        if mode == ReadMode::Full
+        let upgrading_partial = matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
+            && cached.as_ref().is_some_and(|body| body.is_partial);
+        if matches!(mode, ReadMode::Full | ReadMode::Offline { .. })
             && (cached.is_none() || upgrading_partial)
             && !service.body_can_fetch_remote(&identity)?
         {
@@ -1084,9 +1451,12 @@ fn register(
         id: Uuid::new_v4(),
         identity,
         prefetch,
+        warm_only,
         force_reload,
         force_full,
         preserve_ready_cache,
+        offline,
+        offline_pin: Arc::new(AtomicBool::new(offline_pin.unwrap_or(false))),
     };
     let (result, waiter) = watch::channel(None);
     let work_token = token.clone();
@@ -1139,7 +1509,7 @@ fn register(
         Flight {
             token,
             cached: is_cached,
-            interruptible: prefetch,
+            interruptible: prefetch || offline,
             result,
             abort: job.abort_handle(),
         },
@@ -1231,6 +1601,16 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
         return FlightOutcome::PrefetchAborted;
     }
     if token.preserve_ready_cache {
+        if token.offline
+            && !code.is_retryable()
+            && let Err(error) = store(shared, token, move |service, identity| {
+                service.body_offline_skip(identity, code)?;
+                Ok(())
+            })
+            .await
+        {
+            return FlightOutcome::Err(error);
+        }
         return FlightOutcome::PreservedFailure(code);
     }
     match store(shared, token, move |service, identity| {
@@ -1242,7 +1622,7 @@ async fn fail(shared: &Arc<Shared>, token: &Token, code: BodyFailureCode) -> Fli
     })
     .await
     {
-        Ok(()) => FlightOutcome::RecordedFailure,
+        Ok(()) => FlightOutcome::RecordedFailure(code),
         Err(error) => FlightOutcome::Err(error),
     }
 }
@@ -1312,8 +1692,15 @@ async fn run(
                 return fail_and_emit(&shared, &token, code, metrics).await;
             }
         };
+        let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
         let committed = store(&shared, &token, move |service, identity| {
-            if service.body_commit_download(identity, &updated.0, &updated.1, is_partial)? {
+            if service.body_commit_download(
+                identity,
+                &updated.0,
+                &updated.1,
+                is_partial,
+                pin_offline,
+            )? {
                 let applied = service.reapply_incoming_rules_for_message(&identity.message_id)?;
                 Ok(applied)
             } else {
@@ -1339,6 +1726,9 @@ async fn run(
                     ));
                 }
                 metrics.emit(&shared, BodyFetchOutcome::Rebuilt, None);
+                if !token.offline && !token.prefetch {
+                    wake_offline_hook(&shared, &token.identity.account_id);
+                }
                 FlightOutcome::Ready
             }
             Err(error) if error.code == ErrorCode::NotFound => {
@@ -1470,9 +1860,24 @@ async fn run(
                     return fail_and_emit(&shared, &token, plan_failure(error), metrics).await;
                 }
             };
-            match fetch_imap_body(&shared, &token, &plan, metrics, &mut progress).await {
-                Ok(fetched) => fetched,
-                Err(error) => return FlightOutcome::Err(error),
+            let imap_fetched =
+                match fetch_imap_body(&shared, &token, &plan, metrics, &mut progress).await {
+                    Ok(fetched) => fetched,
+                    Err(error) => return FlightOutcome::Err(error),
+                };
+            match imap_fetched {
+                Ok(ImapBodyFetch::Body(body)) => Ok(body),
+                Ok(ImapBodyFetch::WarmSessionUnavailable) => {
+                    if let Err(error) = store(&shared, &token, |service, identity| {
+                        service.body_reset(identity)
+                    })
+                    .await
+                    {
+                        return FlightOutcome::Err(error);
+                    }
+                    return FlightOutcome::PrefetchAborted;
+                }
+                Err(error) => Err(error),
             }
         }
     };
@@ -1502,8 +1907,16 @@ async fn run(
         return FlightOutcome::Err(internal());
     };
     match prepared {
-        Ok((blob, rendered)) => match store(&shared, &token, move |service, identity| {
-            if service.body_commit_download(identity, &blob, &rendered, is_partial)? {
+    Ok((blob, rendered)) => {
+        let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
+        match store(&shared, &token, move |service, identity| {
+            if service.body_commit_download(
+                identity,
+                &blob,
+                &rendered,
+                is_partial,
+                pin_offline,
+            )? {
                 // The body is now cached, so incoming rules with body
                 // conditions can finally be evaluated for this message.
                 let applied = service.reapply_incoming_rules_for_message(&identity.message_id)?;
@@ -1543,6 +1956,9 @@ async fn run(
                     },
                     None,
                 );
+                if !token.offline && !token.prefetch {
+                    wake_offline_hook(&shared, &token.identity.account_id);
+                }
                 FlightOutcome::Ready
             }
             Err(error) if error.code == ErrorCode::NotFound => {
@@ -1571,22 +1987,35 @@ fn complete_body(raw: Vec<u8>) -> imap::FetchedBody {
     }
 }
 
+enum ImapBodyFetch {
+    Body(Option<imap::FetchedBody>),
+    WarmSessionUnavailable,
+}
+
 async fn fetch_imap_body(
     shared: &Arc<Shared>,
     token: &Token,
     plan: &crate::accounts::sync_plan::SyncPlan,
     metrics: &mut BodyMetrics,
     progress: &mut ProgressReporter,
-) -> Result<Result<Option<imap::FetchedBody>, ImapError>, AppError> {
+) -> Result<Result<ImapBodyFetch, ImapError>, AppError> {
     let identity = &token.identity;
     let mut force_full = token.force_full;
-    let idle = shared
-        .flights
-        .lock()
-        .map_err(|_| internal())?
-        .idle_sessions
-        .remove(&identity.account_id)
-        .filter(|idle| idle.matches_account(identity) && idle.session.is_body_reusable());
+    let idle = {
+        let mut flights = shared.flights.lock().map_err(|_| internal())?;
+        if token.warm_only
+            && !flights
+                .idle_sessions
+                .get(&identity.account_id)
+                .is_some_and(|idle| idle.selected_matches(identity))
+        {
+            return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
+        }
+        flights
+            .idle_sessions
+            .remove(&identity.account_id)
+            .filter(|idle| idle.matches_account(identity) && idle.session.is_body_reusable())
+    };
     let limit = if token.prefetch {
         PREFETCH_MAX_BYTES
     } else {
@@ -1601,20 +2030,26 @@ async fn fetch_imap_body(
                 if idle.session.is_body_reusable() {
                     cache_idle_session(shared, token, idle);
                 }
-                return Ok(Ok(body));
+                return Ok(Ok(ImapBodyFetch::Body(body)));
             }
             Err(imap::ContentFetchError::FallbackFreshSession) => {
+                if token.warm_only {
+                    return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
+                }
                 // Never reuse or run BODY.PEEK[] fallback on an un-drained socket.
                 force_full = true;
             }
             Err(imap::ContentFetchError::Imap(error)) => {
-                if !retryable(&error) {
+                if token.warm_only || !retryable(&error) {
                     return Ok(Err(error));
                 }
                 // A peer may close an idle session without notice. Try a fresh
                 // connection immediately, preserving the bounded foreground budget.
             }
         }
+    }
+    if token.warm_only {
+        return Ok(Ok(ImapBodyFetch::WarmSessionUnavailable));
     }
     let max_attempts = if token.prefetch {
         1
@@ -1650,7 +2085,7 @@ async fn fetch_imap_body(
                         if idle.session.is_body_reusable() {
                             cache_idle_session(shared, token, idle);
                         }
-                        return Ok(Ok(body));
+                        return Ok(Ok(ImapBodyFetch::Body(body)));
                     }
                     Err(imap::ContentFetchError::FallbackFreshSession) => {
                         if !force_full && !fallback_reconnected {

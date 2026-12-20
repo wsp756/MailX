@@ -76,7 +76,7 @@
 MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动填好：
 
 - **浏览器登录（OAuth）：** Outlook、Microsoft 365
-- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱
+- **密码 / 授权码 / 应用专用密码：** Gmail、iCloud 邮箱、Exchange（自建服务器）、QQ 邮箱、163 邮箱、126 邮箱、Yeah 邮箱、139 邮箱、新浪免费邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱、Yandex 邮箱
 
 <p align="center">
   <img src="frontend/src/assets/providers/gmail.svg" alt="Gmail" height="28">
@@ -93,9 +93,11 @@ MailX 为以下邮箱服务提供独立添加入口，服务器配置会自动�
   <img src="frontend/src/assets/providers/feishu.png" alt="飞书邮箱" height="28">
   <img src="frontend/src/assets/providers/lark.png" alt="Lark 邮箱" height="28">
   <img src="frontend/src/assets/providers/alimail.png" alt="阿里邮箱" height="28">
+  <img src="frontend/src/assets/providers/yahoo-mail.png" alt="Yahoo 邮箱" height="28">
+  <img src="frontend/src/assets/providers/yandex-mail.png" alt="Yandex 邮箱" height="28">
 </p>
 
-Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱
+Gmail · iCloud 邮箱 · Outlook · Microsoft 365 · Exchange（自建服务器） · QQ 邮箱 · 163 邮箱 · 126 邮箱 · Yeah 邮箱 · 139 邮箱 · 新浪免费邮箱 · 飞书邮箱 · Lark 邮箱 · 阿里云邮箱 · 阿里企业邮箱 · Yahoo 邮箱 · Yandex 邮箱
 
 不在此列、但支持 IMAP/SMTP 的邮箱，手动填写服务器同样可以添加；只提供 POP3 的旧邮箱也可以手动添加，可以只收信，也可以另填发信服务器。各服务的配置方式与前提见[添加账号指南](docs/guides/zh-CN/README.md)。
 
@@ -157,7 +159,7 @@ bun run check                 # 运行版本、i18n、类型生成、类型、Li
 | --- | --- | --- |
 | 邮件、草稿与附件 | 本地数据库与文件（缓存本身未加密） | 无 MailX 账号、云端中转或遥测收集 |
 | 密码与 API 密钥 | 系统钥匙串（Keychain / 凭据管理器 / Secret Service） | 应用内不会再次明文显示 |
-| 邮箱连接与更新检查 | 你的邮件服务器（含 Outlook / Microsoft 365 浏览器登录直连的微软登录 `login.microsoftonline.com` 与 Microsoft Graph `graph.microsoft.com` HTTPS 接口，以及同步、发信、按需阅读与桌面端可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源；以及在网络或同步与备份设置手动点击连通性测试时向 GitHub 发起握手检查） | 支持应用默认与单账号 / 单功能 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
+| 邮箱连接与更新检查 | 你的邮件服务器（含 Outlook / Microsoft 365 浏览器登录直连的微软登录 `login.microsoftonline.com` 与 Microsoft Graph `graph.microsoft.com` HTTPS 接口，以及同步、发信、按需阅读与桌面端和自托管网页版可选的近期收件箱提前下载）；GitHub（默认）或 CNB 镜像（启动时与每小时检查更新，所选源不可用时自动回退另一源；以及在网络或同步与备份设置手动点击连通性测试时向 GitHub 发起握手检查） | 支持应用默认与单账号 / 单功能 SOCKS5/HTTP 代理（失败直接停止不回退直连）；提前下载与自动下载更新均可关闭，更新源可在关于页切换 |
 | 远程图片与发件人头像 | 对应图片服务 | 远程图片默认先询问；头像查询默认关闭 |
 | 在线查找 OpenPGP 公钥 | 该地址所属的邮件域名与 keys.openpgp.org（发送所查地址） | 仅在你搜索时；使用所选账号的代理 |
 | 邮件翻译 | 你选择的翻译服务（仅主题与正文文本） | 仅在你同意后发送；已保存译文留在本机 |
