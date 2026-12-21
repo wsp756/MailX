@@ -1,16 +1,19 @@
 import { render, screen, waitFor } from '@/test/render'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { MailContact } from '@/generated/accounts'
+import { testClient } from '@/features/accounts/test-fixtures'
+import type { Contact, ContactGroup } from '@/generated/accounts'
 import { AddressBookDialog } from './address-book-dialog'
 
-const first = exampleAccount({ id: '60c68647-7498-46d5-8c11-111111111111', displayName: '60c68647-7498-46d5-8c11-111111111111', emailAddress: 'first@example.com' })
-const second = exampleAccount({ id: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', displayName: '个人邮箱', emailAddress: 'second@example.com' })
+const group: ContactGroup = {
+  id: 'group-1', bookId: 'local-default', name: '同事', sortOrder: 0, memberCount: 1, memberContactIds: ['contact-1'],
+  createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z',
+}
 
-const contact: MailContact = {
-  id: 'contact-1', accountId: first.id, name: '唐海娟', email: 'tanghj@star-net.cn',
-  phone: '', address: '', groupName: '同事', groupNames: ['同事'], company: '', department: '', position: '', role: '', notes: '',
+const contact: Contact = {
+  id: 'contact-1', bookId: 'local-default', displayName: '唐海娟',
+  emails: [{ address: 'tanghj@star-net.cn', label: '', isPrimary: true }],
+  company: '', title: '', phone: '', notes: '', isStarred: false, source: 'manual', groupIds: [group.id],
   createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z',
 }
 
@@ -19,44 +22,40 @@ describe('address book filters', () => {
     localStorage.clear()
   })
 
-  it('shows readable account names and localized group labels', async () => {
-    const client = testClient([first, second])
-    client.listMailContacts.mockResolvedValue([contact])
-    render(
-      <AddressBookDialog
-        open
-        client={client}
-        accountId={first.id}
-        accounts={[first, second].map((account) => ({ id: account.id, displayName: account.displayName, emailAddress: account.emailAddress }))}
-        onClose={vi.fn()}
-      />,
-    )
+  it('lists saved contacts with localized group labels', async () => {
+    const client = testClient()
+    client.listContacts.mockResolvedValue([contact])
+    client.listContactGroups.mockResolvedValue([group])
+    render(<AddressBookDialog open client={client} onClose={vi.fn()} />)
 
-    expect(await screen.findByRole('combobox', { name: '邮箱账号' })).toHaveTextContent('first@example.com')
+    expect(await screen.findByRole('option', { name: /唐海娟/ })).toBeTruthy()
     expect(screen.getByRole('combobox', { name: '分组' })).toHaveTextContent('全部分组')
   })
 
-  it('creates a group and offers it in the group filter', async () => {
-    const client = testClient([first])
-    client.listMailContacts.mockResolvedValue([])
-    render(
-      <AddressBookDialog open client={client} accountId={first.id} onClose={vi.fn()} />,
-    )
-    await userEvent.click(await screen.findByRole('button', { name: '新建分组' }))
-    const input = screen.getByRole('textbox', { name: '输入分组名称' })
-    await userEvent.type(input, '家人')
+  it('creates a group through the contact API and offers it in the filter', async () => {
+    const client = testClient()
+    client.listContacts.mockResolvedValue([])
+    client.listContactGroups
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([{ ...group, id: 'group-2', name: '家人', memberCount: 0, memberContactIds: [] }])
+    render(<AddressBookDialog open client={client} onClose={vi.fn()} />)
+    await screen.findByRole('combobox', { name: '分组' })
+
+    await userEvent.click(screen.getByRole('button', { name: '新建分组' }))
+    await userEvent.type(screen.getByRole('textbox', { name: '输入分组名称' }), '家人')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
 
+    await waitFor(() => expect(client.upsertContactGroup).toHaveBeenCalledWith({ name: '家人' }))
     const groupFilter = screen.getByRole('combobox', { name: '分组' })
     await waitFor(() => expect(groupFilter).toHaveTextContent('家人'))
   })
 
   it('pre-fills the selected group when creating a contact', async () => {
-    const client = testClient([first])
-    client.listMailContacts.mockResolvedValue([contact])
-    render(
-      <AddressBookDialog open client={client} accountId={first.id} onClose={vi.fn()} />,
-    )
+    const client = testClient()
+    client.listContacts.mockResolvedValue([contact])
+    client.listContactGroups.mockResolvedValue([group])
+    render(<AddressBookDialog open client={client} onClose={vi.fn()} />)
+
     const groupFilter = await screen.findByRole('combobox', { name: '分组' })
     await userEvent.click(groupFilter)
     await userEvent.click(await screen.findByRole('option', { name: '同事' }))

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Toaster } from '@/components/ui/toast'
 import { exampleAccount, testClient } from '@/features/accounts/test-fixtures'
-import type { Account, Draft, MailContact, SenderIdentity, Signature } from '@/generated/accounts'
+import type { Account, Contact, Draft, SenderIdentity, Signature } from '@/generated/accounts'
 import { MailxClientError, type FileDragEvent } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { Composer } from './composer'
@@ -29,9 +29,10 @@ vi.mock('./mail-body-editor', async () => {
 
 const DRAFT_ID = '3f2b8c1e-9a4d-4e6f-8b1a-2c3d4e5f6a7b'
 const account = exampleAccount({ senderName: '林薇' })
-const sidebarContact: MailContact = {
-  id: 'contact-1', accountId: account.id, name: '唐海娟', email: 'tanghj@star-net.cn',
-  phone: '', address: '', groupName: '同事', groupNames: ['同事'], company: '', department: '', position: '', role: '', notes: '',
+const sidebarContact: Contact = {
+  id: 'contact-1', bookId: 'local-default', displayName: '唐海娟',
+  emails: [{ address: 'tanghj@star-net.cn', label: '', isPrimary: true }],
+  phone: '', company: '', title: '', notes: '', isStarred: false, source: 'manual', groupIds: [],
   createdAt: '2026-12-10T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z',
 }
 
@@ -95,7 +96,7 @@ describe('composer layout', () => {
 
   it('adds a sidebar contact to the selected recipient row', async () => {
     const { client } = setup()
-    client.listMailContacts.mockResolvedValue([sidebarContact])
+    client.listContacts.mockResolvedValue([sidebarContact])
     await body()
     const sidebar = screen.getByRole('complementary', { name: '通讯录' })
     await userEvent.click(within(sidebar).getByRole('button', { name: '添加到抄送' }))

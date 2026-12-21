@@ -3,41 +3,54 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from '@/components/ui/toast'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
-import type {
-  CreateMailContactRequest,
-  UpdateMailContactRequest,
-} from '@/generated/accounts'
+import type { Contact, ContactEmailInput, ContactGroup, UpsertContactInput } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { addressBookKeys } from '@/lib/query-client'
+import { contactKeys } from '@/lib/query-client'
 
-/** Local address-book entries for one account, with CRUD and mail-card import. */
-export function useMailContacts(client: MailxClient, accountId: string | null) {
+/** The address shown when a saved contact is inserted into a recipient row. */
+export function primaryEmail(contact: Contact): string {
+  return (contact.emails.find((email) => email.isPrimary) ?? contact.emails[0])?.address ?? ''
+}
+
+/** Saved group names resolved from the contact's group IDs. */
+export function groupNamesFor(contact: Contact, groups: readonly ContactGroup[]): string[] {
+  const byId = new Map(groups.map((group) => [group.id, group.name]))
+  return contact.groupIds
+    .map((id) => byId.get(id))
+    .filter((name): name is string => Boolean(name))
+}
+
+/**
+ * Saved contacts backed by the shared `contacts` store. The legacy per-account
+ * address book is intentionally not used here; groups come from the same store
+ * and are created through the contact-group API.
+ */
+export function useMailContacts(client: MailxClient) {
   const queryClient = useQueryClient()
 
-  const query = useQuery({
-    queryKey: addressBookKeys.list(accountId ?? ''),
-    queryFn: () => client.listMailContacts(accountId ?? ''),
-    enabled: Boolean(accountId),
+  const contactsQuery = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
+  })
+  const groupsQuery = useQuery({
+    queryKey: contactKeys.groups(),
+    queryFn: () => client.listContactGroups(),
   })
 
   const invalidate = useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: addressBookKeys.all })
+    void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   }, [queryClient])
 
-  const createMutation = useMutation({
-    mutationFn: (request: CreateMailContactRequest) => client.createMailContact(request),
-    onSuccess: invalidate,
-  })
-  const updateMutation = useMutation({
-    mutationFn: (request: UpdateMailContactRequest) => client.updateMailContact(request),
+  const saveMutation = useMutation({
+    mutationFn: (request: UpsertContactInput) => client.upsertContact(request),
     onSuccess: invalidate,
   })
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => client.deleteMailContact(id),
+    mutationFn: (id: string) => client.deleteContact(id),
     onSuccess: invalidate,
   })
-  const upsertMutation = useMutation({
-    mutationFn: (request: CreateMailContactRequest) => client.upsertMailContact(request),
+  const groupMutation = useMutation({
+    mutationFn: (name: string) => client.upsertContactGroup({ name }),
     onSuccess: invalidate,
   })
 
@@ -45,23 +58,14 @@ export function useMailContacts(client: MailxClient, accountId: string | null) {
     toast.error(t('settings:addressBookSaveFailed'), { description: errorText(error) })
   }, [])
 
-  const createContact = useCallback(async (request: CreateMailContactRequest) => {
+  const saveContact = useCallback(async (request: UpsertContactInput) => {
     try {
-      return await createMutation.mutateAsync(request)
+      return await saveMutation.mutateAsync(request)
     } catch (error) {
       fail(error)
       throw error
     }
-  }, [createMutation, fail])
-
-  const updateContact = useCallback(async (request: UpdateMailContactRequest) => {
-    try {
-      return await updateMutation.mutateAsync(request)
-    } catch (error) {
-      fail(error)
-      throw error
-    }
-  }, [updateMutation, fail])
+  }, [fail, saveMutation])
 
   const deleteContact = useCallback(async (id: string) => {
     try {
@@ -72,32 +76,53 @@ export function useMailContacts(client: MailxClient, accountId: string | null) {
     }
   }, [deleteMutation])
 
-  const upsertContact = useCallback(async (request: CreateMailContactRequest) => {
+  const contacts = useMemo(() => contactsQuery.data ?? [], [contactsQuery.data])
+  const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data])
+  const groupNames = useMemo(() => groups.map((group) => group.name), [groups])
+
+  /** Reuses an existing group or creates it; returns the stored group ID. */
+  const addGroup = useCallback(async (name: string): Promise<string | null> => {
+    const trimmed = name.trim()
+    if (!trimmed) return null
+    const existing = groups.find((group) => group.name.toLowerCase() === trimmed.toLowerCase())
+    if (existing) return existing.id
     try {
-      return await upsertMutation.mutateAsync(request)
+      const created = await groupMutation.mutateAsync(trimmed)
+      return created.id
     } catch (error) {
       fail(error)
       throw error
     }
-  }, [upsertMutation, fail])
+  }, [fail, groupMutation, groups])
 
-  const contacts = useMemo(() => query.data ?? [], [query.data])
+  const emailsFor = useCallback((contact: Contact, address: string): ContactEmailInput[] => {
+    const primary = contact.emails.find((email) => email.isPrimary)
+    const first: ContactEmailInput = {
+      address,
+      label: primary?.label ?? '',
+      isPrimary: true,
+    }
+    return [
+      first,
+      ...contact.emails
+        .filter((email) => !email.isPrimary)
+        .map((email) => ({ address: email.address, label: email.label, isPrimary: false })),
+    ]
+  }, [])
 
   return {
     contacts,
-    isPending: query.isPending,
-    isError: query.isError,
-    error: query.error,
-    refetch: query.refetch,
-    busy:
-      createMutation.isPending
-      || updateMutation.isPending
-      || deleteMutation.isPending
-      || upsertMutation.isPending,
-    createContact,
-    updateContact,
+    groups,
+    groupNames,
+    isPending: contactsQuery.isPending || groupsQuery.isPending,
+    isError: contactsQuery.isError,
+    error: contactsQuery.error,
+    refetch: contactsQuery.refetch,
+    busy: saveMutation.isPending || deleteMutation.isPending || groupMutation.isPending,
+    saveContact,
     deleteContact,
-    upsertContact,
+    addGroup,
+    emailsFor,
   }
 }
 

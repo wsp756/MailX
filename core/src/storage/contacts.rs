@@ -551,15 +551,32 @@ impl Storage {
     /// Every configured sender rule with the newest visible sender name and
     /// message count outside junk and trash, newest updated first.
     pub(crate) fn list_sender_rules(&self) -> Result<Vec<SenderRule>, AppError> {
+        // One indexed scan replaces four correlated subqueries. The window
+        // functions reuse `messages_by_sender (lower(from_address),
+        // received_at DESC, id DESC)`, so `rn = 1` yields the same newest row
+        // the previous `ORDER BY ... LIMIT 1` returned.
         let sql = format!(
-            "SELECT r.address, r.is_priority, r.is_blocked, r.category_override, r.show_in_main_list, r.updated_at,
-                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
-                (SELECT m.from_name {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
-                    ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}),
-                (SELECT m.detected_category {VISIBLE_MESSAGES} AND lower(m.from_address) = r.address AND {OUTSIDE_JUNK}
-                    ORDER BY m.received_at DESC, m.id DESC LIMIT 1)
+            "WITH visible AS (
+                 SELECT lower(m.from_address) AS address, m.from_name, m.detected_category, m.received_at, m.id
+                 {VISIBLE_MESSAGES} AND {OUTSIDE_JUNK}
+                   AND lower(m.from_address) IN (SELECT address FROM sender_rules)
+             ),
+             ranked AS (
+                 SELECT address, from_name, detected_category, received_at,
+                        COUNT(*) OVER (PARTITION BY address) AS message_count,
+                        MAX(received_at) OVER (PARTITION BY address) AS latest_received_at,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY address ORDER BY received_at DESC, id DESC
+                        ) AS rn
+                 FROM visible
+             )
+             SELECT r.address, r.is_priority, r.is_blocked, r.category_override, r.show_in_main_list, r.updated_at,
+                    COALESCE(s.message_count, 0), s.from_name, s.latest_received_at, s.detected_category
              FROM sender_rules r
+             LEFT JOIN (
+                 SELECT address, from_name, detected_category, latest_received_at, message_count
+                 FROM ranked WHERE rn = 1
+             ) s ON s.address = r.address
              ORDER BY r.updated_at DESC, r.address ASC"
         );
         let mut statement = self.db.prepare(&sql)?;

@@ -11,14 +11,14 @@ import { Accessibility, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Mail01Icon } from '@hugeicons/core-free-icons'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem } from '@/generated/accounts'
+import type { Account, AccountSyncState, EmailListQuery, EmailSummary, Folder, FolderRole, MailAddress, MailCategory, MailProfile, OutboxItem, UpsertContactInput } from '@/generated/accounts'
 import { cn } from '@/lib/utils'
 import { toast } from '@/components/ui/toast'
 import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { addressBookKeys, composeKeys, contactKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
+import { composeKeys, contactKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -56,7 +56,6 @@ import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
 import { OPEN_UNREAD_EVENT, OPEN_EMAIL_BY_ID_EVENT, type OpenEmailByIdRequest } from './mail-navigation'
 import { PlannerPage } from './planner-page'
-import { AddressBookDialog } from './address-book-dialog'
 import { ReaderToggle } from './reader-toggle'
 import { RefreshAllButton } from './refresh-all-button'
 import { SyncTasksButton } from './sync-tasks-button'
@@ -207,7 +206,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     if (navEntranceTimer.current !== null) window.clearTimeout(navEntranceTimer.current)
   }, [])
   const [mailbox, setMailbox] = useState<Mailbox>(INITIAL_MAILBOX)
-  const [contactsOpen, setContactsOpen] = useState(false)
   const [filter, setFilter] = useState<ListFilter>('all')
   // Messages opened in one Unread view; see `keptIds` below.
   const [kept, setKept] = useState<{ view: string; ids: string[] }>({ view: '', ids: NO_IDS })
@@ -361,8 +359,7 @@ export function Workbench({ client }: { client: MailxClient }) {
   }, [readerChoice, saveLayout])
   const treeLoading = tree.isPending
   const accounts = useMemo(() => tree.data?.accounts ?? [], [tree.data])
-  const accountIds = useMemo(() => accounts.map((account) => account.id), [accounts])
-  const contactNameResolver = useContactNameResolver(client, accountIds)
+  const contactNameResolver = useContactNameResolver(client)
   if (!treeLoading && !tree.isError && accounts.length > 0 && !hadAccounts) {
     setHadAccounts(true)
   }
@@ -1803,25 +1800,35 @@ export function Workbench({ client }: { client: MailxClient }) {
       })
     },
     onAddContact: (person, accountId) => {
+      void accountId
       const email = person.address.trim()
       if (!email) return
-      const fields = {
-        name: person.name?.trim() || email.split('@')[0] || email,
-        email,
-        phone: '',
-        address: '',
-        groupName: '',
-        groupNames: [],
-        company: '',
-        department: '',
-        position: '',
-        role: '',
-        notes: '',
+      const normalized = email.toLowerCase()
+      const existing = contactsQuery.data?.find((item) =>
+        item.emails.some((saved) => saved.address.toLowerCase() === normalized))
+      const existingPrimary = existing?.emails.find((saved) => saved.isPrimary)
+      const request: UpsertContactInput = {
+        ...(existing ? { id: existing.id } : {}),
+        displayName: person.name?.trim() || existing?.displayName || email.split('@')[0] || email,
+        emails: existing
+          ? [
+              { address: email, label: existingPrimary?.label ?? '', isPrimary: true },
+              ...existing.emails
+                .filter((saved) => !saved.isPrimary)
+                .map((saved) => ({ address: saved.address, label: saved.label, isPrimary: false })),
+            ]
+          : [{ address: email, label: '', isPrimary: true }],
+        company: existing?.company ?? '',
+        title: existing?.title ?? '',
+        phone: existing?.phone ?? '',
+        notes: existing?.notes ?? '',
+        isStarred: existing?.isStarred ?? false,
+        groupIds: existing?.groupIds ?? [],
       }
-      void client.upsertMailContact({ accountId, ...fields })
+      void client.upsertContact(request)
         .then(() => {
           toast.success(t('mail:addressCardContactAdded'))
-          void queryClient.invalidateQueries({ queryKey: addressBookKeys.all })
+          void queryClient.invalidateQueries({ queryKey: contactKeys.all })
         })
         .catch((cause) => toast.error(t('mail:addressCardContactAddFailed'), { description: errorText(cause) }))
     },
@@ -1868,6 +1875,7 @@ export function Workbench({ client }: { client: MailxClient }) {
     contactRules.isAddressAggregated,
     contactRules.setAddressAggregated,
     contactView,
+    contactsQuery.data,
     effectiveCategoryOf,
     emailCategoryFallback,
     isBlocked,
@@ -2350,13 +2358,6 @@ export function Workbench({ client }: { client: MailxClient }) {
 
   const dialog = (
     <>
-      <AddressBookDialog
-        open={contactsOpen}
-        client={client}
-        accountId={selectedAccountId}
-        accounts={displayAccounts.map((account) => ({ id: account.id, displayName: account.displayName, emailAddress: account.emailAddress }))}
-        onClose={() => setContactsOpen(false)}
-      />
       <SettingsDialog
         client={client}
         target={settings}
@@ -2665,8 +2666,6 @@ export function Workbench({ client }: { client: MailxClient }) {
     syncStates: currentSyncStates,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
-    onOpenContacts: () => setContactsOpen(true),
-    contactsActive: contactsOpen,
     onOpenPlanner: (tab: 'event' | 'task') => selectMailbox({ kind: 'planner', tab }),
     plannerTab: activeMailbox.kind === 'planner' ? activeMailbox.tab : null,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),

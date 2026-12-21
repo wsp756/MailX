@@ -869,7 +869,6 @@ pub(crate) async fn folders_export_mbox(
     Ok(respond(result))
 }
 
-
 /// Saves every complete message of a local folder as one mboxrd file.
 #[tauri::command]
 pub(crate) async fn local_export_folder(
@@ -1816,46 +1815,6 @@ pub(crate) async fn attachments_preview_image(
         .attachment_image_preview(args.email_id, args.attachment_id)
         .await?;
     Ok(tauri::ipc::Response::new(image.bytes))
-}
-
-/// Opens a received attachment directly with the system's default application
-/// without asking the user to save it first. The bytes come from the local raw
-/// copy; the host writes them to a bounded, host-owned preview directory and
-/// never accepts a path from the webview. Returns a reveal token so the UI can
-/// offer "open containing folder" for the file just opened.
-#[tauri::command]
-pub(crate) async fn attachments_open(
-    window: WebviewWindow,
-    app: tauri::AppHandle,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<crate::attachment_save::AttachmentSaveOutcome>, ()> {
-    use tauri_plugin_opener::OpenerExt;
-    let args = authorize(&window, "attachments_open")
-        .and_then(|_| parse::<AttachmentImagePreviewArgs>(request.body()));
-    let result = async {
-        let args = args?;
-        let core = state.core()?;
-        let file = core
-            .attachment_content(args.email_id, args.attachment_id)
-            .await?;
-        let data_dir = state.data_dir()?;
-        let path: std::path::PathBuf = tauri::async_runtime::spawn_blocking(move || {
-            crate::attachment_preview::prepare_preview(&data_dir, &file.info.file_name, &file.bytes)
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))??;
-        app.opener()
-            .open_path(path.to_string_lossy().into_owned(), None::<&str>)
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        Ok(crate::attachment_save::AttachmentSaveOutcome::Saved {
-            reveal_token: Some(state.register_attachment_reveal(path)),
-            used_default_directory: true,
-            fallback_from_missing_directory: false,
-        })
-    }
-    .await;
-    Ok(respond(result))
 }
 
 #[derive(Deserialize)]

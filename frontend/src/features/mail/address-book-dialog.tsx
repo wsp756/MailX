@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Add01Icon, Delete02Icon, PencilEdit02Icon, UserIcon } from '@hugeicons/core-free-icons'
-import type { MailContact, MailContactFields } from '@/generated/accounts'
+import type { Contact, ContactGroup } from '@/generated/accounts'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
 import {
@@ -18,37 +18,40 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { t } from '@/i18n'
-import { useMailContacts } from './use-mail-contacts'
-import { useContactGroups } from './use-contact-groups'
+import type { MailxClient } from '@/lib/mailx-client'
+import { groupNamesFor, primaryEmail, useMailContacts } from './use-mail-contacts'
 import { avatarHue, initials } from './format'
 
-const EMPTY_FIELDS: MailContactFields = {
+type ContactFields = {
+  name: string
+  email: string
+  phone: string
+  company: string
+  title: string
+  notes: string
+  groupNames: string[]
+}
+
+const EMPTY_FIELDS: ContactFields = {
   name: '',
   email: '',
   phone: '',
-  address: '',
-  groupName: '',
-  groupNames: [],
   company: '',
-  department: '',
-  position: '',
-  role: '',
+  title: '',
   notes: '',
+  groupNames: [],
 }
 
 const TEXT_FIELDS: Array<{
-  key: keyof MailContactFields
+  key: Exclude<keyof ContactFields, 'groupNames'>
   label: string
   placeholder?: string
 }> = [
   { key: 'name', label: 'settings:addressBookFieldName', placeholder: 'settings:addressBookFieldNamePlaceholder' },
   { key: 'email', label: 'settings:addressBookFieldEmail', placeholder: 'settings:addressBookFieldEmailPlaceholder' },
   { key: 'phone', label: 'settings:addressBookFieldPhone' },
-  { key: 'address', label: 'settings:addressBookFieldAddress' },
   { key: 'company', label: 'settings:addressBookFieldCompany' },
-  { key: 'department', label: 'settings:addressBookFieldDepartment' },
-  { key: 'position', label: 'settings:addressBookFieldPosition' },
-  { key: 'role', label: 'settings:addressBookFieldRole' },
+  { key: 'title', label: 'settings:addressBookFieldPosition' },
   { key: 'notes', label: 'settings:addressBookFieldNotes' },
 ]
 
@@ -57,51 +60,24 @@ function label(key: string, options?: Record<string, string | number>): string {
   return (t as (value: string, values?: Record<string, string | number>) => string)(key, options)
 }
 
-function contactGroups(contact: MailContact): string[] {
-  if (contact.groupNames?.length) return contact.groupNames
-  return contact.groupName.trim() ? [contact.groupName.trim()] : []
-}
-
-function fieldsFrom(contact: MailContact): MailContactFields {
+function fieldsFrom(contact: Contact, groups: readonly ContactGroup[]): ContactFields {
   return {
-    name: contact.name,
-    email: contact.email,
+    name: contact.displayName,
+    email: primaryEmail(contact),
     phone: contact.phone,
-    address: contact.address,
-    groupName: contact.groupName,
-    groupNames: contactGroups(contact),
     company: contact.company,
-    department: contact.department,
-    position: contact.position,
-    role: contact.role,
+    title: contact.title,
     notes: contact.notes,
+    groupNames: groupNamesFor(contact, groups),
   }
-}
-
-export type AddressBookAccount = {
-  id: string
-  displayName: string
-  emailAddress?: string
-}
-
-/** Some imported profiles still carry a UUID as their display name. */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
-function accountLabel(account: AddressBookAccount): string {
-  const name = account.displayName.trim()
-  if (name && !UUID_PATTERN.test(name)) return name
-  return account.emailAddress?.trim() || name || account.id
 }
 
 export type AddressBookDialogProps = {
   open: boolean
-  client: Parameters<typeof useMailContacts>[0]
-  accountId: string | null
-  /** Accounts offered in the picker; the first one is used when none is selected. */
-  accounts?: AddressBookAccount[]
+  client: MailxClient
   mode?: 'manage' | 'pick'
   onClose: () => void
-  onPick?: (contact: MailContact) => void
+  onPick?: (contact: Contact) => void
 }
 
 /**
@@ -112,35 +88,27 @@ export type AddressBookDialogProps = {
 export function AddressBookDialog({
   open,
   client,
-  accountId,
-  accounts = [],
   mode = 'manage',
   onClose,
   onPick,
 }: AddressBookDialogProps) {
   useTranslation()
-  const accountKey = accounts.map((account) => account.id).join(',')
-  const [activeAccountId, setActiveAccountId] = useState<string | null>(accountId ?? accounts[0]?.id ?? null)
-  const contacts = useMailContacts(client, open ? activeAccountId : null)
+  const contacts = useMailContacts(client)
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [editing, setEditing] = useState<MailContactFields | null>(null)
+  const [editing, setEditing] = useState<ContactFields | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [newGroup, setNewGroup] = useState('')
   const [newGroupOpen, setNewGroupOpen] = useState(false)
-  const savedGroups = useContactGroups(activeAccountId)
 
-  // Reset when the dialog opens or the account scope changes. Like the
-  // settings panes, this runs during render so opening never flashes stale
-  // selections from the previous visit.
-  const resetKey = `${open ? 'open' : 'closed'}:${accountId ?? ''}:${accountKey}`
+  // Reset when the dialog opens or closes, matching the settings panes.
+  const resetKey = open ? 'open' : 'closed'
   const [appliedResetKey, setAppliedResetKey] = useState(resetKey)
   if (resetKey !== appliedResetKey) {
     setAppliedResetKey(resetKey)
-    setActiveAccountId(accountId ?? accounts[0]?.id ?? null)
     setQuery('')
     setGroup('')
     setSelectedId(null)
@@ -154,28 +122,24 @@ export function AddressBookDialog({
 
   const items = contacts.contacts
   const groups = useMemo(() => {
-    const values = new Set<string>(savedGroups.groups)
+    const values = new Set<string>(contacts.groupNames)
     for (const contact of items) {
-      for (const value of contactGroups(contact)) values.add(value)
+      for (const value of groupNamesFor(contact, contacts.groups)) values.add(value)
     }
     return [...values].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-  }, [items, savedGroups.groups])
+  }, [contacts.groupNames, contacts.groups, items])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
     return items.filter((contact) => {
-      const contactGroupList = contactGroups(contact)
+      const contactGroupList = groupNamesFor(contact, contacts.groups)
       if (group && !contactGroupList.includes(group)) return false
       if (!needle) return true
-      return [contact.name, contact.email, contact.company, ...contactGroupList]
+      return [contact.displayName, primaryEmail(contact), contact.company, ...contactGroupList]
         .some((value) => value.toLocaleLowerCase().includes(needle))
     })
-  }, [items, query, group])
+  }, [contacts.groups, group, items, query])
 
-  const accountItems = useMemo(
-    () => Object.fromEntries(accounts.map((account) => [account.id, accountLabel(account)])),
-    [accounts],
-  )
   const groupItems = useMemo(
     () => ({
       __all__: label('settings:addressBookAllGroups'),
@@ -185,17 +149,17 @@ export function AddressBookDialog({
   )
 
   const selected = items.find((contact) => contact.id === selectedId) ?? null
-  const startEdit = (contact: MailContact | null) => {
+  const startEdit = (contact: Contact | null) => {
     setSelectedId(contact?.id ?? null)
     // A new contact inherits the group currently selected in the filter, so
     // creating a contact while a group is active adds it straight to that group.
-    setEditing(contact ? fieldsFrom(contact) : { ...EMPTY_FIELDS, groupNames: group ? [group] : [] })
+    setEditing(contact ? fieldsFrom(contact, contacts.groups) : { ...EMPTY_FIELDS, groupNames: group ? [group] : [] })
     setEditingId(contact?.id ?? null)
     setError(null)
     setConfirmDelete(false)
   }
 
-  const choose = (contact: MailContact) => {
+  const choose = (contact: Contact) => {
     if (mode === 'pick') {
       onPick?.(contact)
       onClose()
@@ -210,7 +174,7 @@ export function AddressBookDialog({
 
   const save = async (event: FormEvent) => {
     event.preventDefault()
-    if (!editing || !activeAccountId) return
+    if (!editing) return
     const email = editing.email.trim()
     if (!email.includes('@')) {
       setError(label('settings:addressBookInvalidEmail'))
@@ -218,12 +182,24 @@ export function AddressBookDialog({
     }
     setError(null)
     const groupNames = editing.groupNames.map((value) => value.trim()).filter(Boolean)
-    const fields = { ...editing, groupNames, groupName: groupNames[0] ?? '' }
+    const existing = editingId ? items.find((contact) => contact.id === editingId) ?? null : null
     try {
-      const saved = editingId
-        ? await contacts.updateContact({ id: editingId, ...fields })
-        : await contacts.createContact({ accountId: activeAccountId, ...fields })
-      for (const value of groupNames) savedGroups.addGroup(value)
+      const groupIds: string[] = []
+      for (const name of groupNames) {
+        const id = await contacts.addGroup(name)
+        if (id) groupIds.push(id)
+      }
+      const saved = await contacts.saveContact({
+        ...(editingId ? { id: editingId } : {}),
+        displayName: editing.name.trim(),
+        emails: existing ? contacts.emailsFor(existing, email) : [{ address: email, label: '', isPrimary: true }],
+        phone: editing.phone,
+        company: editing.company,
+        title: editing.title,
+        notes: editing.notes,
+        isStarred: existing?.isStarred ?? false,
+        groupIds,
+      })
       setSelectedId(saved.id)
       setEditing(null)
       setEditingId(null)
@@ -263,16 +239,6 @@ export function AddressBookDialog({
             aria-label={label('settings:addressBookSearchPlaceholder')}
             className="max-w-64"
           />
-          {accounts.length > 1 && (
-            <Select value={activeAccountId ?? ''} items={accountItems} onValueChange={(value) => { if (value) setActiveAccountId(value) }}>
-              <SelectTrigger className="w-44" aria-label={label('settings:addressBookAccount')}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.map((account) => <SelectItem key={account.id} value={account.id}>{accountLabel(account)}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          )}
           <Select value={group || '__all__'} items={groupItems} onValueChange={(value) => setGroup(value === '__all__' ? '' : value ?? '')}>
             <SelectTrigger className="w-40" aria-label={label('settings:addressBookFieldGroup')}>
               <SelectValue />
@@ -283,7 +249,7 @@ export function AddressBookDialog({
             </SelectContent>
           </Select>
           {mode === 'manage' && !newGroupOpen && (
-            <Button type="button" size="sm" variant="outline" onClick={() => setNewGroupOpen(true)} disabled={!activeAccountId}>
+            <Button type="button" size="sm" variant="outline" onClick={() => setNewGroupOpen(true)}>
               <HugeiconsIcon icon={Add01Icon} />
               {label('settings:addressBookNewGroup')}
             </Button>
@@ -294,11 +260,14 @@ export function AddressBookDialog({
               onSubmit={(event) => {
                 event.preventDefault()
                 const name = newGroup.trim()
-                if (name && savedGroups.addGroup(name)) {
+                if (!name) return
+                void contacts.addGroup(name).then(() => {
                   setGroup(name)
                   setNewGroup('')
                   setNewGroupOpen(false)
-                }
+                }).catch(() => {
+                  // The hook already showed the localized failure toast.
+                })
               }}
             >
               <Input
@@ -316,7 +285,7 @@ export function AddressBookDialog({
             </form>
           )}
           {mode === 'manage' && (
-            <Button type="button" size="sm" onClick={() => startEdit(null)} disabled={!activeAccountId || contacts.busy}>
+            <Button type="button" size="sm" onClick={() => startEdit(null)} disabled={contacts.busy}>
               <HugeiconsIcon icon={Add01Icon} />
               {label('settings:addressBookNew')}
             </Button>
@@ -332,27 +301,30 @@ export function AddressBookDialog({
                 {label('settings:addressBookEmpty')}
               </p>
             ) : (
-              filtered.map((contact) => (
-                <button
-                  key={contact.id}
-                  type="button"
-                  role="option"
-                  aria-selected={contact.id === selectedId}
-                  onClick={() => choose(contact)}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent data-[selected=true]:bg-accent"
-                  data-selected={contact.id === selectedId}
-                >
-                  <Avatar className="size-7 shrink-0">
-                    <AvatarFallback className="text-[10px] text-white" style={{ backgroundColor: `hsl(${avatarHue(contact.email)} 45% 42%)` }}>
-                      {initials({ name: contact.name, address: contact.email })}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-medium">{contact.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{contact.email}</span>
-                  </span>
-                </button>
-              ))
+              filtered.map((contact) => {
+                const email = primaryEmail(contact)
+                return (
+                  <button
+                    key={contact.id}
+                    type="button"
+                    role="option"
+                    aria-selected={contact.id === selectedId}
+                    onClick={() => choose(contact)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm transition-colors hover:bg-accent data-[selected=true]:bg-accent"
+                    data-selected={contact.id === selectedId}
+                  >
+                    <Avatar className="size-7 shrink-0">
+                      <AvatarFallback className="text-[10px] text-white" style={{ backgroundColor: `hsl(${avatarHue(email)} 45% 42%)` }}>
+                        {initials({ name: contact.displayName, address: email })}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-medium">{contact.displayName}</span>
+                      <span className="truncate text-xs text-muted-foreground">{email}</span>
+                    </span>
+                  </button>
+                )
+              })
             )}
           </div>
 
@@ -439,28 +411,30 @@ export function AddressBookDialog({
               <div className="flex flex-col gap-4">
                 <div className="flex items-center gap-3">
                   <Avatar className="size-12">
-                    <AvatarFallback className="text-sm text-white" style={{ backgroundColor: `hsl(${avatarHue(selected.email)} 45% 42%)` }}>
-                      {initials({ name: selected.name, address: selected.email })}
+                    <AvatarFallback className="text-sm text-white" style={{ backgroundColor: `hsl(${avatarHue(primaryEmail(selected))} 45% 42%)` }}>
+                      {initials({ name: selected.displayName, address: primaryEmail(selected) })}
                     </AvatarFallback>
                   </Avatar>
                   <div className="min-w-0">
-                    <h3 className="truncate text-base font-medium">{selected.name}</h3>
-                    <p className="truncate text-xs text-muted-foreground">{selected.email}</p>
+                    <h3 className="truncate text-base font-medium">{selected.displayName}</h3>
+                    <p className="truncate text-xs text-muted-foreground">{primaryEmail(selected)}</p>
                   </div>
                 </div>
                 <dl className="grid w-full grid-cols-1 gap-x-6 gap-y-2 text-sm lg:grid-cols-2">
                   {TEXT_FIELDS.filter((field) => field.key !== 'name' && field.key !== 'email').map((field) => (
                     <div key={field.key} className="flex min-w-0 items-start gap-3">
                       <dt className="w-20 shrink-0 text-xs text-muted-foreground">{label(field.label)}</dt>
-                      <dd className="min-w-0 break-words">{selected[field.key] || '—'}</dd>
+                      <dd className="min-w-0 break-words">{editingFieldValue(selected, field.key) || '—'}</dd>
                     </div>
                   ))}
                   <div className="flex min-w-0 items-start gap-3 lg:col-span-2">
                     <dt className="w-20 shrink-0 text-xs text-muted-foreground">{label('settings:addressBookFieldGroup')}</dt>
                     <dd className="flex min-w-0 flex-wrap gap-1">
-                      {contactGroups(selected).length === 0 ? '—' : contactGroups(selected).map((value) => (
-                        <span key={value} className="rounded-full bg-accent px-2 py-0.5 text-xs text-accent-foreground">{value}</span>
-                      ))}
+                      {groupNamesFor(selected, contacts.groups).length === 0
+                        ? '—'
+                        : groupNamesFor(selected, contacts.groups).map((value) => (
+                            <span key={value} className="rounded-full bg-accent px-2 py-0.5 text-xs text-accent-foreground">{value}</span>
+                          ))}
                     </dd>
                   </div>
                 </dl>
@@ -506,4 +480,13 @@ export function AddressBookDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+function editingFieldValue(contact: Contact, key: Exclude<keyof ContactFields, 'groupNames'>): string {
+  if (key === 'name') return contact.displayName
+  if (key === 'email') return primaryEmail(contact)
+  if (key === 'phone') return contact.phone
+  if (key === 'company') return contact.company
+  if (key === 'title') return contact.title
+  return contact.notes
 }

@@ -28,11 +28,10 @@ use crate::settings::{
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
-    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload, SyncedContactPayload,
-    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailTagPayload,
-    SyncedSenderRulePayload, SyncedSignatureBindingPayload, SyncedSignaturePayload,
-    SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
-    account_secret_refs_from_snapshot,
+    E2eeSyncRecordRow, SyncedAccountPayload, SyncedIdentityDismissalPayload, SyncedIdentityPayload,
+    SyncedMailTagPayload, SyncedSenderRulePayload, SyncedSignatureBindingPayload,
+    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    account_secret_refs_from_snapshot, parse_synced_contact_payload,
 };
 
 fn is_valid_hmac_hex(id: &str) -> bool {
@@ -1622,8 +1621,13 @@ fn apply_remote_winners_inner(
                     service.storage().delete_synced_contact(&env.id)?;
                     report.applied_records += 1;
                 } else {
-                    let contact: SyncedContactPayload = serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    // 新版结构优先；v0.9.2 旧备份使用旧的联系人字段，回退转换后再写入。
+                    let (mut contact, legacy_group_names) = parse_synced_contact_payload(plain)?;
+                    if !legacy_group_names.is_empty() {
+                        contact.group_ids = service
+                            .storage_mut()
+                            .ensure_contact_group_ids_for_names(&legacy_group_names, &now)?;
+                    }
                     let merged = service
                         .storage_mut()
                         .apply_synced_contact(&contact, &now, now_ms)?;

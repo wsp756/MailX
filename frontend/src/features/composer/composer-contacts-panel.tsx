@@ -1,15 +1,14 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import type { MailContact } from '@/generated/accounts'
+import type { Contact } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { avatarHue, initials } from '@/features/mail/format'
-import { useMailContacts } from '@/features/mail/use-mail-contacts'
-import { useContactGroups } from '@/features/mail/use-contact-groups'
+import { groupNamesFor, primaryEmail, useMailContacts } from '@/features/mail/use-mail-contacts'
 import { BUILTIN_TEMPLATES, type BuiltinTemplate } from './builtin-templates'
 import type { RecipientRow } from './recipient-field'
 
@@ -18,32 +17,29 @@ const ALL_GROUPS = '__all__'
 
 type ComposerContactsPanelProps = {
   client: MailxClient
-  accountId: string | null
   target: RecipientRow
   onTargetChange: (target: RecipientRow) => void
-  onPick: (contact: MailContact, target: RecipientRow) => void
+  onPick: (contact: Contact, target: RecipientRow) => void
   onApplyTemplate: (template: BuiltinTemplate) => void
 }
 
 /** Always-visible address book and starter templates beside the writing surface. */
-export function ComposerContactsPanel({ client, accountId, target, onTargetChange, onPick, onApplyTemplate }: ComposerContactsPanelProps) {
+export function ComposerContactsPanel({ client, target, onTargetChange, onPick, onApplyTemplate }: ComposerContactsPanelProps) {
   useTranslation()
   const translate = t as (key: string, options?: Record<string, string>) => string
-  const contacts = useMailContacts(client, accountId)
-  const savedGroups = useContactGroups(accountId)
+  const contacts = useMailContacts(client)
   const [tab, setTab] = useState<'contacts' | 'templates'>('contacts')
   const [query, setQuery] = useState('')
   const [group, setGroup] = useState(ALL_GROUPS)
 
   const groups = useMemo(() => {
-    const values = new Set<string>(savedGroups.groups)
+    const values = new Set<string>(contacts.groupNames)
     for (const contact of contacts.contacts) {
-      const names = contact.groupNames?.length ? contact.groupNames : (contact.groupName ? [contact.groupName] : [])
-      for (const name of names) values.add(name.trim())
+      for (const name of groupNamesFor(contact, contacts.groups)) values.add(name.trim())
     }
     values.delete('')
     return [...values].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
-  }, [contacts.contacts, savedGroups.groups])
+  }, [contacts.contacts, contacts.groupNames, contacts.groups])
 
   const groupItems = useMemo(
     () => ({
@@ -56,13 +52,14 @@ export function ComposerContactsPanel({ client, accountId, target, onTargetChang
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase()
     return contacts.contacts.filter((contact) => {
-      const names = contact.groupNames?.length ? contact.groupNames : (contact.groupName ? [contact.groupName] : [])
+      const names = groupNamesFor(contact, contacts.groups)
       if (group !== ALL_GROUPS && !names.includes(group)) return false
       if (!needle) return true
-      return [contact.name, contact.email, contact.company, ...names]
+      const email = primaryEmail(contact)
+      return [contact.displayName, email, contact.company, ...names]
         .some((value) => value.toLocaleLowerCase().includes(needle))
     })
-  }, [contacts.contacts, query, group])
+  }, [contacts.contacts, contacts.groups, group, query])
 
   return (
     <aside data-slot="composer-contacts" aria-label={t('composer:contactsSidebar')}
@@ -117,8 +114,8 @@ export function ComposerContactsPanel({ client, accountId, target, onTargetChang
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {Object.entries(groupItems).map(([value, label]) => (
-                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                {Object.entries(groupItems).map(([value, itemLabel]) => (
+                  <SelectItem key={value} value={value}>{itemLabel}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -129,26 +126,29 @@ export function ComposerContactsPanel({ client, accountId, target, onTargetChang
             ) : filtered.length === 0 ? (
               <p className="px-3 py-8 text-center text-xs text-muted-foreground">{t('composer:contactsEmpty')}</p>
             ) : (
-              filtered.map((contact) => (
-                <button
-                  key={contact.id}
-                  type="button"
-                  role="option"
-                  aria-selected={false}
-                  onClick={() => onPick(contact, target)}
-                  className="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-accent"
-                >
-                  <Avatar className="size-7 shrink-0">
-                    <AvatarFallback className="text-[10px] text-white" style={{ backgroundColor: `hsl(${avatarHue(contact.email)} 45% 42%)` }}>
-                      {initials({ name: contact.name, address: contact.email })}
-                    </AvatarFallback>
-                  </Avatar>
-                  <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-sm font-medium">{contact.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{contact.email}</span>
-                  </span>
-                </button>
-              ))
+              filtered.map((contact) => {
+                const email = primaryEmail(contact)
+                return (
+                  <button
+                    key={contact.id}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    onClick={() => onPick(contact, target)}
+                    className="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-accent"
+                  >
+                    <Avatar className="size-7 shrink-0">
+                      <AvatarFallback className="text-[10px] text-white" style={{ backgroundColor: `hsl(${avatarHue(email)} 45% 42%)` }}>
+                        {initials({ name: contact.displayName, address: email })}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-sm font-medium">{contact.displayName}</span>
+                      <span className="truncate text-xs text-muted-foreground">{email}</span>
+                    </span>
+                  </button>
+                )
+              })
             )}
           </div>
         </>

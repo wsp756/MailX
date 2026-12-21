@@ -531,12 +531,9 @@ pub fn import_backup_bytes(
                             || plain
                                 .as_deref()
                                 .and_then(|p| {
-                                    serde_json::from_slice::<
-                                        crate::storage::e2ee_sync::SyncedContactPayload,
-                                    >(p)
-                                    .ok()
+                                    crate::storage::e2ee_sync::parse_synced_contact_payload(p).ok()
                                 })
-                                .is_some_and(|c| {
+                                .is_some_and(|(c, _)| {
                                     c.emails.iter().any(|e| {
                                         local_contact_emails
                                             .contains(&e.address.to_ascii_lowercase())
@@ -545,7 +542,6 @@ pub fn import_backup_bytes(
                     }
                     super::model::record_kinds::PLANNER_ITEM => {
                         local_planner_item_ids.contains(&env.id)
-                    }
                     }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)

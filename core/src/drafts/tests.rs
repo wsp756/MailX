@@ -897,7 +897,6 @@ async fn edit_again_reopens_the_message_with_its_recipients_subject_and_body() {
 
 #[tokio::test]
 async fn from_requests_are_idempotent() {
-async fn from_requests_are_idempotent() {
     let f = fixture(&[plain("hi"), plain("forward me")]);
     let request = CreateDraftFromRequest {
         sender_address: None,

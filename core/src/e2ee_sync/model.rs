@@ -1015,7 +1015,9 @@ pub mod record_kinds {
             SIGNATURE | SIGNATURE_BINDING | TEMPLATE | TEMPLATE_BINDING => {
                 categories.compose_assets
             }
-            MAIL_TAG | MAIL_RULE | SENDER_RULE | CONTACT_GROUP | CONTACT | PLANNER_ITEM => categories.organize,
+            MAIL_TAG | MAIL_RULE | SENDER_RULE | CONTACT_GROUP | CONTACT | PLANNER_ITEM => {
+                categories.organize
+            }
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
             | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
                 categories.preferences

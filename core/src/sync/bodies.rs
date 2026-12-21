@@ -1907,71 +1907,73 @@ async fn run(
         return FlightOutcome::Err(internal());
     };
     match prepared {
-    Ok((blob, rendered)) => {
-        let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
-        match store(&shared, &token, move |service, identity| {
-            if service.body_commit_download(
-                identity,
-                &blob,
-                &rendered,
-                is_partial,
-                pin_offline,
-            )? {
-                // The body is now cached, so incoming rules with body
-                // conditions can finally be evaluated for this message.
-                let applied = service.reapply_incoming_rules_for_message(&identity.message_id)?;
-                Ok(applied)
-            } else {
-                Err(stale())
-            }
-        })
-        .await
-        {
-            Ok(applied) => {
-                if applied > 0
-                    && let Some(events) = &shared.events
-                {
-                    events.emit(&CoreEvent::MailStateChanged(
-                        crate::events::MailStateChanged {
-                            account_ids: Vec::new(),
-                            email_ids: vec![token.identity.message_id.clone()],
-                            source: crate::events::MailChangeSource::User,
-                            kind: crate::events::MailStateChangeKind::Tags,
-                            changed_count: applied,
-                            undo_token: None,
+        Ok((blob, rendered)) => {
+            let pin_offline = token.offline && token.offline_pin.load(Ordering::SeqCst);
+            match store(&shared, &token, move |service, identity| {
+                if service.body_commit_download(
+                    identity,
+                    &blob,
+                    &rendered,
+                    is_partial,
+                    pin_offline,
+                )? {
+                    // The body is now cached, so incoming rules with body
+                    // conditions can finally be evaluated for this message.
+                    let applied =
+                        service.reapply_incoming_rules_for_message(&identity.message_id)?;
+                    Ok(applied)
+                } else {
+                    Err(stale())
+                }
+            })
+            .await
+            {
+                Ok(applied) => {
+                    if applied > 0
+                        && let Some(events) = &shared.events
+                    {
+                        events.emit(&CoreEvent::MailStateChanged(
+                            crate::events::MailStateChanged {
+                                account_ids: Vec::new(),
+                                email_ids: vec![token.identity.message_id.clone()],
+                                source: crate::events::MailChangeSource::User,
+                                kind: crate::events::MailStateChangeKind::Tags,
+                                changed_count: applied,
+                                undo_token: None,
+                            },
+                        ));
+                    }
+                    metrics.process = process_started.elapsed();
+                    progress.finish(
+                        body.bytes_received,
+                        token.preserve_ready_cache && !is_partial,
+                    );
+                    metrics.emit(
+                        &shared,
+                        if is_partial {
+                            BodyFetchOutcome::PartialDownloaded
+                        } else {
+                            BodyFetchOutcome::Downloaded
                         },
-                    ));
+                        None,
+                    );
+                    if !token.offline && !token.prefetch {
+                        wake_offline_hook(&shared, &token.identity.account_id);
+                    }
+                    FlightOutcome::Ready
                 }
-                metrics.process = process_started.elapsed();
-                progress.finish(
-                    body.bytes_received,
-                    token.preserve_ready_cache && !is_partial,
-                );
-                metrics.emit(
-                    &shared,
-                    if is_partial {
-                        BodyFetchOutcome::PartialDownloaded
-                    } else {
-                        BodyFetchOutcome::Downloaded
-                    },
-                    None,
-                );
-                if !token.offline && !token.prefetch {
-                    wake_offline_hook(&shared, &token.identity.account_id);
+                Err(error) if error.code == ErrorCode::NotFound => {
+                    metrics.process = process_started.elapsed();
+                    metrics.emit(
+                        &shared,
+                        BodyFetchOutcome::Stale,
+                        Some(BodyFailureCode::Stale),
+                    );
+                    FlightOutcome::Err(error)
                 }
-                FlightOutcome::Ready
+                Err(error) => FlightOutcome::Err(error),
             }
-            Err(error) if error.code == ErrorCode::NotFound => {
-                metrics.process = process_started.elapsed();
-                metrics.emit(
-                    &shared,
-                    BodyFetchOutcome::Stale,
-                    Some(BodyFailureCode::Stale),
-                );
-                FlightOutcome::Err(error)
-            }
-            Err(error) => FlightOutcome::Err(error),
-        },
+        }
         Err(code) => {
             metrics.process = process_started.elapsed();
             fail_and_emit(&shared, &token, code, metrics).await

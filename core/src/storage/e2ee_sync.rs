@@ -19,9 +19,8 @@ use crate::e2ee_sync::model::{
     E2eeSyncCategories, StoredSyncConfig, SyncRecordEnvelope, record_kinds,
 };
 use crate::error::{AppError, ErrorCode};
-use crate::mail::address_book::{validate_account_id, validate_contact_fields};
+use crate::mail::MailCategory;
 use crate::mail::rules::MailRule;
-use crate::mail::{MailCategory, MailContactFields};
 use crate::settings::SyncWindow;
 
 #[derive(Clone, Debug)]
@@ -177,7 +176,6 @@ pub(crate) struct SyncedMailTagPayload {
     pub sort_order: i64,
 }
 
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SyncedSenderRulePayload {
@@ -231,6 +229,127 @@ pub(crate) struct SyncedContactPayload {
     pub group_ids: Vec<String>,
     #[serde(default)]
     pub vcard_extra: Option<String>,
+}
+
+/// 旧版本（v0.9.2 及以前）备份中的联系人结构。
+///
+/// 旧版把联系人挂在账号下，邮箱只有一个字符串，分组以名称而非 ID 保存。
+/// 该结构只用于读取旧备份，字段与 `git show cad7f55d^1` 中的历史定义一致。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LegacySyncedContactPayload {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub group_name: String,
+    #[serde(default)]
+    pub group_names: Vec<String>,
+    #[serde(default)]
+    pub company: String,
+    #[serde(default)]
+    pub department: String,
+    #[serde(default)]
+    pub position: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+/// 把旧版联系人转换为当前结构。旧版的 `department`、`position`、`role`、`address`
+/// 在当前结构中已无独立字段，这些内容按语义拼入 `notes`，避免数据丢失。
+/// 返回值为 `(当前结构, 分组名称列表)`；分组名称由调用方解析为分组 ID。
+impl LegacySyncedContactPayload {
+    pub(crate) fn into_current(self) -> (SyncedContactPayload, Vec<String>) {
+        let raw_email = self.email.trim();
+        let display_name = if !self.name.trim().is_empty() {
+            self.name.trim().to_owned()
+        } else if !raw_email.is_empty() {
+            raw_email
+                .split_once('@')
+                .map_or(raw_email, |(local, _)| local)
+                .to_owned()
+        } else {
+            String::new()
+        };
+        let emails = if raw_email.is_empty() {
+            Vec::new()
+        } else {
+            vec![SyncedContactEmailPayload {
+                address: raw_email.to_owned(),
+                label: String::new(),
+                is_primary: true,
+            }]
+        };
+
+        let mut extra_notes = Vec::new();
+        for (label, value) in [
+            ("部门", self.department.as_str()),
+            ("职位", self.position.as_str()),
+            ("角色", self.role.as_str()),
+            ("地址", self.address.as_str()),
+        ] {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                extra_notes.push(format!("{label}: {trimmed}"));
+            }
+        }
+        let mut notes = self.notes.trim().to_owned();
+        if !extra_notes.is_empty() {
+            if !notes.is_empty() {
+                notes.push('\n');
+            }
+            notes.push_str(&extra_notes.join("\n"));
+        }
+
+        let mut group_names = Vec::new();
+        for raw in self
+            .group_names
+            .iter()
+            .chain(std::iter::once(&self.group_name))
+        {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !group_names.iter().any(|g: &String| g == trimmed) {
+                group_names.push(trimmed.to_owned());
+            }
+        }
+
+        let contact = SyncedContactPayload {
+            id: self.id,
+            uid: String::new(),
+            display_name,
+            emails,
+            company: self.company,
+            title: self.position,
+            phone: self.phone,
+            notes,
+            is_starred: false,
+            source: String::new(),
+            group_ids: Vec::new(),
+            vcard_extra: None,
+        };
+        (contact, group_names)
+    }
+}
+
+/// 解析联系人 payload：新版结构优先，失败时回退到旧备份结构。
+/// 这样云端同步仍走新版，旧备份恢复无需改动归档本身。
+pub(crate) fn parse_synced_contact_payload(
+    bytes: &[u8],
+) -> Result<(SyncedContactPayload, Vec<String>), AppError> {
+    if let Ok(current) = serde_json::from_slice::<SyncedContactPayload>(bytes) {
+        return Ok((current, Vec::new()));
+    }
+    let legacy: LegacySyncedContactPayload =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    Ok(legacy.into_current())
 }
 
 fn tls_to_db(tls: TlsMode) -> &'static str {
@@ -1085,8 +1204,6 @@ impl Storage {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
-
- }
 
     // --- Layer 1 Entity Apply Helpers (RemoteApply) ---
 
@@ -2543,6 +2660,59 @@ impl Storage {
         Ok(())
     }
 
+    /// 供旧备份联系人迁移使用：按分组名称查找现有分组，不存在则创建。
+    /// 名称比较忽略大小写，与新版的分组去重规则保持一致。
+    pub(crate) fn ensure_contact_group_ids_for_names(
+        &mut self,
+        names: &[String],
+        now: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+        let tx = self.db.transaction()?;
+        let mut result = Vec::new();
+        for raw in names {
+            let name = raw.trim();
+            if name.is_empty()
+                || name.chars().count() > crate::contacts::MAX_CONTACT_GROUP_NAME_CHARS
+            {
+                continue;
+            }
+            let existing: Option<String> = {
+                let mut stmt =
+                    tx.prepare("SELECT id, name FROM contact_groups WHERE book_id = ?1")?;
+                let rows = stmt
+                    .query_map([book_id], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.into_iter()
+                    .find(|(_, existing)| existing.eq_ignore_ascii_case(name))
+                    .map(|(id, _)| id)
+            };
+            let group_id = if let Some(id) = existing {
+                id
+            } else {
+                let id = Uuid::new_v4().to_string();
+                let next_order: i32 = tx.query_row(
+                    "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM contact_groups WHERE book_id = ?1",
+                    [book_id],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![id, book_id, name, next_order, now],
+                )?;
+                id
+            };
+            if !result.contains(&group_id) {
+                result.push(group_id);
+            }
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+
     pub(crate) fn export_synced_contacts(&self) -> Result<Vec<SyncedContactPayload>, AppError> {
         let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
         let mut stmt = self.db.prepare(
@@ -3348,5 +3518,88 @@ mod contact_sync_tests {
                 .code,
             ErrorCode::SyncCorruptData
         );
+    }
+
+    /// v0.9.2 旧备份里的联系人 payload 必须能被兼容解析，且分组名保留下来。
+    #[test]
+    fn legacy_contact_payload_is_parsed_with_groups_preserved() {
+        let legacy = serde_json::json!({
+            "id": "00ebf83d-7efd-4a0c-ad2a-62bd16fa6d95",
+            "accountId": "acc-1",
+            "name": "张三",
+            "email": "zhangsan@example.com",
+            "phone": "13800000000",
+            "address": "北京市朝阳区",
+            "groupName": "同事",
+            "groupNames": ["同事", "朋友", "同事"],
+            "company": "示例公司",
+            "department": "研发部",
+            "position": "工程师",
+            "role": "开发",
+            "notes": "旧备注",
+            "createdAt": "2026-12-16T14:00:00.000Z",
+            "updatedAt": "2026-12-16T14:00:00.000Z"
+        });
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let (contact, groups) = parse_synced_contact_payload(&bytes).unwrap();
+
+        assert_eq!(contact.display_name, "张三");
+        assert_eq!(contact.emails.len(), 1);
+        assert_eq!(contact.emails[0].address, "zhangsan@example.com");
+        assert!(contact.emails[0].is_primary);
+        assert_eq!(contact.company, "示例公司");
+        assert_eq!(contact.phone, "13800000000");
+        assert!(contact.notes.contains("旧备注"));
+        assert!(contact.notes.contains("研发部"));
+        assert!(contact.notes.contains("北京市朝阳区"));
+        // 分组去重，且忽略空的 groupName 重复项。
+        assert_eq!(groups, vec!["同事".to_string(), "朋友".to_string()]);
+    }
+
+    /// 旧 payload 经兼容解析、分组落库后，能像新版联系人一样写入并被读回。
+    #[test]
+    fn legacy_contact_payload_can_be_applied_and_read_back() {
+        let (_dir, mut storage) = open();
+        let legacy = serde_json::json!({
+            "id": "00ebf83d-7efd-4a0c-ad2a-62bd16fa6d95",
+            "name": "李四",
+            "email": "lisi@example.com",
+            "groupNames": ["同事"],
+            "company": "示例公司"
+        });
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        let (mut contact, groups) = parse_synced_contact_payload(&bytes).unwrap();
+        contact.group_ids = storage
+            .ensure_contact_group_ids_for_names(&groups, "2026-12-21T02:00:00.000Z")
+            .unwrap();
+        assert_eq!(contact.group_ids.len(), 1);
+
+        storage
+            .apply_synced_contact(&contact, "2026-12-21T02:00:00.000Z", 1_700_000_000_000)
+            .unwrap();
+
+        let exported = storage.export_synced_contacts().unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].display_name, "李四");
+        assert_eq!(exported[0].emails[0].address, "lisi@example.com");
+        assert_eq!(exported[0].group_ids.len(), 1);
+
+        let groups = storage.export_synced_contact_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "同事");
+    }
+
+    /// 新版 payload 必须保持原样解析，兼容逻辑不能改变现有行为。
+    #[test]
+    fn current_contact_payload_is_unchanged_by_compat_parser() {
+        let current = payload(
+            "11111111-1111-4111-8111-111111111111",
+            "王五",
+            "wangwu@example.com",
+        );
+        let bytes = serde_json::to_vec(&current).unwrap();
+        let (parsed, groups) = parse_synced_contact_payload(&bytes).unwrap();
+        assert_eq!(parsed, current);
+        assert!(groups.is_empty());
     }
 }

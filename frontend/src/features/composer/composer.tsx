@@ -5,7 +5,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, 
 import { DragDropProvider } from '@dnd-kit/react'
 import { Accessibility, Feedback, PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon, UserMultiple02Icon } from '@hugeicons/core-free-icons'
+import { AlertCircleIcon, Attachment01Icon, MailOpen01Icon, QuillWrite01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import type { Account, AttachmentPolicy, OpenPgpSendOptions, SenderIdentity } from '@/generated/accounts'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -37,7 +37,7 @@ import { toast } from '@/components/ui/toast'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { isValidAddress, mergeRecipients, type Recipient } from './address-parse'
-import { AddressBookDialog } from '@/features/mail/address-book-dialog'
+import { primaryEmail } from '@/features/mail/use-mail-contacts'
 import { ComposerContactsPanel } from './composer-contacts-panel'
 import type { BuiltinTemplate } from './builtin-templates'
 import { RecipientField, type RecipientDragData, type RecipientDropData, type RecipientFieldHandle, type RecipientRow } from './recipient-field'
@@ -152,7 +152,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   const [ccPinOverride, setCcPinOverride] = useState<boolean | null>(null)
   const [bccPinOverride, setBccPinOverride] = useState<boolean | null>(null)
   const [contactsTarget, setContactsTarget] = useState<RecipientRow>('to')
-  const [addressBookOpen, setAddressBookOpen] = useState(false)
   const [error, setError] = useState<ComposerProblem | null>(null)
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -701,24 +700,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   return (
     <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-col"
       onPointerDownCapture={acted} onKeyDownCapture={(event) => { acted(); onShortcut(event) }}>
-      <AddressBookDialog
-        open={addressBookOpen}
-        client={client}
-        accountId={fields.accountId || null}
-        accounts={accounts.map((account) => ({ id: account.id, displayName: account.displayName, emailAddress: account.emailAddress }))}
-        mode="pick"
-        onClose={() => setAddressBookOpen(false)}
-        onPick={(contact) => {
-          editor.update({
-            to: mergeRecipients(fields.to, [{
-              name: contact.name,
-              address: contact.email,
-              valid: isValidAddress(contact.email),
-            }]),
-          })
-          rowRefs.to.current?.focus()
-        }}
-      />
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-0.5 px-3 pt-3">
@@ -765,23 +746,6 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                   autoFocus: fields.to.length === 0 && !fields.subject,
                   trailing: (
                     <>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={(
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              disabled={readOnly}
-                              aria-label={t('composer:addressBook')}
-                              onClick={() => setAddressBookOpen(true)}
-                            />
-                          )}
-                        >
-                          <HugeiconsIcon icon={UserMultiple02Icon} className="size-3.5" />
-                        </TooltipTrigger>
-                        <TooltipContent>{t('composer:addressBook')}</TooltipContent>
-                      </Tooltip>
                       {!ccVisible && <RowToggle row="cc" label={t('composer:field.cc')} tip={t('composer:field.ccShortcut', { mod: MOD_KEY })} disabled={readOnly} onOpen={() => focusRow('cc')} />}
                       {!bccVisible && <RowToggle row="bcc" label={t('composer:field.bcc')} tip={t('composer:field.bccShortcut', { mod: MOD_KEY })} disabled={readOnly} onOpen={() => focusRow('bcc')} />}
                     </>
@@ -1023,10 +987,9 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
         </div>
         <ComposerContactsPanel
           client={client}
-          accountId={fields.accountId || null}
           target={contactsTarget}
           onTargetChange={setContactsTarget}
-          onPick={(contact, row) => addContact(contact, row)}
+          onPick={(contact, row) => addContact({ name: contact.displayName, email: primaryEmail(contact) }, row)}
           onApplyTemplate={applyBuiltinTemplate}
         />
       </div>

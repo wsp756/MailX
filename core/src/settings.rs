@@ -2031,7 +2031,6 @@ impl AppSettings {
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
         }
-        }
         let appearance = self.appearance;
         if !(INTERFACE_FONT_SIZE_MIN..=INTERFACE_FONT_SIZE_MAX)
             .contains(&appearance.interface_font_size)

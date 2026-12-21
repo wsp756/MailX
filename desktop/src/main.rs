@@ -160,7 +160,6 @@ fn main() {
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
-                        inbox_prefetch::after_sync(&handle, sync_state);
                         badge::refresh(&handle);
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -344,6 +343,20 @@ fn main() {
                     }
                     mailx_core::CoreEvent::PlannerChanged(change) => {
                         let _ = handle.emit(event.wire_name(), change);
+                    }
+                    mailx_core::CoreEvent::OfflineDownload(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
+                    }
+                    mailx_core::CoreEvent::FolderTransfer(progress) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            progress,
+                        );
                     }
                 });
             let events: mailx_core::Events = if let Ok(path) = &data_dir {

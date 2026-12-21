@@ -1,9 +1,9 @@
 /* eslint-disable react-refresh/only-export-components -- resolver helpers are deliberately colocated with the provider */
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
-import { useQueries } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import type { MailAddress } from '@/generated/accounts'
 import type { MailxClient } from '@/lib/mailx-client'
-import { addressBookKeys } from '@/lib/query-client'
+import { contactKeys } from '@/lib/query-client'
 
 export type ContactNameResolver = (person: MailAddress, accountId?: string | null) => string | null
 
@@ -15,48 +15,36 @@ function emailKey(value: string): string {
 }
 
 /**
- * Loads each account's local address book (through the shared query cache) and
- * resolves a display name by email address. The owning account wins; other
- * accounts are a fallback so a unified inbox still shows known contacts.
+ * Resolves a display name from the shared saved-contact store. The store is
+ * global, so the resolver no longer needs a per-account address book; the
+ * optional account argument is kept for existing call sites.
  */
-export function useContactNameResolver(client: MailxClient, accountIds: readonly string[]): ContactNameResolver {
-  const key = accountIds.join('|')
-  const ids = useMemo(() => Array.from(new Set(key.split('|').filter(Boolean))), [key])
-  const queries = useQueries({
-    queries: ids.map((accountId) => ({
-      queryKey: addressBookKeys.list(accountId),
-      queryFn: () => client.listMailContacts(accountId),
-      enabled: Boolean(accountId),
-    })),
+export function useContactNameResolver(client: MailxClient): ContactNameResolver {
+  const query = useQuery({
+    queryKey: contactKeys.list(),
+    queryFn: () => client.listContacts(),
   })
 
-  // `useQueries` returns a fresh result array on every render. Deriving from its
-  // identity would rebuild the resolver constantly and re-render every consumer,
-  // so key the memo on the underlying data versions instead.
-  const dataSignature = queries.map((query) => `${query.dataUpdatedAt ?? 0}:${query.data?.length ?? 0}`).join('|')
+  // React Query returns a new result object on each render. Keying the memo on
+  // the data version prevents needless resolver changes and consumer rerenders.
+  const dataSignature = `${query.dataUpdatedAt ?? 0}:${query.data?.length ?? 0}`
   const names = useMemo(() => {
-    const byAccount = new Map<string, Map<string, string>>()
-    const fallback = new Map<string, string>()
-    ids.forEach((accountId, index) => {
-      const map = new Map<string, string>()
-      for (const contact of queries[index]?.data ?? []) {
-        const address = emailKey(contact.email)
-        const name = contact.name.trim()
-        if (!address || !name) continue
-        if (!map.has(address)) map.set(address, name)
-        if (!fallback.has(address)) fallback.set(address, name)
+    const byAddress = new Map<string, string>()
+    for (const contact of query.data ?? []) {
+      const name = contact.displayName.trim()
+      if (!name) continue
+      for (const email of contact.emails) {
+        const address = emailKey(email.address)
+        if (address && !byAddress.has(address)) byAddress.set(address, name)
       }
-      byAccount.set(accountId, map)
-    })
-    return { byAccount, fallback }
+    }
+    return byAddress
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ids, dataSignature])
+  }, [dataSignature])
 
-  return useCallback((person: MailAddress, accountId?: string | null) => {
+  return useCallback((person: MailAddress) => {
     const address = emailKey(person.address)
-    if (!address) return null
-    const own = accountId ? names.byAccount.get(accountId)?.get(address) : null
-    return own ?? names.fallback.get(address) ?? null
+    return address ? names.get(address) ?? null : null
   }, [names])
 }
 

@@ -168,7 +168,7 @@ fn main() {
             "contacts_import_vcard",
             "contacts_export_vcard",
             "contacts_save_vcard_file",
-            "contacts_set_auto_save_preference"
+            "contacts_set_auto_save_preference",
             "contacts_list_aggregations",
             "contacts_set_aggregation",
             "contacts_rename_aggregation",
@@ -180,7 +180,6 @@ fn main() {
             "attachments_reveal",
             "attachments_open",
             "attachments_preview_image",
-            "attachments_open",
             "attachments_read",
             "attachments_preview_window_open",
             "emails_preview_body_image",
