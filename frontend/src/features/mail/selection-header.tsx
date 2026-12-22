@@ -8,10 +8,8 @@ import {
   Cancel01Icon,
   Clock01Icon,
   Delete02Icon,
-  FileExportIcon,
   Folder01Icon,
   FolderExportIcon,
-  FolderZipIcon,
   InboxIcon,
   Mail01Icon,
   MailOpen01Icon,
@@ -19,6 +17,8 @@ import {
   StarIcon,
   StarOffIcon,
   Tag01Icon,
+  Tag02Icon,
+  UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import type { MailTag, SelectedEmail, WeekStartsOn } from '@/generated/accounts'
 import { Button } from '@/components/ui/button'
@@ -65,18 +65,26 @@ export type SelectionActions = {
   onMove?: () => void
   /** Whether the picked messages can move together (one account, server mail); see `canMove`. */
   canMovePicked: boolean
-  /** Moves the picked Trash messages back to their account's inbox; `undefined` where not offered. */
+  /** Whether the selection bar is in the Trash / Junk view (shows Restore to Inbox inline). */
+  showRestoreToInbox?: boolean
+  /** Moves the picked Trash/Junk messages back to their account's inbox; `undefined` where not offered. */
   onRestoreToInbox?: () => void
-  /** Whether every picked message can go back to its account's inbox; see `canRestoreToInbox`. */
+  /** Whether at least one picked message can go back to its account's inbox; see `canRestoreToInbox`. */
   canRestorePicked: boolean
+  /** True in the Blocked Senders view: hides inapplicable Archive/Snooze and shows Unblock Senders. */
+  blockedView?: boolean
+  /** Unblocks the distinct senders of the picked messages in the Blocked Senders view. */
+  onUnblockSenders?: () => void
+  /** Whether at least one picked message has a sender address that can be unblocked. */
+  canUnblockPicked?: boolean
+  /** Current tag when inside a specific tag view, enabling one-click batch removal. */
+  activeTag?: Pick<MailTag, 'id' | 'name'> | null
+  /** Removes the active tag from every picked message. */
+  onRemoveActiveTag?: () => void
   /** Opens the local folder picker for the picked messages; `undefined` where saving is not offered. */
   onSaveToLocal?: () => void
   /** Whether at least one picked message can be copied to a local folder. */
   canSavePicked: boolean
-  /** Downloads every non-inline attachment of the picked messages to the default folder. */
-  onDownloadAttachments?: () => void
-  /** Exports each picked message as an `.eml` file. */
-  onExportEmails?: () => void
   /** Local mail tags catalog for batch tagging picked messages. */
   tags?: MailTag[]
   tagBusy?: boolean
@@ -122,15 +130,18 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const archiving = actions.archiveMode === 'archive'
   const archiveLabel = archiving ? t('mail:archive') : t('mail:unarchive')
   const unsnoozing = actions.snoozeMode === 'unsnooze'
-  const hasSnooze = Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const showArchive = !actions.blockedView
+  const hasSnooze = !actions.blockedView && Boolean(unsnoozing ? actions.onUnsnooze : actions.onSnooze)
+  const showRestore = Boolean(actions.onRestoreToInbox && (actions.showRestoreToInbox || actions.canRestorePicked))
+  const showUnblock = Boolean(actions.blockedView && actions.onUnblockSenders)
+  const showRemoveActiveTag = Boolean(actions.activeTag && actions.onRemoveActiveTag)
   const hasTags = Boolean(actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag)
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
 
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
-  const foldFlags = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasFileActions = Boolean(actions.onDownloadAttachments || actions.onExportEmails)
-  const hasOverflow = (foldSecondary && (Boolean(actions.onMove) || Boolean(actions.onSaveToLocal) || hasSnooze || hasTags)) || foldFlags || hasFileActions
+  const foldTight = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
+  const hasOverflow = foldSecondary
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
@@ -170,7 +181,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             <HugeiconsIcon icon={anyUnstarred ? StarIcon : StarOffIcon} />
           </IconButton>
         )}
-        {!foldFlags && (
+        {showArchive && !foldTight && (
           <IconButton
             label={archiveLabel}
             tip={archiveBlocked ? (archiving ? t('mail:archiveInboxOnly') : t('mail:unarchiveArchivedOnly')) : undefined}
@@ -196,13 +207,22 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onPick={(date) => actions.onSnooze?.(date)}
           />
         ))}
-        {actions.onRestoreToInbox && (
+        {showRestore && actions.onRestoreToInbox && (
           <IconButton
             label={t('mail:moveToInbox')}
             disabled={none || !actions.canRestorePicked}
             onClick={actions.onRestoreToInbox}
           >
             <HugeiconsIcon icon={InboxIcon} />
+          </IconButton>
+        )}
+        {showUnblock && actions.onUnblockSenders && (
+          <IconButton
+            label={t('mail:unblockSelectedSenders')}
+            disabled={none || !actions.canUnblockPicked}
+            onClick={actions.onUnblockSenders}
+          >
+            <HugeiconsIcon icon={UnavailableIcon} />
           </IconButton>
         )}
         {!foldSecondary && actions.onMove && (
@@ -213,6 +233,15 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
             onClick={actions.onMove}
           >
             <HugeiconsIcon icon={FolderExportIcon} />
+          </IconButton>
+        )}
+        {!foldSecondary && showRemoveActiveTag && actions.activeTag && actions.onRemoveActiveTag && (
+          <IconButton
+            label={t('mail:removeFromCurrentTag', { name: actions.activeTag.name })}
+            disabled={none || actions.tagBusy}
+            onClick={actions.onRemoveActiveTag}
+          >
+            <HugeiconsIcon icon={Tag02Icon} />
           </IconButton>
         )}
         {!foldSecondary && hasTags && actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag && (
@@ -236,7 +265,6 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
         )}
         <IconButton
           label={t('mail:delete')}
-          tip={count > 0 && deletable === 0 ? t('mail:deleteLocalOnlyBatch') : undefined}
           disabled={none || deletable === 0}
           className="text-destructive hover:text-destructive"
           onClick={actions.onDelete}
@@ -272,7 +300,7 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                   <DropdownMenuSeparator />
                 </>
               )}
-              {(foldSecondary || foldFlags) && (
+              {(foldSecondary || foldTight) && (
                 <DropdownMenuGroup>
                   {foldSecondary && (
                     <DropdownMenuItem
@@ -283,10 +311,16 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                       <span>{anyUnstarred ? t('mail:star') : t('mail:unstar')}</span>
                     </DropdownMenuItem>
                   )}
-                  {foldFlags && (
+                  {showArchive && foldTight && (
                     <DropdownMenuItem disabled={none || archiveBlocked} onClick={actions.onArchive}>
                       <HugeiconsIcon icon={archiving ? Archive02Icon : ArchiveRestoreIcon} />
                       <span>{archiveLabel}</span>
+                    </DropdownMenuItem>
+                  )}
+                  {foldSecondary && showRemoveActiveTag && actions.activeTag && actions.onRemoveActiveTag && (
+                    <DropdownMenuItem disabled={none || actions.tagBusy} onClick={actions.onRemoveActiveTag}>
+                      <HugeiconsIcon icon={Tag02Icon} />
+                      <span>{t('mail:removeFromCurrentTag', { name: actions.activeTag.name })}</span>
                     </DropdownMenuItem>
                   )}
                   {foldSecondary && hasTags && (
@@ -345,25 +379,6 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuGroup>
-              )}
-              {hasFileActions && (
-                <>
-                  {(foldSecondary || foldFlags) && <DropdownMenuSeparator />}
-                  <DropdownMenuGroup>
-                    {actions.onDownloadAttachments && (
-                      <DropdownMenuItem disabled={none} onClick={actions.onDownloadAttachments}>
-                        <HugeiconsIcon icon={FolderZipIcon} />
-                        <span>{t('mail:batchDownloadAttachments')}</span>
-                      </DropdownMenuItem>
-                    )}
-                    {actions.onExportEmails && (
-                      <DropdownMenuItem disabled={none} onClick={actions.onExportEmails}>
-                        <HugeiconsIcon icon={FileExportIcon} />
-                        <span>{t('mail:batchExportEmails')}</span>
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuGroup>
-                </>
               )}
             </DropdownMenuContent>
           </DropdownMenu>

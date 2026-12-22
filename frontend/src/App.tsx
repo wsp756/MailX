@@ -1,17 +1,13 @@
 import { useEffect, useMemo } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { AppearanceSync } from '@/features/settings/settings-queries'
-import { ThemeToggle } from '@/features/settings/theme-toggle'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
-import { useUpdater } from '@/features/updater/updater-context'
-import { McpTitleIcon } from '@/features/mcp/mcp-title-icon'
-import { UpdateIndicator } from '@/features/updater/update-indicator'
+import { UpdaterTitleBar } from '@/features/updater/updater-title-bar'
 import { Toaster } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { t } from '@/i18n'
 import { ErrorNotice } from '@/components/error-notice'
-import { NewMailToasts } from '@/features/mail/new-mail-toast'
 import { FailureBoundary } from '@/components/failure-boundary'
 import { reportFailureTo } from '@/lib/report-failure'
 import { StartupGate } from '@/features/startup/startup-gate'
@@ -26,8 +22,6 @@ import { host, mockSeed, transport } from '@/lib/host'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
 import { createHttpClient } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
-import { attachmentPreviewRequest } from '@/lib/attachment-preview-window'
-import { AttachmentPreviewWindow } from '@/features/mail/attachment-preview-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { createQueryClient } from '@/lib/query-client'
 import { resetSettingsCache } from '@/lib/settings-cache'
@@ -40,7 +34,6 @@ import type { WebAuthUser } from '@/features/web-auth/auth-api'
 import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
-import { WebAccountButton } from '@/features/web-auth/web-account-security'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
@@ -74,7 +67,6 @@ const queryClient = createQueryClient()
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()
-const attachmentPreview = transport === 'ipc' ? attachmentPreviewRequest() : null
 const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
   ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
   : null
@@ -144,15 +136,6 @@ function App() {
     )
   }
 
-  if (attachmentPreview) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <Toaster />
-        <AttachmentPreviewWindow client={client} request={attachmentPreview} />
-      </QueryClientProvider>
-    )
-  }
-
   if (role.kind === 'composer') {
     return (
       <QueryClientProvider client={queryClient}>
@@ -204,13 +187,7 @@ function AuthenticatedWorkbench({
               <TitleBar host={windowHost} />
               {/* Encloses the gate too: Settings → About reads the update state. */}
               <UpdaterProvider client={client} noticesDisabled>
-                <UpdaterTitleBar
-                  client={client}
-                  webUser={webUser}
-                  oidcProviderName={oidcProviderName}
-                  onWebLoggedOut={onWebLoggedOut}
-                />
-
+                <UpdaterTitleBar client={client} />
                 {/* The island's shadow extends upward onto the title-bar canvas. */}
                 <div className="relative min-h-0 flex-1">
                   {/* Last resort: the title bar stays usable and the window can reload. */}
@@ -228,41 +205,10 @@ function AuthenticatedWorkbench({
                 </div>
               </UpdaterProvider>
             </div>
-            {transport !== 'http' && <NewMailToasts client={client} />}
-
           </TooltipProvider>
         </TitleBarSlotsProvider>
       </LifecycleProvider>
     </WebUserSessionContext.Provider>
-  )
-}
-
-/** The MCP status icon, the update button and the theme toggle share the trailing slot, in that order. */
-function UpdaterTitleBar({
-  client,
-  webUser,
-  oidcProviderName,
-  onWebLoggedOut,
-}: {
-  client: MailxClient
-  webUser?: WebAuthUser
-  oidcProviderName?: string | null
-  onWebLoggedOut?: () => void
-}) {
-  const { snapshot, openDialog } = useUpdater()
-  return (
-    <>
-      <McpTitleIcon client={client} />
-      {transport !== 'http' && <UpdateIndicator snapshot={snapshot} onOpen={openDialog} />}
-      <ThemeToggle client={client} />
-      {webUser && onWebLoggedOut && (
-        <WebAccountButton
-          user={webUser}
-          oidcProviderName={oidcProviderName}
-          onLoggedOut={onWebLoggedOut}
-        />
-      )}
-    </>
   )
 }
 

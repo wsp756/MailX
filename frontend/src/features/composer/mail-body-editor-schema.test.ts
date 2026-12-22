@@ -1,13 +1,13 @@
 import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DraftAttachmentSummary } from '@/generated/accounts'
-import { htmlSourceToMailHtml, mailEditorOptions } from './mail-body-editor-schema'
+import { mailEditorOptions } from './mail-body-editor-schema'
 import { InlineImageController } from './inline-image'
 import {
   MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
-import { isMailFormatPainterActive, selectionMarkState } from './mail-body-format-extensions'
+import { selectionMarkState } from './mail-body-format-extensions'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -154,45 +154,6 @@ describe('heading, alignment and palette mail schema', () => {
     expect(editor.getHTML()).toBe('<h2>Title</h2>')
   })
 
-  it('copies character and block formatting with the format painter in one undoable step', () => {
-    const editor = engine('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><p>Plain</p>')
-    editor.commands.setTextSelection({ from: 1, to: 6 })
-    expect(editor.commands.copyMailFormatPainter()).toBe(true)
-    expect(isMailFormatPainterActive(editor)).toBe(true)
-
-    let targetStart = 1
-    editor.state.doc.descendants((node, position) => {
-      if (node.type.name === 'paragraph') targetStart = position + 1
-    })
-    editor.commands.setTextSelection({ from: targetStart, to: targetStart + 5 })
-    expect(editor.commands.applyMailFormatPainter()).toBe(true)
-    expect(isMailFormatPainterActive(editor)).toBe(false)
-    expect(editor.getHTML()).toBe('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Plain</mark></span></strong></h2>')
-    editor.commands.undo()
-    expect(editor.getHTML()).toBe('<h2 data-align="center"><strong><span data-color="red"><mark data-highlight="yellow">Title</mark></span></strong></h2><p>Plain</p>')
-  })
-
-  it('keeps painted marks at a caret for typing and can be canceled with Esc', () => {
-    const editor = engine('<p><strong>Bold</strong></p><p></p>')
-    editor.commands.setTextSelection({ from: 1, to: 5 })
-    expect(editor.commands.copyMailFormatPainter()).toBe(true)
-
-    let caret = 1
-    editor.state.doc.descendants((node, position) => {
-      if (node.type.name === 'paragraph') caret = position + 1
-    })
-    editor.commands.setTextSelection(caret)
-    expect(editor.commands.applyMailFormatPainter()).toBe(true)
-    typeText(editor, 'Next')
-    expect(editor.getHTML()).toBe('<p><strong>Bold</strong></p><p><strong>Next</strong></p>')
-
-    editor.commands.setTextSelection({ from: 1, to: 5 })
-    editor.commands.copyMailFormatPainter()
-    expect(key(editor, 'Escape').defaultPrevented).toBe(true)
-    expect(isMailFormatPainterActive(editor)).toBe(false)
-    expect(editor.commands.applyMailFormatPainter()).toBe(false)
-  })
-
   it('strips external CSS and forged palette attributes on paste while retaining valid supported alignment', () => {
     const editor = engine()
     editor.view.pasteHTML('<h2 data-align="center" style="color:red;text-align:right" class="bad">Title</h2><p data-align="right"><span data-color="red" data-font="serif" data-size="20" style="color:blue;font-family:Georgia;font-size:20px">Red</span><mark data-highlight="yellow">Yellow</mark></p><p data-align="justify" align="right">No alignment</p><div data-align="center">Container</div><blockquote data-align="right"><p>Quote</p></blockquote><p data-color="purple" data-highlight="blue" data-align="left">No attributes</p>', new Event('paste') as ClipboardEvent)
@@ -209,6 +170,13 @@ describe('heading, alignment and palette mail schema', () => {
       expect(editor.getHTML()).toBe(html)
       expect(engine(html).getHTML()).toBe(html)
     }
+    expect(MAIL_FONTS.some((font) => font.name === 'fangsong')).toBe(true)
+    for (const custom of ['family:FangSong_GB2312', 'family:华文仿宋', 'family:FZFangSong-Z02'] as const) {
+      expect(editor.commands.setMailFont(custom)).toBe(true)
+      const html = `<p><span data-font="${custom}">Text</span></p>`
+      expect(editor.getHTML()).toBe(html)
+      expect(engine(html).getHTML()).toBe(html)
+    }
     editor.commands.unsetMailFont()
     for (const { name } of MAIL_FONT_SIZES) {
       expect(editor.commands.setMailSize(name)).toBe(true)
@@ -217,10 +185,15 @@ describe('heading, alignment and palette mail schema', () => {
       expect(engine(html).getHTML()).toBe(html)
     }
     expect(editor.commands.setMailFont('Comic Sans' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:FangSong;color:red' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:url(https://evil.invalid)' as MailFont)).toBe(false)
+    expect(editor.commands.setMailFont('family:inherit' as MailFont)).toBe(false)
     expect(editor.commands.setMailSize('99' as MailFontSize)).toBe(false)
-    const rejected = engine('<p><span data-font="PingFang SC" data-size="99">Safe</span><span data-font="serif" data-size="18" data-color="blue">Styled</span></p>')
+    const rejected = engine('<p><span data-font="PingFang SC" data-size="99">Safe</span><span data-font="family:FangSong;color:red">Bad</span><span data-font="serif" data-size="18" data-color="blue">Styled</span></p>')
     expect(rejected.getHTML()).toContain('Safe')
+    expect(rejected.getHTML()).toContain('Bad')
     expect(rejected.getHTML()).not.toContain('PingFang')
+    expect(rejected.getHTML()).not.toContain('FangSong;color:red')
     expect(rejected.getHTML()).not.toContain('99')
     expect(rejected.getHTML()).toContain('data-font="serif"')
     expect(rejected.getHTML()).toContain('data-size="18"')
@@ -337,6 +310,35 @@ describe('source signature atom', () => {
   })
 })
 
+describe('table clipboard paste normalization', () => {
+  it('preserves pasted data tables with colspan/rowspan/header/alignment while unwrapping layout tables and stripping style attributes', () => {
+    const editor = engine()
+    editor.view.pasteHTML(
+      concatHtml(
+        '<table role="presentation"><tr><td><p>外层营销壳</p>',
+        '<table border="0"><caption>对账单</caption><thead><tr><td align="center">项目</td><td style="text-align:right">金额</td></tr></thead>',
+        '<tbody><tr><td><span style="font-weight:700;color:red">云服务</span></td><td colspan="2" style="background-color:#eff6ff;text-align:right">¥200</td></tr></tbody></table>',
+        '</td></tr></table>',
+      ),
+      new Event('paste') as ClipboardEvent,
+    )
+    const html = editor.getHTML()
+    expect(html).toContain('<p>外层营销壳</p>')
+    expect(html).toContain('<p><strong>对账单</strong></p>')
+    expect(html).toContain('<table><tbody>')
+    expect(html).toContain('<th><p data-align="center">项目</p></th>')
+    expect(html).toContain('<th><p data-align="right">金额</p></th>')
+    expect(html).toContain('<td><p><strong>云服务</strong></p></td>')
+    expect(html).toContain('<td colspan="2" data-bg="blue"><p data-align="right">¥200</p></td>')
+    expect(html).not.toContain('style=')
+    expect(html).not.toContain('role=')
+  })
+})
+
+function concatHtml(...parts: string[]) {
+  return parts.join('')
+}
+
 describe('source signature images', () => {
   beforeEach(() => {
     URL.createObjectURL = vi.fn(() => 'blob:signature-logo') as unknown as typeof URL.createObjectURL
@@ -356,21 +358,5 @@ describe('source signature images', () => {
     expect(loadPreview).toHaveBeenCalledWith('att-1')
     // The preview URL never leaks into the saved HTML.
     expect(editor.getHTML()).toContain('src="cid:logo@x.test"')
-  })
-})
-
-describe('HTML source return-to-visual conversion', () => {
-  it('keeps legacy mail formatting as fixed editor marks and drops active content', () => {
-    const html = htmlSourceToMailHtml(
-      '<script>alert(1)</script><div><font color="#2563eb" face="Verdana" size="3">联系人</font></div>'
-      + '<p style="text-align: center; background-color: rgb(254, 240, 138)"><span style="font-size: 18px">签名</span></p>',
-    )
-    expect(html).not.toContain('<script')
-    expect(html).toContain('data-color="blue"')
-    expect(html).toContain('data-font="verdana"')
-    expect(html).toContain('data-size="16"')
-    expect(html).toContain('data-highlight="yellow"')
-    expect(html).toContain('data-align="center"')
-    expect(html).not.toContain('style=')
   })
 })

@@ -20,7 +20,6 @@ use crate::e2ee_sync::model::{
 };
 use crate::error::{AppError, ErrorCode};
 use crate::mail::MailCategory;
-use crate::mail::rules::MailRule;
 use crate::settings::SyncWindow;
 
 #[derive(Clone, Debug)]
@@ -150,6 +149,12 @@ pub(crate) struct SyncedTemplatePayload {
     pub id: String,
     pub name: String,
     pub subject: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<crate::mail::MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cc: Vec<crate::mail::MailAddress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bcc: Vec<crate::mail::MailAddress>,
     pub body_html: String,
     pub body_text: String,
     pub sort_order: i64,
@@ -186,6 +191,44 @@ pub(crate) struct SyncedSenderRulePayload {
     pub category_override: Option<MailCategory>,
     #[serde(default)]
     pub show_in_main_list: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SyncedMailRulePayload {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sort_order: i32,
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub direction: crate::mail::MailRuleDirection,
+    pub match_mode: crate::mail::MailRuleMatchMode,
+    pub conditions: Vec<crate::mail::MailRuleCondition>,
+    #[serde(default)]
+    pub tag_ids: Vec<String>,
+    #[serde(default)]
+    pub skip_inbox: bool,
+    /// Only populated when converting legacy local-fork rule exports.
+    #[serde(default)]
+    pub move_to_folder_id: Option<String>,
+    #[serde(default)]
+    pub move_to_folder_remote_name: Option<String>,
+    #[serde(default)]
+    pub mark_read: bool,
+    #[serde(default)]
+    pub mark_starred: bool,
+    #[serde(default)]
+    pub mute_notification: bool,
+    #[serde(default)]
+    pub move_to_trash: bool,
+    #[serde(default)]
+    pub set_category: Option<MailCategory>,
+    #[serde(default)]
+    pub stop_processing: bool,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,11 +274,7 @@ pub(crate) struct SyncedContactPayload {
     pub vcard_extra: Option<String>,
 }
 
-/// 旧版本（v0.9.2 及以前）备份中的联系人结构。
-///
-/// 旧版把联系人挂在账号下，邮箱只有一个字符串，分组以名称而非 ID 保存。
-/// 该结构只用于读取旧备份，字段与 `git show cad7f55d^1` 中的历史定义一致。
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct LegacySyncedContactPayload {
     pub id: String,
@@ -350,6 +389,132 @@ pub(crate) fn parse_synced_contact_payload(
     let legacy: LegacySyncedContactPayload =
         serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
     Ok(legacy.into_current())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyMailRuleCondition {
+    field: String,
+    operator: String,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyMailRuleAction {
+    kind: String,
+    #[serde(default)]
+    target: String,
+}
+
+/// 本地旧版 .mailxbak / E2EE 导出的规则 payload（条件与动作分表）。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacySyncedMailRulePayload {
+    id: String,
+    name: String,
+    #[serde(default = "legacy_enabled_default")]
+    enabled: bool,
+    #[serde(default)]
+    account_id: String,
+    #[serde(default)]
+    direction: String,
+    #[serde(default = "legacy_match_mode_default")]
+    match_mode: String,
+    #[serde(default)]
+    sort_order: i32,
+    #[serde(default)]
+    conditions: Vec<LegacyMailRuleCondition>,
+    #[serde(default)]
+    actions: Vec<LegacyMailRuleAction>,
+    created_at: String,
+    updated_at: String,
+}
+
+fn legacy_enabled_default() -> bool {
+    true
+}
+
+fn legacy_match_mode_default() -> String {
+    "any".to_owned()
+}
+
+impl LegacySyncedMailRulePayload {
+    fn into_current(self) -> Result<SyncedMailRulePayload, AppError> {
+        use crate::mail::{
+            MailRuleCondition, MailRuleDirection, MailRuleMatchMode, MailRuleTextOp,
+        };
+
+        let direction = match self.direction.as_str() {
+            "outgoing" => MailRuleDirection::Outgoing,
+            _ => MailRuleDirection::Incoming,
+        };
+        let match_mode = match self.match_mode.as_str() {
+            "all" => MailRuleMatchMode::All,
+            _ => MailRuleMatchMode::Any,
+        };
+        let mut conditions = Vec::with_capacity(self.conditions.len());
+        for cond in self.conditions {
+            let op = match cond.operator.as_str() {
+                "equals" => MailRuleTextOp::Equals,
+                "notEquals" => MailRuleTextOp::NotEquals,
+                "regex" => MailRuleTextOp::Regex,
+                _ => MailRuleTextOp::Contains,
+            };
+            let values = vec![cond.value];
+            let mapped = match cond.field.as_str() {
+                "from" => MailRuleCondition::From { op, values },
+                "body" => MailRuleCondition::Body { op, values },
+                _ => MailRuleCondition::Subject { op, values },
+            };
+            conditions.push(mapped);
+        }
+        let mut tag_ids = Vec::new();
+        let mut move_to_folder_id = None;
+        let mut mark_starred = false;
+        for action in self.actions {
+            match action.kind.as_str() {
+                "tag" if !action.target.is_empty() => tag_ids.push(action.target),
+                "move" if !action.target.is_empty() => move_to_folder_id = Some(action.target),
+                "star" => mark_starred = true,
+                _ => {}
+            }
+        }
+        Ok(SyncedMailRulePayload {
+            id: self.id,
+            name: self.name,
+            enabled: self.enabled,
+            sort_order: self.sort_order,
+            account_id: (!self.account_id.is_empty()).then_some(self.account_id),
+            direction,
+            match_mode,
+            conditions,
+            tag_ids,
+            skip_inbox: false,
+            move_to_folder_id,
+            move_to_folder_remote_name: None,
+            mark_read: false,
+            mark_starred,
+            mute_notification: false,
+            move_to_trash: false,
+            set_category: None,
+            stop_processing: false,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+/// 解析规则 payload：新版结构优先，失败时回退到本地旧版条件/动作分表结构。
+pub(crate) fn parse_synced_mail_rule_payload(
+    bytes: &[u8],
+) -> Result<SyncedMailRulePayload, AppError> {
+    if let Ok(current) = serde_json::from_slice::<SyncedMailRulePayload>(bytes) {
+        return Ok(current);
+    }
+    let legacy: LegacySyncedMailRulePayload =
+        serde_json::from_slice(bytes).map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+    legacy.into_current()
 }
 
 fn tls_to_db(tls: TlsMode) -> &'static str {
@@ -1063,7 +1228,7 @@ impl Storage {
 
     pub(crate) fn export_synced_templates(&self) -> Result<Vec<SyncedTemplatePayload>, AppError> {
         let mut stmt = self.db.prepare(
-            "SELECT id, name, subject, body_html, body_text, sort_order
+            "SELECT id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order
              FROM templates ORDER BY sort_order, created_at, id",
         )?;
         let rows = stmt
@@ -1074,13 +1239,16 @@ impl Storage {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, i64>(8)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         let mut out = Vec::new();
-        for (id, name, subject, body_html, body_text, sort_order) in rows {
+        for (id, name, subject, to_raw, cc_raw, bcc_raw, body_html, body_text, sort_order) in rows {
             let mut f_stmt = self.db.prepare(
                 "SELECT id, file_name, media_type, size, blob_hash, inline, content_id
                  FROM template_files WHERE template_id = ?1 ORDER BY rowid",
@@ -1102,6 +1270,9 @@ impl Storage {
                 id,
                 name,
                 subject,
+                to: super::decode(&to_raw)?,
+                cc: super::decode(&cc_raw)?,
+                bcc: super::decode(&bcc_raw)?,
                 body_html,
                 body_text,
                 sort_order,
@@ -1175,11 +1346,6 @@ impl Storage {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
-    }
-
-    /// Every automatic mail rule, including its condition and action lists.
-    pub(crate) fn export_synced_mail_rules(&self) -> Result<Vec<MailRule>, AppError> {
-        super::rules::load_rules(self, None)
     }
 
     pub(crate) fn export_synced_sender_rules(
@@ -2204,13 +2370,41 @@ impl Storage {
         payload: &SyncedTemplatePayload,
         now: &str,
     ) -> Result<(), AppError> {
+        let mut remaining = crate::drafts::validate::MAX_RECIPIENTS;
+        let mut seen = std::collections::HashSet::new();
+        let mut clean_bucket =
+            |list: &[crate::mail::MailAddress]| -> Vec<crate::mail::MailAddress> {
+                let mut out = Vec::new();
+                for entry in list {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let Some(cleaned) = crate::drafts::validate::clean_address(entry) else {
+                        continue;
+                    };
+                    if seen.insert(cleaned.address.to_ascii_lowercase()) {
+                        out.push(cleaned);
+                        remaining -= 1;
+                    }
+                }
+                out
+            };
+        let to = clean_bucket(&payload.to);
+        let cc = clean_bucket(&payload.cc);
+        let bcc = clean_bucket(&payload.bcc);
+        let to_json = super::encode(&to)?;
+        let cc_json = super::encode(&cc)?;
+        let bcc_json = super::encode(&bcc)?;
         let tx = self.db.transaction()?;
         tx.execute(
-            "INSERT INTO templates(id, name, subject, body_html, body_text, sort_order, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+            "INSERT INTO templates(id, name, subject, to_addresses, cc_addresses, bcc_addresses, body_html, body_text, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
              ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name,
                  subject = excluded.subject,
+                 to_addresses = excluded.to_addresses,
+                 cc_addresses = excluded.cc_addresses,
+                 bcc_addresses = excluded.bcc_addresses,
                  body_html = excluded.body_html,
                  body_text = excluded.body_text,
                  sort_order = excluded.sort_order,
@@ -2219,6 +2413,9 @@ impl Storage {
                 payload.id,
                 payload.name,
                 payload.subject,
+                to_json,
+                cc_json,
+                bcc_json,
                 payload.body_html,
                 payload.body_text,
                 payload.sort_order,
@@ -2377,6 +2574,11 @@ impl Storage {
                  FROM message_tags WHERE tag_id = ?2",
                 params![payload.id, dup_id],
             )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO mail_rule_tags(rule_id, tag_id)
+                 SELECT rule_id, ?1 FROM mail_rule_tags WHERE tag_id = ?2",
+                params![payload.id, dup_id],
+            )?;
             tx.execute("DELETE FROM mail_tags WHERE id = ?1", [&dup_id])?;
             tx.execute(
                 "DELETE FROM e2ee_sync_records WHERE record_key = ?1",
@@ -2391,104 +2593,6 @@ impl Storage {
     pub(crate) fn delete_synced_mail_tag(&self, id: &str) -> Result<(), AppError> {
         self.db
             .execute("DELETE FROM mail_tags WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
-    /// Upserts one automatic mail rule from a backup or a sync document.
-    /// The account id must already have been remapped to the local vault.
-    pub(crate) fn apply_synced_mail_rule(
-        &mut self,
-        payload: &MailRule,
-        now: &str,
-    ) -> Result<(), AppError> {
-        let valid_id = |id: &str| Uuid::parse_str(id).is_ok() && id.len() == 36;
-        let name = payload.name.trim();
-        if !valid_id(&payload.id)
-            || !(1..=64).contains(&name.chars().count())
-            // Empty conditions are valid for the inert draft rules seeded from
-            // legacy backups; `rule_matches` never fires them until edited.
-            || payload.conditions.len() > 16
-            || payload.actions.is_empty()
-            || payload.actions.len() > 16
-        {
-            return Err(AppError::new(ErrorCode::SyncCorruptData));
-        }
-        let account_exists: bool = self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1)",
-            [&payload.account_id],
-            |row| row.get(0),
-        )?;
-        if !account_exists {
-            return Err(AppError::new(ErrorCode::NotFound));
-        }
-        for condition in &payload.conditions {
-            let value = condition.value.trim();
-            if !valid_id(&condition.id)
-                || !(1..=512).contains(&value.len())
-                || (matches!(
-                    condition.operator,
-                    crate::mail::rules::RuleConditionOperator::Regex
-                ) && regex::RegexBuilder::new(value).build().is_err())
-            {
-                return Err(AppError::new(ErrorCode::SyncCorruptData));
-            }
-        }
-        for action in &payload.actions {
-            if !valid_id(&action.id) || action.target.len() > 512 {
-                return Err(AppError::new(ErrorCode::SyncCorruptData));
-            }
-        }
-
-        let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM mail_rules WHERE id = ?1", [&payload.id])?;
-        tx.execute(
-            "INSERT INTO mail_rules(id, account_id, name, enabled, direction, match_mode, sort_order, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
-            params![
-                payload.id,
-                payload.account_id,
-                name,
-                i64::from(payload.enabled),
-                payload.direction.as_db_str(),
-                payload.match_mode.as_db_str(),
-                payload.sort_order,
-                now,
-            ],
-        )?;
-        for condition in &payload.conditions {
-            tx.execute(
-                "INSERT INTO mail_rule_conditions(id, rule_id, field, operator, value, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    condition.id,
-                    payload.id,
-                    condition.field.as_db_str(),
-                    condition.operator.as_db_str(),
-                    condition.value.trim(),
-                    condition.sort_order,
-                ],
-            )?;
-        }
-        for action in &payload.actions {
-            tx.execute(
-                "INSERT INTO mail_rule_actions(id, rule_id, kind, target, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    action.id,
-                    payload.id,
-                    action.kind.as_db_str(),
-                    action.target,
-                    action.sort_order,
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub(crate) fn delete_synced_mail_rule(&self, id: &str) -> Result<(), AppError> {
-        self.db
-            .execute("DELETE FROM mail_rules WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -2542,8 +2646,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Applies one synced address-book contact. Missing accounts are reported
-    /// as `NotFound` so the caller can defer the record until the account lands.
     pub(crate) fn export_synced_contact_groups(
         &self,
     ) -> Result<Vec<SyncedContactGroupPayload>, AppError> {
@@ -2561,6 +2663,51 @@ impl Storage {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Ensures local groups exist for legacy backup contact group names.
+    pub(crate) fn ensure_contact_group_ids_for_names(
+        &mut self,
+        names: &[String],
+        now: &str,
+    ) -> Result<Vec<String>, AppError> {
+        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
+        let mut ids = Vec::new();
+        let tx = self.db.transaction()?;
+        for name in names {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM contact_groups WHERE book_id = ?1 AND lower(name) = lower(?2) LIMIT 1",
+                    params![book_id, trimmed],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let id = if let Some(id) = existing {
+                id
+            } else {
+                let id = uuid::Uuid::new_v4().to_string();
+                let order: i64 = tx.query_row(
+                    "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM contact_groups WHERE book_id = ?1",
+                    [book_id],
+                    |row| row.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                    params![id, book_id, trimmed, order, now],
+                )?;
+                id
+            };
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        tx.commit()?;
+        Ok(ids)
     }
 
     pub(crate) fn apply_synced_contact_group(
@@ -2658,59 +2805,6 @@ impl Storage {
             params![id, crate::contacts::LOCAL_DEFAULT_BOOK_ID],
         )?;
         Ok(())
-    }
-
-    /// 供旧备份联系人迁移使用：按分组名称查找现有分组，不存在则创建。
-    /// 名称比较忽略大小写，与新版的分组去重规则保持一致。
-    pub(crate) fn ensure_contact_group_ids_for_names(
-        &mut self,
-        names: &[String],
-        now: &str,
-    ) -> Result<Vec<String>, AppError> {
-        let book_id = crate::contacts::LOCAL_DEFAULT_BOOK_ID;
-        let tx = self.db.transaction()?;
-        let mut result = Vec::new();
-        for raw in names {
-            let name = raw.trim();
-            if name.is_empty()
-                || name.chars().count() > crate::contacts::MAX_CONTACT_GROUP_NAME_CHARS
-            {
-                continue;
-            }
-            let existing: Option<String> = {
-                let mut stmt =
-                    tx.prepare("SELECT id, name FROM contact_groups WHERE book_id = ?1")?;
-                let rows = stmt
-                    .query_map([book_id], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows.into_iter()
-                    .find(|(_, existing)| existing.eq_ignore_ascii_case(name))
-                    .map(|(id, _)| id)
-            };
-            let group_id = if let Some(id) = existing {
-                id
-            } else {
-                let id = Uuid::new_v4().to_string();
-                let next_order: i32 = tx.query_row(
-                    "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM contact_groups WHERE book_id = ?1",
-                    [book_id],
-                    |r| r.get(0),
-                )?;
-                tx.execute(
-                    "INSERT INTO contact_groups(id, book_id, name, sort_order, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                    params![id, book_id, name, next_order, now],
-                )?;
-                id
-            };
-            if !result.contains(&group_id) {
-                result.push(group_id);
-            }
-        }
-        tx.commit()?;
-        Ok(result)
     }
 
     pub(crate) fn export_synced_contacts(&self) -> Result<Vec<SyncedContactPayload>, AppError> {
@@ -3520,86 +3614,172 @@ mod contact_sync_tests {
         );
     }
 
-    /// v0.9.2 旧备份里的联系人 payload 必须能被兼容解析，且分组名保留下来。
     #[test]
-    fn legacy_contact_payload_is_parsed_with_groups_preserved() {
-        let legacy = serde_json::json!({
-            "id": "00ebf83d-7efd-4a0c-ad2a-62bd16fa6d95",
-            "accountId": "acc-1",
-            "name": "张三",
-            "email": "zhangsan@example.com",
-            "phone": "13800000000",
-            "address": "北京市朝阳区",
-            "groupName": "同事",
-            "groupNames": ["同事", "朋友", "同事"],
-            "company": "示例公司",
-            "department": "研发部",
-            "position": "工程师",
-            "role": "开发",
-            "notes": "旧备注",
-            "createdAt": "2026-12-16T14:00:00.000Z",
-            "updatedAt": "2026-12-16T14:00:00.000Z"
-        });
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        let (contact, groups) = parse_synced_contact_payload(&bytes).unwrap();
-
-        assert_eq!(contact.display_name, "张三");
-        assert_eq!(contact.emails.len(), 1);
-        assert_eq!(contact.emails[0].address, "zhangsan@example.com");
-        assert!(contact.emails[0].is_primary);
-        assert_eq!(contact.company, "示例公司");
-        assert_eq!(contact.phone, "13800000000");
-        assert!(contact.notes.contains("旧备注"));
-        assert!(contact.notes.contains("研发部"));
-        assert!(contact.notes.contains("北京市朝阳区"));
-        // 分组去重，且忽略空的 groupName 重复项。
-        assert_eq!(groups, vec!["同事".to_string(), "朋友".to_string()]);
-    }
-
-    /// 旧 payload 经兼容解析、分组落库后，能像新版联系人一样写入并被读回。
-    #[test]
-    fn legacy_contact_payload_can_be_applied_and_read_back() {
-        let (_dir, mut storage) = open();
-        let legacy = serde_json::json!({
-            "id": "00ebf83d-7efd-4a0c-ad2a-62bd16fa6d95",
-            "name": "李四",
-            "email": "lisi@example.com",
-            "groupNames": ["同事"],
-            "company": "示例公司"
-        });
-        let bytes = serde_json::to_vec(&legacy).unwrap();
-        let (mut contact, groups) = parse_synced_contact_payload(&bytes).unwrap();
-        contact.group_ids = storage
-            .ensure_contact_group_ids_for_names(&groups, "2026-12-21T02:00:00.000Z")
-            .unwrap();
-        assert_eq!(contact.group_ids.len(), 1);
-
+    fn synced_template_round_trips_recipients_and_defaults_legacy_payloads() {
+        let (_directory, mut storage) = open();
+        let legacy: SyncedTemplatePayload = serde_json::from_value(serde_json::json!({
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "Legacy",
+            "subject": "Hi",
+            "bodyHtml": "<p>Hello</p>",
+            "bodyText": "Hello",
+            "sortOrder": 0,
+            "files": []
+        }))
+        .unwrap();
+        assert!(legacy.to.is_empty());
+        assert!(legacy.cc.is_empty());
+        assert!(legacy.bcc.is_empty());
         storage
-            .apply_synced_contact(&contact, "2026-12-21T02:00:00.000Z", 1_700_000_000_000)
+            .apply_synced_template(&legacy, "2026-12-21T00:00:00.000Z")
             .unwrap();
 
-        let exported = storage.export_synced_contacts().unwrap();
-        assert_eq!(exported.len(), 1);
-        assert_eq!(exported[0].display_name, "李四");
-        assert_eq!(exported[0].emails[0].address, "lisi@example.com");
-        assert_eq!(exported[0].group_ids.len(), 1);
+        let with_recips = SyncedTemplatePayload {
+            id: "22222222-2222-4222-8222-222222222222".into(),
+            name: "AutoCC".into(),
+            subject: "Report".into(),
+            to: vec![
+                crate::mail::MailAddress {
+                    name: Some("Alice".into()),
+                    address: "alice@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "not-an-email".into(),
+                },
+            ],
+            cc: vec![
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "ALICE@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: Some("Boss".into()),
+                    address: "boss@example.test".into(),
+                },
+            ],
+            bcc: vec![
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "audit@example.test".into(),
+                },
+                crate::mail::MailAddress {
+                    name: None,
+                    address: "AUDIT@example.test".into(),
+                },
+            ],
+            body_html: "<p>Weekly</p>".into(),
+            body_text: "Weekly".into(),
+            sort_order: 1,
+            files: vec![],
+        };
+        storage
+            .apply_synced_template(&with_recips, "2026-12-21T00:00:00.000Z")
+            .unwrap();
 
-        let groups = storage.export_synced_contact_groups().unwrap();
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].name, "同事");
+        let exported = storage.export_synced_templates().unwrap();
+        let synced = exported
+            .iter()
+            .find(|item| item.id == "22222222-2222-4222-8222-222222222222")
+            .unwrap();
+        assert_eq!(synced.to.len(), 1);
+        assert_eq!(synced.to[0].address, "alice@example.test");
+        assert_eq!(synced.cc.len(), 1);
+        assert_eq!(synced.cc[0].address, "boss@example.test");
+        assert_eq!(synced.bcc.len(), 1);
+        assert_eq!(synced.bcc[0].address, "audit@example.test");
     }
+}
 
-    /// 新版 payload 必须保持原样解析，兼容逻辑不能改变现有行为。
+#[cfg(test)]
+mod legacy_rule_payload_tests {
+    use super::*;
+    use crate::mail::{MailRuleCondition, MailRuleDirection, MailRuleMatchMode, MailRuleTextOp};
+    use tempfile::TempDir;
+
     #[test]
-    fn current_contact_payload_is_unchanged_by_compat_parser() {
-        let current = payload(
-            "11111111-1111-4111-8111-111111111111",
-            "王五",
-            "wangwu@example.com",
-        );
-        let bytes = serde_json::to_vec(&current).unwrap();
-        let (parsed, groups) = parse_synced_contact_payload(&bytes).unwrap();
-        assert_eq!(parsed, current);
-        assert!(groups.is_empty());
+    fn legacy_fork_rule_export_converts_into_integrated_mail_rules() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = Storage::open(directory.path()).unwrap();
+        let tag_id = uuid::Uuid::new_v4().to_string();
+        storage
+            .db
+            .execute(
+                "INSERT INTO mail_tags(id, name, color, sort_order, created_at, updated_at)
+                 VALUES (?1, '旧规则标签', '#2563eb', 0, '2026-12-17T00:00:00.000Z', '2026-12-17T00:00:00.000Z')",
+                [&tag_id],
+            )
+            .unwrap();
+
+        let legacy = serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "accountId": "",
+            "name": "旧版发信规则",
+            "enabled": true,
+            "direction": "outgoing",
+            "matchMode": "all",
+            "sortOrder": 0,
+            "conditions": [
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "field": "subject",
+                    "operator": "notEquals",
+                    "value": "广告",
+                    "sortOrder": 0
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "field": "body",
+                    "operator": "regex",
+                    "value": "(?i)发票",
+                    "sortOrder": 1
+                }
+            ],
+            "actions": [
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "kind": "tag",
+                    "target": tag_id,
+                    "sortOrder": 0
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "kind": "star",
+                    "target": "",
+                    "sortOrder": 1
+                }
+            ],
+            "createdAt": "2026-12-17T00:00:00.000Z",
+            "updatedAt": "2026-12-17T00:00:00.000Z"
+        });
+        let payload =
+            parse_synced_mail_rule_payload(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(payload.direction, MailRuleDirection::Outgoing);
+        assert_eq!(payload.match_mode, MailRuleMatchMode::All);
+        assert_eq!(payload.conditions.len(), 2);
+        assert_eq!(payload.tag_ids, vec![tag_id.clone()]);
+        assert!(payload.mark_starred);
+
+        storage.apply_synced_mail_rule(&payload).unwrap();
+        let rules = storage.list_mail_rules().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "旧版发信规则");
+        assert_eq!(rules[0].direction, MailRuleDirection::Outgoing);
+        assert!(rules[0].conditions.iter().any(|condition| matches!(
+            condition,
+            MailRuleCondition::Body {
+                op: MailRuleTextOp::Regex,
+                values
+            } if values == &["(?i)发票".to_owned()]
+        )));
+        assert!(rules[0].conditions.iter().any(|condition| matches!(
+            condition,
+            MailRuleCondition::Subject {
+                op: MailRuleTextOp::NotEquals,
+                values
+            } if values == &["广告".to_owned()]
+        )));
+        assert_eq!(rules[0].actions.tag_ids, vec![tag_id]);
+        assert!(rules[0].actions.mark_starred);
     }
 }

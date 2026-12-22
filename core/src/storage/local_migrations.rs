@@ -25,28 +25,28 @@ pub(crate) struct LocalKey {
 #[cfg(test)]
 pub(crate) const LOCAL_KEYS: &[LocalKey] = &[
     LocalKey {
-        key: "local.mail_rules",
+        key: "local.address_book",
         version: MIGRATIONS.len() as u32 + 1,
     },
     LocalKey {
-        key: "local.address_book",
+        key: "local.contact_groups",
         version: MIGRATIONS.len() as u32 + 2,
     },
     LocalKey {
-        key: "local.contact_groups",
+        key: "local.workbench",
         version: MIGRATIONS.len() as u32 + 3,
+    },
+    LocalKey {
+        key: "local.search_docs_covering",
+        version: MIGRATIONS.len() as u32 + 4,
     },
 ];
 
 /// The local migrations themselves, in insertion order. `version` is a
 /// placeholder: `effective()` assigns the real contiguous number.
+/// Mail rules now use the single integrated upstream schema (0081), extended
+/// with cached-body, regex and outgoing-rule support.
 const LOCAL: &[Migration] = &[
-    Migration {
-        version: 0,
-        description: "per-account automatic mail rules with conditions and actions",
-        required_tables: &["mail_rules", "mail_rule_conditions", "mail_rule_actions"],
-        sql: include_str!("migrations/0065_mail_rules.sql"),
-    },
     Migration {
         version: 0,
         description: "per-account address book",
@@ -58,6 +58,18 @@ const LOCAL: &[Migration] = &[
         description: "multiple groups per address book contact",
         required_tables: &["address_book"],
         sql: include_str!("migrations/0067_contact_groups.sql"),
+    },
+    Migration {
+        version: 0,
+        description: "local workbench task items",
+        required_tables: &["workbench_items"],
+        sql: include_str!("migrations/0068_workbench.sql"),
+    },
+    Migration {
+        version: 0,
+        description: "covering index for search_docs body checks",
+        required_tables: &["search_docs"],
+        sql: include_str!("migrations/0069_search_docs_covering_index.sql"),
     },
 ];
 

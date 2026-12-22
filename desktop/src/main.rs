@@ -3,8 +3,8 @@
 mod action_items;
 mod app_menu;
 mod assistant;
-mod attachment_preview;
 mod attachment_save;
+mod attachment_storage;
 mod auto_copy;
 mod autostart;
 mod badge;
@@ -45,6 +45,7 @@ mod tray_support;
 mod unread_icons;
 mod updater;
 mod verification_codes;
+mod webview_runtime;
 mod window_access;
 mod window_chrome;
 
@@ -157,10 +158,13 @@ fn main() {
             let settings_handle = app.handle().clone();
             let notification_accounts = Arc::new(notifications::AccountNotifications::default());
             notifications::setup(app.handle(), notification_accounts.clone());
+            let badge_sync = badge::SyncUpdates::default();
             let events: mailx_core::Events =
                 Arc::new(move |event: &mailx_core::CoreEvent| match event {
                     mailx_core::CoreEvent::Sync(sync_state) => {
-                        badge::refresh(&handle);
+                        if badge_sync.needs_refresh(sync_state) {
+                            badge::refresh(&handle);
+                        }
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
                             event.wire_name(),
@@ -244,6 +248,7 @@ fn main() {
                     }
                     mailx_core::CoreEvent::AccountRemoved(removed) => {
                         badge::refresh(&handle);
+                        badge_sync.retire(&removed.account_id);
                         notification_accounts.retire(&removed.account_id);
                         notifications::retire_codes(&handle, &removed.account_id);
                         notifications::retire_open_targets(&handle, &removed.account_id);
@@ -260,13 +265,6 @@ fn main() {
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
-                        // The page shows its own short-lived bubble even while
-                        // the window is focused, where native toasts stay quiet.
-                        let _ = handle.emit_to(
-                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            event.wire_name(),
-                            mail,
-                        );
                         auto_copy::new_mail(&handle, mail);
                         tray::new_mail(&handle, mail);
                         notifications::new_mail(
@@ -322,28 +320,6 @@ fn main() {
                             tasks,
                         );
                     }
-                    mailx_core::CoreEvent::E2eeSync(changed) => {
-                        let _ = handle.emit_to(
-                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
-                            event.wire_name(),
-                            changed,
-                        );
-                        if let Some(revision) = changed.settings_revision {
-                            let _ = handle.emit(
-                                "mailx://settings-changed",
-                                mailx_core::SettingsChanged { revision },
-                            );
-                        }
-                    }
-                    mailx_core::CoreEvent::SettingsChanged(change) => {
-                        let _ = handle.emit("mailx://settings-changed", change);
-                    }
-                    mailx_core::CoreEvent::PlannerReminder(due) => {
-                        notifications::planner_reminder(&handle, due.clone());
-                    }
-                    mailx_core::CoreEvent::PlannerChanged(change) => {
-                        let _ = handle.emit(event.wire_name(), change);
-                    }
                     mailx_core::CoreEvent::OfflineDownload(progress) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -357,6 +333,19 @@ fn main() {
                             event.wire_name(),
                             progress,
                         );
+                    }
+                    mailx_core::CoreEvent::E2eeSync(changed) => {
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            changed,
+                        );
+                        if let Some(revision) = changed.settings_revision {
+                            let _ = handle.emit(
+                                "mailx://settings-changed",
+                                mailx_core::SettingsChanged { revision },
+                            );
+                        }
                     }
                 });
             let events: mailx_core::Events = if let Ok(path) = &data_dir {
@@ -382,6 +371,8 @@ fn main() {
             app.manage(autostart::AutostartState::new(app.handle()));
             #[cfg(windows)]
             default_mail::repair_stale_registration_in_background();
+            #[cfg(target_os = "linux")]
+            default_mail::refresh_appimage_entry_in_background(app.handle());
             updater::start_scheduler(app.handle());
             // Prepare the data directory before exposing business commands;
             // the task itself runs on Tauri's blocking pool.
@@ -394,6 +385,7 @@ fn main() {
             let tray_app = app.handle().clone();
             state.add_ready_hook(move || tray::refresh(&tray_app));
             state.start_initialization();
+            attachment_storage::schedule(app.handle());
             notifications::on_click(app.handle());
             let login_launch = autostart::is_login_launch(std::env::args());
             let cold_mailto_hide = mailto::can_start_hidden_for_mailto(std::env::args());
@@ -453,13 +445,25 @@ fn main() {
             commands::folders_empty,
             commands::folders_role_overrides_get,
             commands::folders_role_overrides_set,
+            commands::folders_preferences_set,
+            commands::folders_offline_status,
+            commands::folders_offline_estimate,
+            commands::folders_offline_download,
+            commands::folders_offline_clear,
+            commands::folders_offline_clear_all,
+            commands::folders_offline_storage,
+            commands::folders_export_mbox,
+            commands::folders_backup_to_local,
+            commands::folders_transfer_cancel,
+            commands::folders_pinned_reorder,
+            commands::folders_reorder,
+            commands::folders_order_reset,
             commands::folders_create_local,
             commands::folders_rename_local,
             commands::folders_delete_local,
             commands::local_import,
             commands::local_import_undo,
             commands::local_export_message,
-            commands::local_export_messages,
             commands::local_export_folder,
             commands::emails_list,
             commands::emails_save_to_local,
@@ -471,11 +475,13 @@ fn main() {
             verification_codes::emails_copy_verification_code,
             verification_codes::emails_undo_verification_code_delete,
             commands::emails_request_previews,
+            commands::emails_warm_body_session,
             commands::emails_prepare_body,
             commands::emails_image_status,
             commands::emails_retry_images,
             commands::emails_release_body,
             commands::emails_body_delivered,
+            commands::emails_body_subresource_status,
             commands::emails_body_links,
             commands::links_request,
             commands::links_open,
@@ -505,22 +511,12 @@ fn main() {
             commands::tags_update,
             commands::tags_delete,
             commands::tags_reorder,
-            commands::local_rules_list,
-            commands::local_rules_create,
-            commands::local_rules_update,
-            commands::local_rules_delete,
-            commands::local_rules_set_enabled,
-            commands::local_rules_reorder,
-            commands::local_rules_apply_history,
-            commands::planner_list,
-            commands::planner_create,
-            commands::planner_update,
-            commands::planner_delete,
-            commands::local_ab_list,
-            commands::local_ab_create,
-            commands::local_ab_update,
-            commands::local_ab_delete,
-            commands::local_ab_upsert,
+            commands::rules_list,
+            commands::rules_upsert,
+            commands::rules_delete,
+            commands::rules_reorder,
+            commands::rules_preview,
+            commands::rules_run,
             commands::contacts_list,
             commands::contacts_upsert,
             commands::contacts_delete,
@@ -533,6 +529,16 @@ fn main() {
             commands::contacts_import_vcard,
             commands::contacts_export_vcard,
             commands::contacts_save_vcard_file,
+            commands::contacts_merge,
+            commands::contacts_import_csv,
+            commands::contacts_export_csv,
+            commands::contacts_save_csv_file,
+            commands::contacts_list_stats,
+            commands::contacts_list_attachments,
+            commands::contacts_list_org_peers,
+            commands::contacts_email_context,
+            commands::contacts_extract_signature,
+            commands::contacts_ai_extract_signature,
             commands::contacts_set_auto_save_preference,
             commands::contacts_list_aggregations,
             commands::contacts_set_aggregation,
@@ -546,13 +552,13 @@ fn main() {
             commands::emails_unsnooze,
             commands::emails_undo_snooze,
             commands::emails_acknowledge_snooze,
+            commands::emails_set_reply_dismissed,
             commands::attachments_save,
             commands::attachments_reveal,
-            commands::attachments_preview_image,
             commands::attachments_open,
-            commands::attachments_read,
-            commands::attachments_preview_window_open,
+            commands::attachments_preview_image,
             commands::emails_preview_body_image,
+            commands::emails_hydrate_body_image,
             commands::emails_copy_body_image,
             commands::emails_save_body_image,
             commands::emails_copy_body_image_url,
@@ -603,6 +609,8 @@ fn main() {
             action_items::mail_list_document_actions,
             action_items::mail_set_action_item_status,
             diagnostics::diagnostics_report_ui_failure,
+            diagnostics::diagnostics_overview,
+            diagnostics::diagnostics_export,
             action_items::mail_open_action_item_calendar,
             action_items::mail_save_action_item_ics,
             action_items::mail_copy_action_item_text,

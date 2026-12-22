@@ -49,7 +49,7 @@ async function setup(os: HostOs, desktop: boolean) {
   shell.desktop = desktop
   const client = testClient([work, home])
   await client.updateSettings({
-    compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline', ccPinned: false, bccPinned: false },
+    compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: 'inline' },
     profiles: {
       profiles: [workProfile, homeProfile],
       activeProfileId: workProfile.id,

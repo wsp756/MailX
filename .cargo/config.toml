@@ -15,6 +15,14 @@ opt-level = 2
 [build]
 rustflags = ["--cfg", "relaxed_coherence"]
 
+# Line tables preserve file:line panic backtraces while avoiding multi-hundred-MB
+# DWARF / PDB local-variable symbol tables during dev/test linking and CI caching.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 # 打包提速：只看源码改动的 workspace crate 用 opt-level 2，外部依赖仍保持 3。
 [profile.release]
 incremental = true

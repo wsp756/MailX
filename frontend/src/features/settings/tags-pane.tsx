@@ -37,7 +37,6 @@ import { t } from '@/i18n'
 import type { MailxClient } from '@/lib/mailx-client'
 import { cn } from '@/lib/utils'
 import { SettingsGroup, SettingsLoadError, SettingsPage } from './settings-layout'
-import { RulesPane } from './rules-pane'
 
 const controlledSorting: NonNullable<Parameters<typeof useSortable>[0]['plugins']> =
   (defaults) => defaults.filter((plugin) => plugin !== OptimisticSortingPlugin)
@@ -137,8 +136,6 @@ export function TagsPane({ client }: { client: MailxClient }) {
           )}
         </div>
       </SettingsGroup>
-
-      <RulesPane client={client} />
 
       {creating && (
         <TagDialog

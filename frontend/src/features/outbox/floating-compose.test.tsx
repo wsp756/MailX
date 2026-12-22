@@ -154,7 +154,7 @@ async function setup({ mode = 'floating', saved = [] }: { mode?: ComposeOpenMode
     return structuredClone(next)
   })
   client.deleteDraft.mockImplementation(async (id) => { drafts.delete(id) })
-  await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: mode, ccPinned: false, bccPinned: false } })
+  await client.updateSettings({ compose: { defaultAccountId: '', undoSendSeconds: 0, openMode: mode } })
   client.updateSettings.mockClear()
   const user = userEvent.setup()
   const view = render(withTitleBar(<TooltipProvider><Toaster /><Workbench client={client} /></TooltipProvider>))

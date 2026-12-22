@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { Editor } from '@tiptap/core'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import type { MailxClient } from '@/lib/mailx-client'
 import MailBodyEditor, { type MailBodyEditorHandle } from './mail-body-editor'
 import { allowedMailLink, mailEditorOptions } from './mail-body-editor-schema'
 
@@ -51,19 +52,6 @@ describe('mail editor schema and clipboard', () => {
     expect(html).toContain('<a href="https://example.com">safe</a>')
     expect(html).not.toMatch(/style=|onclick=|class=|target=|rel=|title=|javascript:|img|secret|SVG|iframe/)
     expect(Object.keys(editor.schema.nodes).sort()).toEqual(['blockquote', 'bulletList', 'codeBlock', 'doc', 'hardBreak', 'heading', 'horizontalRule', 'inlineImage', 'listItem', 'orderedList', 'paragraph', 'signatureBlock', 'sourceSignatureBlock', 'table', 'tableCell', 'tableHeader', 'tableRow', 'templateVariable', 'text'].sort())
-  })
-
-  it('keeps the structure of a pasted HTML table', () => {
-    const editor = engine()
-    editor.view.pasteHTML('<table border="1"><thead><tr><th>Name</th><th>Qty</th></tr></thead><tbody><tr><td>Alice</td><td>3</td></tr><tr><td>Bob</td><td>5</td></tr></tbody></table>', new Event('paste') as ClipboardEvent)
-    const html = editor.getHTML()
-    expect(html).toContain('<table')
-    expect(html).toContain('Alice')
-    expect(html).toContain('Bob')
-    expect(editor.state.doc.childCount).toBe(1)
-    let rows = 0
-    editor.state.doc.descendants((node) => { if (node.type.name === 'tableRow') rows += 1 })
-    expect(rows).toBe(3)
   })
 
   it('explicitly pastes as plain text with separate paragraphs and no Markdown formatting', () => {
@@ -130,10 +118,10 @@ describe('mail editor schema and clipboard', () => {
   })
 })
 
-function renderEditor(value = '<p>Hello</p>', readOnly = false) {
+function renderEditor(value = '<p>Hello</p>', readOnly = false, client?: MailxClient) {
   const onChange = vi.fn()
   const editorRef = createRef<MailBodyEditorHandle>()
-  const component = (html: string, locked: boolean) => <TooltipProvider><MailBodyEditor value={html} onChange={onChange} readOnly={locked} editorRef={editorRef} /></TooltipProvider>
+  const component = (html: string, locked: boolean) => <TooltipProvider><MailBodyEditor client={client} value={html} onChange={onChange} readOnly={locked} editorRef={editorRef} /></TooltipProvider>
   const view = render(component(value, readOnly))
   return { onChange, editorRef, unmount: view.unmount, rerender: (html: string, locked = readOnly) => view.rerender(component(html, locked)) }
 }
@@ -374,33 +362,17 @@ describe('MailBodyEditor', () => {
     expect(screen.getByRole('menuitemradio', { name: '红色' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     expect(editorRef.current?.getSelection()).toEqual(range)
-    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
+    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
     await userEvent.keyboard('{ArrowDown}{Enter}')
     expect(body.querySelector('mark')).toHaveAttribute('data-highlight', 'yellow')
     expect(body.querySelector('span[data-color="red"]')).toHaveTextContent('ell')
     expect(body.querySelector('[style]')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
+    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '无' }))
     expect(body.querySelector('mark')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '文字颜色' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '自动' }))
     expect(onChange).toHaveBeenLastCalledWith('<p>Hello</p>')
-  })
-
-  it('copies formatting with the toolbar format painter after selecting a target', async () => {
-    const { editorRef, onChange } = renderEditor('<p><strong>Bold</strong></p><p>Plain</p>')
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    const painter = screen.getByRole('button', { name: '格式刷' })
-    expect(painter).toHaveAttribute('aria-pressed', 'false')
-    act(() => editorRef.current?.setSelection({ from: 1, to: 5 }))
-    await userEvent.click(painter)
-    expect(painter).toHaveAttribute('aria-pressed', 'true')
-    expect(body).toHaveClass('mail-format-painter-active')
-    act(() => editorRef.current?.setSelection({ from: 7, to: 12 }))
-    fireEvent.mouseUp(body)
-    expect(onChange).toHaveBeenLastCalledWith('<p><strong>Bold</strong></p><p><strong>Plain</strong></p>')
-    expect(painter).toHaveAttribute('aria-pressed', 'false')
-    expect(body).not.toHaveClass('mail-format-painter-active')
   })
 
   it('discards stale palette ranges on reload and makes new controls read-only with the draft', async () => {
@@ -412,10 +384,10 @@ describe('MailBodyEditor', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '段落样式：标题 3' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '右对齐' })).toHaveAttribute('aria-pressed', 'true')
-    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
+    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
     rerender('<h3 data-align="right"><span data-color="blue">Remote</span></h3>', true)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
-    for (const name of ['段落样式：标题 3', '文字颜色', '文字背景色', '左对齐', '居中对齐', '右对齐']) {
+    for (const name of ['段落样式：标题 3', '文字颜色', '高亮', '左对齐', '居中对齐', '右对齐']) {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
     expect(onChange).not.toHaveBeenCalled()
@@ -449,7 +421,7 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '文字颜色' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '红色' }))
     expect(screen.getByRole('button', { name: '粗体' })).toHaveAttribute('aria-pressed', 'true')
-    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
+    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '黄色' }))
     expect(body).toHaveFocus()
     await userEvent.click(screen.getByRole('button', { name: '段落样式：正文' }))
@@ -477,7 +449,7 @@ describe('MailBodyEditor', () => {
     act(() => editorRef.current?.setSelection(first))
 
     await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
-    expect(screen.getByRole('menuitemradio', { name: '默认' })).toHaveFocus()
+    expect(screen.getByRole('textbox', { name: '搜索字体' })).toHaveFocus()
     await userEvent.keyboard('{ArrowDown}{ArrowDown}{Enter}')
     expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="serif">Hello</span> World</p>')
     expect(body).toHaveFocus()
@@ -505,6 +477,87 @@ describe('MailBodyEditor', () => {
     expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
     expect(screen.getByRole('button', { name: '字体：默认' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '字号：默认' })).toBeInTheDocument()
+  })
+
+  it('searches and applies installed system fonts and supports manual font names when unavailable', async () => {
+    const installedClient = {
+      listSystemFonts: vi.fn().mockResolvedValue([
+        { family: 'FangSong', label: 'FangSong' },
+        { family: 'Bad(Font)', label: 'Bad(Font)' },
+        { family: 'FangSong_GB2312', label: '仿宋_GB2312' },
+        { family: 'STFangsong', label: '华文仿宋' },
+        { family: 'FZFangSong-Z02', label: '方正仿宋_GBK' },
+      ]),
+    } as unknown as MailxClient
+
+    const { onChange, editorRef, unmount } = renderEditor('<p>Hello World</p>', false, installedClient)
+    const body = await screen.findByRole('textbox', { name: '正文' })
+    act(() => editorRef.current?.setSelection({ from: 1, to: 6 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    const search = screen.getByRole('textbox', { name: '搜索字体' })
+    expect(search).toHaveFocus()
+    expect(await screen.findByRole('menuitemradio', { name: '仿宋_GB2312' })).toBeInTheDocument()
+    // Disallowed CSS keywords and unsafe family names are filtered out so no dead item appears.
+    expect(screen.queryByRole('menuitemradio', { name: 'FangSong' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: 'Bad(Font)' })).not.toBeInTheDocument()
+
+    // Searching Chinese matches both the FangSong preset and installed FangSong faces.
+    await userEvent.type(search, '仿宋')
+    expect(screen.getByRole('menuitemradio', { name: '仿宋' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '仿宋_GB2312' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '华文仿宋' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitemradio', { name: '方正仿宋_GBK' })).toBeInTheDocument()
+    expect(screen.queryByRole('menuitemradio', { name: '等宽' })).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '仿宋_GB2312' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="family:FangSong_GB2312">Hello</span> World</p>')
+    expect(screen.getByRole('button', { name: '字体：仿宋_GB2312' })).toBeInTheDocument()
+    const styledSpan = body.querySelector('span[data-font="family:FangSong_GB2312"]') as HTMLElement | null
+    expect(styledSpan).not.toBeNull()
+    expect(styledSpan?.style.fontFamily).toContain('FangSong_GB2312')
+
+    // Searching by English family name matches its localized Chinese label.
+    await userEvent.click(screen.getByRole('button', { name: '字体：仿宋_GB2312' }))
+    await userEvent.type(screen.getByRole('textbox', { name: '搜索字体' }), 'STFangsong')
+    expect(screen.getByRole('menuitemradio', { name: '华文仿宋' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitemradio', { name: '华文仿宋' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p><span data-font="family:STFangsong">Hello</span> World</p>')
+    expect(screen.getByRole('button', { name: '字体：华文仿宋' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    expect(onChange).toHaveBeenLastCalledWith('<p>Hello World</p>')
+    unmount()
+
+    // Hosts without installed font enumeration (e.g. Web) still allow typing a font name.
+    const emptyClient = { listSystemFonts: vi.fn().mockResolvedValue([]) } as unknown as MailxClient
+    const web = renderEditor('<p></p>', false, emptyClient)
+    const webBody = await screen.findByRole('textbox', { name: '正文' })
+    act(() => web.editorRef.current?.setSelection({ from: 1, to: 1 }))
+
+    await userEvent.click(screen.getByRole('button', { name: '字体：默认' }))
+    await userEvent.type(screen.getByRole('textbox', { name: '搜索字体' }), 'LXGW WenKai')
+    const customOption = screen.getByRole('menuitemradio', { name: '使用“LXGW WenKai”' })
+    await userEvent.click(customOption)
+    act(() => typeText((webBody as HTMLElement & { editor: Editor }).editor, '仿宋'))
+    expect(webBody.querySelector('span[data-font="family:LXGW WenKai"]')).toHaveTextContent('仿宋')
+    expect(screen.getByRole('button', { name: '字体：LXGW WenKai' })).toBeInTheDocument()
+
+    // Searching an already-active unlisted font does not duplicate it or match the internal prefix.
+    await userEvent.click(screen.getByRole('button', { name: '字体：LXGW WenKai' }))
+    const activeSearch = screen.getByRole('textbox', { name: '搜索字体' })
+    await userEvent.type(activeSearch, 'LXGW WenKai')
+    expect(screen.getAllByRole('menuitemradio', { checked: true })).toHaveLength(1)
+    expect(screen.queryByRole('menuitemradio', { name: '使用“LXGW WenKai”' })).not.toBeInTheDocument()
+    await userEvent.clear(activeSearch)
+    await userEvent.type(activeSearch, 'family')
+    expect(screen.queryByRole('menuitemradio', { name: 'LXGW WenKai' })).not.toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(screen.getByRole('button', { name: '清除格式' }))
+    act(() => typeText((webBody as HTMLElement & { editor: Editor }).editor, ' plain'))
+    expect(webBody.querySelector('p')?.lastChild?.nodeType).toBe(Node.TEXT_NODE)
+    expect(webBody.querySelector('p')?.lastChild?.textContent).toBe(' plain')
   })
 
   it('keeps pending font and size on an empty caret and clears them via clear formatting', async () => {
@@ -549,16 +602,13 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '分隔线' }))
     expect(body.querySelector('hr')).not.toBeNull()
 
-    // Tab on a plain paragraph indents the block and keeps the caret in the body;
-    // inside a list it nests, and Shift+Tab lifts (or outdents outside a list).
+    // Tab outside a list never traps keyboard navigation; inside a list it nests and Shift+Tab lifts.
+    // On an unindented plain paragraph, Increase indent is enabled (for block indent) while Decrease indent stays disabled.
     act(() => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
-    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
-    expect(editor.getHTML()).toContain('<p data-indent="1">plain</p>')
-    expect(key(editor, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true)
-    expect(editor.getHTML()).toContain('<p>plain</p>')
+    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
 
@@ -596,106 +646,6 @@ describe('MailBodyEditor', () => {
     })
     expect(key(editor, 'e', { ctrlKey: true }).defaultPrevented).toBe(true)
     expect(editor.getHTML()).toBe('<p><code>inline</code></p>')
-  })
-
-  it('keeps the leading empty paragraph after a Markdown round-trip', async () => {
-    const signature = '<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>12321312</p></div>'
-    const view = renderEditor(`<p></p>${signature}`)
-    await userEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-    await userEvent.click(screen.getByRole('button', { name: '正文' }))
-
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    expect(body.firstElementChild?.tagName).toBe('P')
-    expect(body.firstElementChild?.textContent).toBe('')
-    expect(body.textContent).toContain('12321312')
-    view.unmount()
-  })
-
-  it('turns Markdown source into mail HTML and keeps the signature block', async () => {
-    const signature = '<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>Sig</p></div>'
-    const view = renderEditor(`<p>Hello</p>${signature}`)
-    await userEvent.click(screen.getByRole('button', { name: 'Markdown' }))
-    const textarea = document.querySelector('textarea')!
-    await userEvent.clear(textarea)
-    await userEvent.type(textarea, '# Title')
-    const html = view.onChange.mock.calls.at(-1)?.[0] as string
-    expect(html).toContain('<h1>Title</h1>')
-    expect(html).toContain('data-mailx-signature="sig-1"')
-    view.unmount()
-  })
-
-  it('selects the authored body but not the signature on Ctrl+A', async () => {
-    const signature = '<div data-mailx-signature="sig-1" data-mailx-signature-mode="source"><p>Sig</p></div>'
-    const view = renderEditor(`<p>Hello</p>${signature}`)
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    fireEvent.keyDown(body, { key: 'a', ctrlKey: true })
-    expect(view.editorRef.current?.getSelection()).toEqual({ from: 1, to: 6 })
-    view.unmount()
-  })
-
-  it('opens a grid picker and inserts the chosen table size', async () => {
-    renderEditor('<p>Body</p>')
-    await userEvent.click(await screen.findByRole('button', { name: '插入表格' }))
-    const dialog = await screen.findByRole('dialog', { name: '插入表格' })
-    // Hovering a cell previews that exact size and clicking inserts it.
-    const cells = within(dialog).getAllByRole('gridcell')
-    const cell = cells[4 * 10 + 5] // row 5, col 6
-    fireEvent.mouseEnter(cell)
-    expect(within(dialog).getByText('5 行 × 6 列')).toBeTruthy()
-    await userEvent.click(cell)
-
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    expect(body.querySelector('table')).not.toBeNull()
-    expect(body.querySelectorAll('tr')).toHaveLength(5)
-    expect(body.querySelectorAll('tr')[0].children).toHaveLength(6)
-  })
-
-  it('inserts a custom-sized table from the numeric inputs', async () => {
-    renderEditor('<p>Body</p>')
-    await userEvent.click(await screen.findByRole('button', { name: '插入表格' }))
-    const dialog = await screen.findByRole('dialog', { name: '插入表格' })
-    const rows = within(dialog).getByLabelText('行数')
-    const cols = within(dialog).getByLabelText('列数')
-    fireEvent.change(rows, { target: { value: '7' } })
-    fireEvent.change(cols, { target: { value: '4' } })
-    await userEvent.click(within(dialog).getByRole('button', { name: '插入' }))
-
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    expect(body.querySelectorAll('tr')).toHaveLength(7)
-    expect(body.querySelectorAll('tr')[0].children).toHaveLength(4)
-  })
-
-  it('offers row and column editing while the caret is inside a table', async () => {
-    renderEditor('<table><tbody><tr><td><p>A</p></td><td><p>B</p></td></tr></tbody></table><p>After</p>')
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    const editor = (body as HTMLElement & { editor: Editor }).editor
-    act(() => {
-      let firstText = -1
-      editor.state.doc.descendants((node, pos) => { if (node.isText && firstText < 0) firstText = pos })
-      editor.commands.setTextSelection(firstText)
-    })
-    await userEvent.click(await screen.findByRole('button', { name: '表格工具' }))
-    expect(await screen.findByRole('menu', { name: '表格工具' })).toBeTruthy()
-    const before = editor.getHTML()
-    await userEvent.click(screen.getByRole('menuitem', { name: '在下方插入行' }))
-    expect(editor.getHTML()).not.toBe(before)
-    expect(editor.state.doc.childCount).toBeGreaterThan(0)
-  })
-
-  it('leaves Tab inside a table to the table extension for cell navigation', async () => {
-    renderEditor('<p>Body</p>')
-    const body = await screen.findByRole('textbox', { name: '正文' })
-    const editor = (body as HTMLElement & { editor: Editor }).editor
-    act(() => {
-      editor.commands.setContent('<table><tbody><tr><td><p>A</p></td><td><p>B</p></td></tr></tbody></table>')
-      let firstText = -1
-      editor.state.doc.descendants((node, pos) => { if (node.isText && firstText < 0) firstText = pos })
-      editor.commands.setTextSelection(firstText)
-    })
-    const before = editor.state.selection.from
-    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
-    expect(editor.getHTML()).not.toContain('data-indent')
-    expect(editor.state.selection.from).not.toBe(before)
   })
 
   it('supports paragraph and heading block indentation via toolbar, shortcuts, Backspace, clear formatting, and list conversion', async () => {

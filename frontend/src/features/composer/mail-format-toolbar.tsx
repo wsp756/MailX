@@ -7,20 +7,26 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   ArrowDown01Icon, CodeIcon, Image01Icon, LeftToRightListBulletIcon, LeftToRightListNumberIcon,
   Link01Icon, ListIndentDecreaseIcon, ListIndentIncreaseIcon, MinusSignIcon, MoreHorizontalIcon,
-  PaintBoardIcon, PaintbrushIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, TableIcon, TextAlignCenterIcon, TextAlignLeftIcon,
+  PaintBoardIcon, QuoteDownIcon, RedoIcon, SourceCodeIcon, Table01Icon, TextAlignCenterIcon, TextAlignLeftIcon,
   TextAlignRightIcon, TextBoldIcon, TextClearIcon, TextColorIcon, TextIndentIcon, TextItalicIcon,
   TextStrikethroughIcon, TextUnderlineIcon, Tick02Icon, UndoIcon,
 } from '@hugeicons/core-free-icons'
 import { IconButton } from '@/components/icon-button'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
+import type { SystemFont } from '@/generated/accounts'
+import { fontFamilyCss } from '@/lib/appearance'
+import type { MailxClient } from '@/lib/mailx-client'
 import { MOD_KEY } from '@/features/mail/shortcuts'
 import { allowedMailLink } from './mail-body-editor-schema'
 import {
-  MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
+  formatCustomMailFont, isValidCustomMailFontFamily, MAIL_COLORS, MAIL_FONT_SIZES, MAIL_FONTS, MAIL_HIGHLIGHTS,
+  parseCustomMailFontFamily,
   type MailColor, type MailFont, type MailFontSize, type MailHighlight, type MailTextAlign,
 } from './mail-body-format'
-import { isMailFormatPainterActive, selectionMarkState } from './mail-body-format-extensions'
+import { selectionMarkState } from './mail-body-format-extensions'
+import { TableGridPicker, TableToolbarMenu } from './mail-table-controls'
 
 export type ToolbarPreset = 'full' | 'template' | 'signature'
 
@@ -33,6 +39,8 @@ type MailFormatToolbarProps = {
   editor: Editor | null
   preset: ToolbarPreset
   readOnly?: boolean
+  /** Optional host client for loading installed system fonts in the font menu. */
+  client?: MailxClient
   /** Disables only the image picker button (e.g. while a native file dialog is open). */
   imageDisabled?: boolean
   onInsertImage?: () => void
@@ -46,6 +54,7 @@ type MailFormatToolbarProps = {
 type SelectionRange = { from: number; to: number }
 type LinkPopup = SelectionRange & { href: string }
 type FormatPopup = SelectionRange & { kind: 'paragraph' | 'font' | 'size' | 'color' | 'highlight' }
+type TablePopup = SelectionRange & { mode: 'insert' | 'edit' }
 
 const alignActions = [
   { value: 'left', get label() { return t('composer:toolbar.alignLeft') }, icon: TextAlignLeftIcon },
@@ -87,27 +96,17 @@ const codeActions: FormatAction[] = [
   { get label() { return t('composer:toolbar.horizontalRule') }, icon: MinusSignIcon, execute: (editor) => editor.commands.setHorizontalRule() },
 ]
 
-/** Grid picker bounds, mirroring familiar mail clients (see the insert-table reference). */
-const TABLE_GRID_MAX_ROWS = 8
-const TABLE_GRID_MAX_COLS = 10
-const TABLE_CUSTOM_MAX = 50
-
 const clearAction: FormatAction = {
   get label() { return t('composer:toolbar.clearFormatting') },
   icon: TextClearIcon,
-  execute: (editor) => editor.chain().unsetAllMarks().command(({ tr }) => {
-    // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
-    if (tr.selection.empty) tr.setStoredMarks([])
-    return true
-  }).unsetMailTextAlign().unsetMailIndent().unsetMailFirstIndent().run(),
-}
-
-const formatPainterAction: FormatAction = {
-  get label() { return t('composer:toolbar.formatPainter') },
-  icon: PaintbrushIcon,
   execute: (editor) => {
-    if (isMailFormatPainterActive(editor)) editor.commands.cancelMailFormatPainter()
-    else editor.commands.copyMailFormatPainter()
+    const chain = editor.chain().unsetAllMarks().command(({ tr }) => {
+      // unsetAllMarks only affects a range; an empty caret needs explicit clearing.
+      if (tr.selection.empty) tr.setStoredMarks([])
+      return true
+    }).unsetMailTextAlign().unsetMailIndent().unsetMailFirstIndent()
+    if (editor.isActive('table')) chain.setMailCellBackground(null)
+    chain.run()
   },
 }
 
@@ -120,8 +119,35 @@ function popupButtons(container: HTMLElement) {
   })
 }
 
-function fontLabel(name: string): string {
-  return MAIL_FONTS.find((font) => font.name === name)?.label ?? t('composer:toolbar.font')
+const systemFontsPromiseCache = new WeakMap<MailxClient, Promise<SystemFont[]>>()
+const systemFontsValueCache = new WeakMap<MailxClient, SystemFont[]>()
+
+function loadSystemFonts(client: MailxClient): Promise<SystemFont[]> {
+  let pending = systemFontsPromiseCache.get(client)
+  if (!pending) {
+    pending = client.listSystemFonts()
+      .then((fonts) => {
+        const list = Array.isArray(fonts) ? fonts : []
+        systemFontsValueCache.set(client, list)
+        return list
+      })
+      .catch(() => {
+        systemFontsValueCache.set(client, [])
+        return []
+      })
+    systemFontsPromiseCache.set(client, pending)
+  }
+  return pending
+}
+
+function fontLabel(name: string, installedFonts: readonly SystemFont[]): string {
+  const preset = MAIL_FONTS.find((font) => font.name === name)
+  if (preset) return preset.label
+  const customFamily = parseCustomMailFontFamily(name)
+  if (customFamily) {
+    return installedFonts.find((font) => font.family === customFamily)?.label ?? customFamily
+  }
+  return t('composer:toolbar.font')
 }
 
 /**
@@ -130,38 +156,41 @@ function fontLabel(name: string): string {
  * and collapses secondary groups into an overflow menu on narrow containers.
  */
 export function MailFormatToolbar({
-  editor, preset, readOnly = false, imageDisabled = false,
+  editor, preset, readOnly = false, client, imageDisabled = false,
   onInsertImage, leadingSlot, extraInsertTools, toolbarRef,
 }: MailFormatToolbarProps) {
   useTranslation('composer')
   const showBlocks = preset !== 'signature'
   const showParagraph = preset !== 'signature'
   const showHighlight = preset !== 'signature'
+  const showTable = preset !== 'signature'
 
   const [linkPopup, setLinkPopup] = useState<LinkPopup | null>(null)
   const [linkError, setLinkError] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [formatPopup, setFormatPopup] = useState<FormatPopup | null>(null)
-  const [tableOpen, setTableOpen] = useState(false)
-  const [tableCellsOpen, setTableCellsOpen] = useState(false)
-  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({ rows: 3, cols: 3 })
-  const [customRows, setCustomRows] = useState(3)
-  const [customCols, setCustomCols] = useState(3)
+  const [tablePopup, setTablePopup] = useState<TablePopup | null>(null)
+  const [fontSearch, setFontSearch] = useState('')
+  const [loadedFonts, setLoadedFonts] = useState<{ client: MailxClient; fonts: SystemFont[] } | null>(null)
   const toolbarEl = useRef<HTMLDivElement>(null)
   const leadingSlotEl = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
+  const fontSearchInput = useRef<HTMLInputElement>(null)
+  const fontListEl = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const linkComposing = useRef(false)
+  const fontComposing = useRef(false)
   const linkInputId = useId()
   const linkErrorId = useId()
 
   const dismissPopups = () => {
     linkComposing.current = false
+    fontComposing.current = false
+    setFontSearch('')
     setLinkPopup(null)
     setMoreOpen(false)
     setFormatPopup(null)
-    setTableOpen(false)
-    setTableCellsOpen(false)
+    setTablePopup(null)
   }
 
   const state = useEditorState({
@@ -174,14 +203,14 @@ export function MailFormatToolbar({
           .filter((action) => action.mark && current.isActive(action.mark))
           .map((action) => action.mark),
         link: current.isActive('link'),
-        inTable: current.isActive('table'),
+        inTable: showTable && current.isActive('table'),
+        canInsertTable: showTable && typeof current.can().insertMailTable === 'function' ? current.can().insertMailTable() : false,
         heading: ([1, 2, 3] as const).find((level) => current.isActive('heading', { level })) ?? 0,
         align: current.isActive({ textAlign: 'center' }) ? 'center' : current.isActive({ textAlign: 'right' }) ? 'right' : 'left',
         color: selectionMarkState(current, 'mailColor', 'color'),
         highlight: selectionMarkState(current, 'mailHighlight', 'highlight'),
         font: selectionMarkState(current, 'mailFont', 'font'),
         size: selectionMarkState(current, 'mailSize', 'size'),
-        painter: isMailFormatPainterActive(current),
         inList,
         firstIndent: current.isActive('paragraph', { firstIndent: '1' }),
         canIndent: inList ? current.can().sinkListItem('listItem') : current.can().indentMailBlock(),
@@ -192,6 +221,22 @@ export function MailFormatToolbar({
       }
     },
   })
+
+  const activeCustomFontFamily = parseCustomMailFontFamily(state?.font.value)
+  const needsSystemFonts = Boolean(client) && (formatPopup?.kind === 'font' || activeCustomFontFamily !== null)
+  const cachedFonts = client ? systemFontsValueCache.get(client) : undefined
+  const installedFonts = cachedFonts ?? (client && loadedFonts?.client === client ? loadedFonts.fonts : [])
+  const fontsLoading = client !== undefined && needsSystemFonts && cachedFonts === undefined && loadedFonts?.client !== client
+
+  useEffect(() => {
+    if (!client || !needsSystemFonts || systemFontsValueCache.has(client)) return
+    let active = true
+    void loadSystemFonts(client).then((fonts) => {
+      if (!active) return
+      setLoadedFonts({ client, fonts })
+    })
+    return () => { active = false }
+  }, [client, needsSystemFonts])
 
   // Close stale popups whenever the document changes underneath (e.g. conflict reload).
   useEffect(() => {
@@ -210,16 +255,9 @@ export function MailFormatToolbar({
       setLinkPopup(null)
       setMoreOpen(false)
       setFormatPopup(null)
-      setTableOpen(false)
-      setTableCellsOpen(false)
+      setTablePopup(null)
     }
   }
-
-  useEffect(() => {
-    if (!editor || editor.isDestroyed) return
-    editor.view.dom.classList.toggle('mail-format-painter-active', Boolean(state?.painter))
-    return () => { if (!editor.isDestroyed) editor.view.dom.classList.remove('mail-format-painter-active') }
-  }, [editor, state?.painter])
 
   function openLink() {
     if (!editor || !editor.isEditable) return
@@ -229,7 +267,18 @@ export function MailFormatToolbar({
     setLinkError(false)
     setMoreOpen(false)
     setFormatPopup(null)
+    setTablePopup(null)
     setLinkPopup({ from, to, href: String(editor.getAttributes('link').href ?? '') })
+  }
+
+  function openTable() {
+    if (!editor || !editor.isEditable) return
+    const { from, to } = editor.state.selection
+    const mode: TablePopup['mode'] = editor.isActive('table') ? 'edit' : 'insert'
+    setLinkPopup(null)
+    setMoreOpen(false)
+    setFormatPopup(null)
+    setTablePopup(tablePopup !== null ? null : { from, to, mode })
   }
 
   useImperativeHandle(toolbarRef, () => ({
@@ -237,7 +286,7 @@ export function MailFormatToolbar({
     hasPopup: () => Boolean(popup.current),
   }))
 
-  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || moreOpen || tableOpen || tableCellsOpen)
+  const hasPopup = !readOnly && (linkPopup !== null || formatPopup !== null || tablePopup !== null || moreOpen)
   useLayoutEffect(() => {
     if (!hasPopup) return
     const outside = (event: PointerEvent) => {
@@ -249,8 +298,7 @@ export function MailFormatToolbar({
         setLinkPopup(null)
         setMoreOpen(false)
         setFormatPopup(null)
-        setTableOpen(false)
-        setTableCellsOpen(false)
+        setTablePopup(null)
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -259,11 +307,14 @@ export function MailFormatToolbar({
 
   useEffect(() => {
     if (linkPopup && !readOnly) linkInput.current?.focus()
-    else if (!readOnly && popup.current && (moreOpen || formatPopup)) {
+    else if (!readOnly && formatPopup?.kind === 'font') fontSearchInput.current?.focus()
+    else if (!readOnly && popup.current && (moreOpen || formatPopup || tablePopup)) {
       const buttons = popupButtons(popup.current)
-      ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true') ?? buttons[0])?.focus()
+      ;(buttons.find((button) => button.getAttribute('aria-checked') === 'true')
+        ?? buttons.find((button) => button.getAttribute('role') === 'gridcell' && button.getAttribute('tabindex') === '0')
+        ?? buttons[0])?.focus()
     }
-  }, [linkPopup, moreOpen, formatPopup, readOnly])
+  }, [linkPopup, moreOpen, formatPopup, tablePopup, readOnly])
 
   function closePopup() {
     dismissPopups()
@@ -273,27 +324,12 @@ export function MailFormatToolbar({
   function openFormat(kind: FormatPopup['kind']) {
     if (!editor?.isEditable) return
     const { from, to } = editor.state.selection
+    fontComposing.current = false
+    setFontSearch('')
     setLinkPopup(null)
     setMoreOpen(false)
+    setTablePopup(null)
     setFormatPopup(formatPopup?.kind === kind ? null : { kind, from, to })
-  }
-
-  function openTablePicker() {
-    if (!editor?.isEditable) return
-    setLinkPopup(null)
-    setFormatPopup(null)
-    setMoreOpen(false)
-    setTableCellsOpen(false)
-    setTableHover({ rows: 3, cols: 3 })
-    setTableOpen(!tableOpen)
-  }
-
-  function insertTable(rows: number, cols: number) {
-    if (!editor?.isEditable) return
-    const safeRows = Math.min(TABLE_CUSTOM_MAX, Math.max(1, Math.trunc(rows)))
-    const safeCols = Math.min(TABLE_CUSTOM_MAX, Math.max(1, Math.trunc(cols)))
-    dismissPopups()
-    editor.chain().focus().insertTable({ rows: safeRows, cols: safeCols, withHeaderRow: true }).run()
   }
 
   function applyFormat(value: string) {
@@ -375,76 +411,6 @@ export function MailFormatToolbar({
         if (editor?.isEditable) { editor.view.focus(); action.execute(editor) }
       }}
     ><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
-  )
-
-  const tableButton = (inMenu = false) => (
-    <IconButton
-      key="insert-table"
-      label={t('composer:toolbar.insertTable')}
-      size="icon-sm"
-      disabled={readOnly || !editor}
-      aria-haspopup="dialog"
-      aria-expanded={tableOpen}
-      role={inMenu ? 'menuitem' : undefined}
-      className="mail-format-button"
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={openTablePicker}
-    ><HugeiconsIcon icon={TableIcon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
-  )
-
-  const tableCellActions = [
-    { get label() { return t('composer:toolbar.table.addRowBefore') }, run: (e: Editor) => e.chain().focus().addRowBefore().run() },
-    { get label() { return t('composer:toolbar.table.addRowAfter') }, run: (e: Editor) => e.chain().focus().addRowAfter().run() },
-    { get label() { return t('composer:toolbar.table.addColumnBefore') }, run: (e: Editor) => e.chain().focus().addColumnBefore().run() },
-    { get label() { return t('composer:toolbar.table.addColumnAfter') }, run: (e: Editor) => e.chain().focus().addColumnAfter().run() },
-    { get label() { return t('composer:toolbar.table.deleteRow') }, run: (e: Editor) => e.chain().focus().deleteRow().run() },
-    { get label() { return t('composer:toolbar.table.deleteColumn') }, run: (e: Editor) => e.chain().focus().deleteColumn().run() },
-    { get label() { return t('composer:toolbar.table.deleteTable') }, run: (e: Editor) => e.chain().focus().deleteTable().run() },
-  ]
-
-  // Row/column editing only makes sense with the caret inside a table. In the
-  // compact "more" menu it is a stack of labelled rows; on the full toolbar a
-  // single button opens the same list as a popup.
-  const tableCellsButtons = (inMenu = false) => {
-    if (!state?.inTable) return null
-    if (inMenu) {
-      return tableCellActions.map((action) => (
-        <Button key={action.label} type="button" variant="ghost" size="sm" role="menuitem"
-          className="w-full justify-start" onMouseDown={(event) => event.preventDefault()}
-          onClick={() => { if (editor?.isEditable) { editor.view.focus(); action.run(editor) } }}>
-          {action.label}
-        </Button>
-      ))
-    }
-    return (
-      <IconButton key="table-cells" label={t('composer:toolbar.table.edit')} size="icon-sm"
-        disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={tableCellsOpen}
-        className="mail-format-button" onMouseDown={(event) => event.preventDefault()}
-        onClick={() => { setLinkPopup(null); setFormatPopup(null); setMoreOpen(false); setTableOpen(false); setTableCellsOpen(!tableCellsOpen) }}>
-        <HugeiconsIcon icon={TableIcon} strokeWidth={1.8} aria-hidden="true" />
-      </IconButton>
-    )
-  }
-
-  const formatPainterButton = (inMenu = false) => (
-    <IconButton
-      key="format-painter"
-      label={formatPainterAction.label}
-      tip={t('composer:toolbar.formatPainterTip')}
-      size="icon-sm"
-      disabled={readOnly || !editor}
-      aria-pressed={state?.painter ?? false}
-      className="mail-format-button"
-      role={inMenu ? 'menuitem' : undefined}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={() => {
-        dismissPopups()
-        if (editor?.isEditable) {
-          editor.view.focus()
-          formatPainterAction.execute(editor)
-        }
-      }}
-    ><HugeiconsIcon icon={PaintbrushIcon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
   )
 
   const indentButtons = (inMenu = false) => (
@@ -531,11 +497,11 @@ export function MailFormatToolbar({
       }}><HugeiconsIcon icon={action.icon} strokeWidth={1.8} aria-hidden="true" /></IconButton>
   ))
 
-  const currentFontText = state?.font.value ? fontLabel(state.font.value) : t('composer:toolbar.font')
+  const currentFontText = state?.font.value ? fontLabel(state.font.value, installedFonts) : t('composer:toolbar.font')
   const currentFontDesc = state?.font.mixed
     ? t('composer:toolbar.fontMixed')
     : state?.font.value
-      ? fontLabel(state.font.value)
+      ? fontLabel(state.font.value, installedFonts)
       : t('composer:toolbar.fontDefault')
 
   const currentSizeText = state?.size.value ? `${state.size.value}px` : t('composer:toolbar.fontSize')
@@ -559,7 +525,10 @@ export function MailFormatToolbar({
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => openFormat('font')}
       >
-        <span data-font-preview={state?.font.value || undefined}>{currentFontText}</span>
+        <span
+          data-font-preview={state?.font.value && !activeCustomFontFamily ? state.font.value : undefined}
+          style={activeCustomFontFamily ? { fontFamily: fontFamilyCss(activeCustomFontFamily) } : undefined}
+        >{currentFontText}</span>
         <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={1.8} aria-hidden="true" />
       </IconButton>
       <IconButton
@@ -599,11 +568,106 @@ export function MailFormatToolbar({
 
   const formatChoices = formatPopup?.kind === 'paragraph'
     ? [{ name: '0', label: t('composer:field.body') }, ...[1, 2, 3].map((level) => ({ name: String(level), label: t('composer:toolbar.heading', { level }) }))]
-    : formatPopup?.kind === 'font'
-      ? [{ name: '', label: t('composer:toolbar.fontDefault') }, ...MAIL_FONTS.map((font) => ({ name: font.name, label: font.label }))]
-      : formatPopup?.kind === 'size'
-        ? [{ name: '', label: t('composer:toolbar.fontSizeDefault') }, ...MAIL_FONT_SIZES]
-        : [{ name: '', label: formatPopup?.kind === 'color' ? t('composer:toolbar.auto') : t('composer:toolbar.none') }, ...(formatPopup?.kind === 'color' ? MAIL_COLORS : MAIL_HIGHLIGHTS)]
+    : formatPopup?.kind === 'size'
+      ? [{ name: '', label: t('composer:toolbar.fontSizeDefault') }, ...MAIL_FONT_SIZES]
+      : [{ name: '', label: formatPopup?.kind === 'color' ? t('composer:toolbar.auto') : t('composer:toolbar.none') }, ...(formatPopup?.kind === 'color' ? MAIL_COLORS : MAIL_HIGHLIGHTS)]
+
+  const fontQuery = fontSearch.trim().toLowerCase()
+  const typedFont = fontSearch.trim()
+  const presetFontChoices = [
+    { name: '', label: t('composer:toolbar.fontDefault'), customFamily: null as string | null },
+    ...MAIL_FONTS.map((font) => ({ name: font.name, label: font.label, customFamily: null as string | null })),
+  ]
+  const presetFontLabels = new Set(MAIL_FONTS.map((font) => font.label.toLowerCase()))
+  const validInstalledFonts = installedFonts.filter((font) => isValidCustomMailFontFamily(font.family))
+  const dedupedInstalledFonts = validInstalledFonts.filter(
+    (font) => font.family === activeCustomFontFamily || !presetFontLabels.has(font.label.toLowerCase()),
+  )
+  const activeUnlistedChoice = activeCustomFontFamily && !dedupedInstalledFonts.some((font) => font.family === activeCustomFontFamily)
+    ? { name: `family:${activeCustomFontFamily}`, label: activeCustomFontFamily, customFamily: activeCustomFontFamily }
+    : null
+  const filteredPresetFonts = (activeUnlistedChoice ? [...presetFontChoices, activeUnlistedChoice] : presetFontChoices).filter((choice) =>
+    fontQuery === ''
+    || choice.label.toLowerCase().includes(fontQuery)
+    || (!choice.customFamily && choice.name.toLowerCase().includes(fontQuery))
+    || (choice.customFamily?.toLowerCase().includes(fontQuery) ?? false))
+  const filteredInstalledFonts = dedupedInstalledFonts
+    .filter((font) => fontQuery === '' || font.label.toLowerCase().includes(fontQuery) || font.family.toLowerCase().includes(fontQuery))
+    .map((font) => ({ name: `family:${font.family}`, label: font.label, customFamily: font.family }))
+  const customFontValue = typedFont ? formatCustomMailFont(typedFont) : null
+  const exactKnownFont = fontQuery !== '' && (
+    presetFontChoices.some((choice) => choice.name.toLowerCase() === fontQuery || choice.label.toLowerCase() === fontQuery)
+    || validInstalledFonts.some((font) => font.family.toLowerCase() === fontQuery || font.label.toLowerCase() === fontQuery)
+    || activeCustomFontFamily?.toLowerCase() === fontQuery
+  )
+  const customTypedChoice = customFontValue && !exactKnownFont
+    ? { name: customFontValue, label: t('composer:toolbar.fontUse', { name: typedFont }), customFamily: typedFont }
+    : null
+  const showFontGroupLabels = dedupedInstalledFonts.length > 0 || fontsLoading
+
+  function fontMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const composing = fontComposing.current || event.nativeEvent.isComposing || event.keyCode === 229
+    if (event.key === 'Escape') {
+      if (composing) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.nativeEvent.stopPropagation()
+      closePopup()
+      return
+    }
+    const listContainer = fontListEl.current
+    if (!listContainer) return
+    const buttons = popupButtons(listContainer)
+    const inSearch = document.activeElement === fontSearchInput.current
+    if (inSearch) {
+      if (composing) return
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.ctrlKey || event.metaKey) return
+        const target = fontQuery !== ''
+          ? buttons[0]
+          : (buttons.find((button) => button.getAttribute('aria-checked') === 'true') ?? buttons[0])
+        target?.click()
+        return
+      }
+      if (event.key === 'ArrowDown' && buttons.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        const checkedIndex = fontQuery === '' ? buttons.findIndex((button) => button.getAttribute('aria-checked') === 'true') : -1
+        const nextIndex = checkedIndex >= 0 ? (checkedIndex + 1) % buttons.length : 0
+        buttons[nextIndex]?.focus()
+        return
+      }
+      if (event.key === 'ArrowUp' && buttons.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        buttons[buttons.length - 1]?.focus()
+      }
+      return
+    }
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || composing)) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (event.key === 'ArrowUp' && index === 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      fontSearchInput.current?.focus()
+      return
+    }
+    let next: number
+    if (event.key === 'ArrowDown') next = index + 1
+    else if (event.key === 'ArrowUp') next = index - 1
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = buttons.length - 1
+    else return
+    event.preventDefault()
+    event.stopPropagation()
+    buttons[(next + buttons.length) % buttons.length]?.focus()
+  }
 
   const formatChecked = (choiceName: string): boolean => {
     if (!formatPopup) return false
@@ -674,6 +738,21 @@ export function MailFormatToolbar({
               <HugeiconsIcon icon={Image01Icon} strokeWidth={1.8} aria-hidden="true" />
             </IconButton>
           )}
+          {showTable && (
+            <IconButton
+              label={state?.inTable ? t('composer:table.menu') : t('composer:table.insert')}
+              size="icon-sm"
+              disabled={readOnly || !editor || (!state?.inTable && !state?.canInsertTable)}
+              aria-pressed={state?.inTable ?? false}
+              aria-haspopup="menu"
+              aria-expanded={tablePopup !== null}
+              className="mail-format-button"
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={openTable}
+            >
+              <HugeiconsIcon icon={Table01Icon} strokeWidth={1.8} aria-hidden="true" />
+            </IconButton>
+          )}
           {extraInsertTools && (
             <div className="mail-format-group" onPointerDownCapture={dismissPopups}>
               {extraInsertTools}
@@ -687,12 +766,12 @@ export function MailFormatToolbar({
             {indentButtons()}
           </div>
         )}
-        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}{tableButton()}{tableCellsButtons()}</div>}
-        <div className="mail-format-group mail-format-tertiary">{formatPainterButton()}{actionButton(clearAction)}</div>
+        {showBlocks && <div className="mail-format-group mail-format-secondary">{actionButton(quoteAction)}{codeActions.map((action) => actionButton(action))}</div>}
+        <div className="mail-format-group mail-format-tertiary">{actionButton(clearAction)}</div>
         <div className="mail-format-group mail-format-secondary">{historyButtons()}</div>
         <div className="mail-format-more">
           <IconButton label={t('composer:toolbar.more')} size="icon-sm" disabled={readOnly || !editor} aria-haspopup="menu" aria-expanded={moreOpen}
-            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setMoreOpen(!moreOpen) }}>
+            onMouseDown={(event) => event.preventDefault()} onClick={() => { setLinkPopup(null); setFormatPopup(null); setTablePopup(null); setMoreOpen(!moreOpen) }}>
             <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.8} aria-hidden="true" />
           </IconButton>
         </div>
@@ -725,17 +804,107 @@ export function MailFormatToolbar({
           <div className="mail-format-group mail-menu-typography">{typographyButtons(true)}</div>
           <div className="mail-format-group mail-menu-colors">{colorButtons(true)}</div>
           <div className="mail-format-group">{alignButtons(true)}</div>
-          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}{codeActions.map((action) => actionButton(action, true))}{tableButton(true)}{tableCellsButtons(true)}</div>}
+          {showBlocks && <div className="mail-format-group">{actionButton(quoteAction, true)}{codeActions.map((action) => actionButton(action, true))}</div>}
           <div className="mail-format-group">{historyButtons(true)}</div>
           <div className="mail-format-group mail-menu-tertiary">
             {showBlocks && listActions.map((action) => actionButton(action, true))}
             {showBlocks && indentButtons(true)}
-            {formatPainterButton(true)}
             {actionButton(clearAction, true)}
           </div>
         </div>
       )}
-      {!readOnly && formatPopup && (
+      {!readOnly && tablePopup && editor && (
+        <div
+          ref={popup}
+          role={tablePopup.mode === 'insert' ? 'dialog' : 'menu'}
+          aria-label={tablePopup.mode === 'insert' ? t('composer:table.insert') : t('composer:table.menu')}
+          className="mail-editor-popup mail-table-popup"
+          onKeyDownCapture={tablePopup.mode === 'edit' ? (event) => menuKeyDown(event) : undefined}
+        >
+          {tablePopup.mode === 'insert' ? (
+            <TableGridPicker
+              onClose={closePopup}
+              onPick={(rows, cols) => {
+                if (editor.isEditable) {
+                  editor.chain().focus().insertMailTable({ rows, cols, withHeaderRow: true }).run()
+                }
+                dismissPopups()
+              }}
+            />
+          ) : (
+            <TableToolbarMenu editor={editor} onClose={closePopup} />
+          )}
+        </div>
+      )}
+      {!readOnly && formatPopup && formatPopup.kind === 'font' && (
+        <div ref={popup} role="menu" aria-label={popupLabel}
+          className="mail-editor-popup mail-choice-popup mail-font-menu"
+          onKeyDownCapture={fontMenuKeyDown}>
+          <Input
+            ref={fontSearchInput}
+            value={fontSearch}
+            onChange={(event) => setFontSearch(event.target.value)}
+            onCompositionStart={() => { fontComposing.current = true }}
+            onCompositionEnd={() => { fontComposing.current = false }}
+            placeholder={t('composer:toolbar.fontSearch')}
+            aria-label={t('composer:toolbar.fontSearch')}
+            autoComplete="off"
+            className="mail-font-search"
+          />
+          <div ref={fontListEl} className="mail-font-list">
+            {showFontGroupLabels && filteredPresetFonts.length > 0 && (
+              <div className="mail-font-group-label">{t('composer:toolbar.fontPresets')}</div>
+            )}
+            {filteredPresetFonts.map((choice) => {
+              const checked = formatChecked(choice.name)
+              return (
+                <IconButton key={choice.name} label={choice.label} tip={choice.label}
+                  role="menuitemradio" aria-checked={checked} className="mail-choice-button" size="sm"
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(choice.name)}>
+                  <span
+                    className="min-w-0 truncate"
+                    data-font-preview={choice.name && !choice.customFamily ? choice.name : undefined}
+                    style={choice.customFamily ? { fontFamily: fontFamilyCss(choice.customFamily) } : undefined}
+                  >{choice.label}</span>
+                  {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+                </IconButton>
+              )
+            })}
+            {showFontGroupLabels && (filteredInstalledFonts.length > 0 || fontsLoading) && (
+              <div className="mail-font-group-label">{t('composer:toolbar.fontInstalled')}</div>
+            )}
+            {filteredInstalledFonts.map((choice) => {
+              const checked = formatChecked(choice.name)
+              return (
+                <IconButton key={choice.name} label={choice.label} tip={choice.label}
+                  role="menuitemradio" aria-checked={checked} className="mail-choice-button" size="sm"
+                  onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(choice.name)}>
+                  <span className="min-w-0 truncate" style={{ fontFamily: fontFamilyCss(choice.customFamily) }}>{choice.label}</span>
+                  {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+                </IconButton>
+              )
+            })}
+            {fontsLoading && (
+              <div role="status" className="mail-font-status">
+                <Spinner aria-hidden className="size-3.5" />
+                <span>{t('composer:toolbar.fontLoading')}</span>
+              </div>
+            )}
+            {customTypedChoice && (
+              <IconButton key={customTypedChoice.name} label={customTypedChoice.label} tip={customTypedChoice.label}
+                role="menuitemradio" aria-checked={formatChecked(customTypedChoice.name)} className="mail-choice-button" size="sm"
+                onMouseDown={(event) => event.preventDefault()} onClick={() => applyFormat(customTypedChoice.name)}>
+                <span className="min-w-0 truncate">{customTypedChoice.label}</span>
+                {formatChecked(customTypedChoice.name) && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
+              </IconButton>
+            )}
+            {!fontsLoading && filteredPresetFonts.length === 0 && filteredInstalledFonts.length === 0 && !customTypedChoice && (
+              <div role="status" className="mail-font-status">{t('composer:toolbar.fontEmpty')}</div>
+            )}
+          </div>
+        </div>
+      )}
+      {!readOnly && formatPopup && formatPopup.kind !== 'font' && (
         <div ref={popup} role="menu" aria-label={popupLabel}
           className={`mail-editor-popup mail-choice-popup ${popupClass}`}
           onKeyDownCapture={(event) => menuKeyDown(event, popupColumns)}>
@@ -751,59 +920,11 @@ export function MailFormatToolbar({
                     data-swatch-color={formatPopup.kind === 'color' ? choice.name : undefined}
                     data-swatch-highlight={formatPopup.kind === 'highlight' ? choice.name : undefined} />
                 )}
-                <span data-font-preview={formatPopup.kind === 'font' && choice.name ? choice.name : undefined}>{choice.label}</span>
+                <span>{choice.label}</span>
                 {checked && <HugeiconsIcon icon={Tick02Icon} strokeWidth={1.8} aria-hidden="true" />}
               </IconButton>
             )
           })}
-        </div>
-      )}
-      {!readOnly && tableOpen && (
-        <div ref={popup} role="dialog" aria-label={t('composer:toolbar.table.insertDialog')} className="mail-editor-popup mail-table-picker"
-          onKeyDownCapture={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); event.nativeEvent.stopPropagation(); closePopup() } }}>
-          <div className="mail-table-grid" role="grid" aria-label={t('composer:toolbar.table.gridLabel')}
-            onMouseLeave={() => setTableHover({ rows: 3, cols: 3 })}>
-            {Array.from({ length: TABLE_GRID_MAX_ROWS }, (_, row) => (
-              <div className="mail-table-grid-row" role="row" key={row}>
-                {Array.from({ length: TABLE_GRID_MAX_COLS }, (_, col) => {
-                  const rows = row + 1
-                  const cols = col + 1
-                  const active = rows <= tableHover.rows && cols <= tableHover.cols
-                  return (
-                    <button key={col} type="button" role="gridcell"
-                      aria-label={t('composer:toolbar.table.size', { rows, cols })}
-                      data-active={active}
-                      className="mail-table-grid-cell"
-                      onMouseEnter={() => setTableHover({ rows, cols })}
-                      onFocus={() => setTableHover({ rows, cols })}
-                      onClick={() => insertTable(rows, cols)} />
-                  )
-                })}
-              </div>
-            ))}
-          </div>
-          <p className="mail-table-picker-label" aria-live="polite">{t('composer:toolbar.table.size', { rows: tableHover.rows, cols: tableHover.cols })}</p>
-          <div className="mail-table-custom">
-            <label htmlFor={`${linkInputId}-rows`}>{t('composer:toolbar.table.rows')}</label>
-            <Input id={`${linkInputId}-rows`} type="number" min={1} max={TABLE_CUSTOM_MAX} value={customRows}
-              onChange={(event) => setCustomRows(Number(event.target.value))} className="w-16" />
-            <label htmlFor={`${linkInputId}-cols`}>{t('composer:toolbar.table.cols')}</label>
-            <Input id={`${linkInputId}-cols`} type="number" min={1} max={TABLE_CUSTOM_MAX} value={customCols}
-              onChange={(event) => setCustomCols(Number(event.target.value))} className="w-16" />
-            <Button type="button" size="sm" onClick={() => insertTable(customRows, customCols)}>{t('composer:toolbar.table.insert')}</Button>
-          </div>
-        </div>
-      )}
-      {!readOnly && tableCellsOpen && state?.inTable && (
-        <div ref={popup} role="menu" aria-label={t('composer:toolbar.table.edit')} className="mail-editor-popup mail-table-cells-menu"
-          onKeyDownCapture={(event) => menuKeyDown(event)}>
-          {tableCellActions.map((action) => (
-            <Button key={action.label} type="button" variant="ghost" size="sm" role="menuitem"
-              className="w-full justify-start" onMouseDown={(event) => event.preventDefault()}
-              onClick={() => { if (editor?.isEditable) { editor.view.focus(); action.run(editor) } }}>
-              {action.label}
-            </Button>
-          ))}
         </div>
       )}
     </>

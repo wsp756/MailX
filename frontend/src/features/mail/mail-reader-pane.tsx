@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type Ref } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   Account,
@@ -8,6 +8,7 @@ import type {
   EmailDetail,
   EmailSummary,
   Folder,
+  MailAddress,
   MailTag,
   ThreadExpand,
   ThreadOrder,
@@ -28,6 +29,7 @@ import type { AddressActions } from './address-popover'
 import type { BodyDownloadQueue } from './body-download-queue'
 import type { SavedThreadUiState, ThreadMode } from './conversation-state'
 import { ConversationView, type ActiveCardBody } from './conversation-view'
+import { ContextInspector, type ContextAnchor } from './context-inspector'
 import type { MoveMenu, RespondKind } from './email-menu-actions'
 import { isSentLikeEmail } from './edit-as-new'
 import { ActionItemsSource, EmailView, RemoveLocalCopyDialog } from './email-view'
@@ -98,6 +100,17 @@ export type MailReaderPaneProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
+  /** Active account scope for the Context Inspector queries. */
+  contextAccountIds?: string[] | null
+  contextInspectorOpen?: boolean
+  onToggleContextInspector?: () => void
+  assistantOpen?: boolean
+  contextAnchorStack?: readonly ContextAnchor[]
+  onBackToContextAnchor?: () => void
+  onOpenRelatedEmail?: (email: EmailSummary) => void
+  onOpenContact?: (contactId: string, edit?: boolean) => void
+  onComposeToAddress?: (recipient: MailAddress, accountId?: string) => void
 }
 
 /**
@@ -161,9 +174,34 @@ export function MailReaderPane({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onCreateRule,
+  contextAccountIds,
+  contextInspectorOpen = false,
+  onToggleContextInspector,
+  assistantOpen = false,
+  contextAnchorStack = [],
+  onBackToContextAnchor,
+  onOpenRelatedEmail,
+  onOpenContact,
+  onComposeToAddress,
 }: MailReaderPaneProps) {
   useTranslation()
   const report = reportFailureTo(client)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const [paneWidth, setPaneWidth] = useState(0)
+  useEffect(() => {
+    const node = paneRef.current
+    if (!node) return
+    const update = () => setPaneWidth(Math.floor(node.clientWidth))
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? node.clientWidth
+      setPaneWidth(Math.floor(width))
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   const actionSlot = useAddonSlot<EmailActionItemsState>()
   const { dark: bodyDark } = useBodyEnvironment(client)
   const [threadControls, setThreadControls] = useState<ReaderToolbarThreadControls | null>(null)
@@ -243,8 +281,16 @@ export function MailReaderPane({
     </div>
   ) : undefined
 
+  const inspectorTarget = activeSummary
+    ? { id: activeSummary.id, accountId: activeSummary.accountId }
+    : opened
+      ? { id: opened.id, accountId: opened.accountId }
+      : null
+  const showContextInspector = Boolean(contextInspectorOpen && open && inspectorTarget && onToggleContextInspector && onOpenRelatedEmail)
+  const inspectorMode: 'docked' | 'overlay' = (paneWidth === 0 || paneWidth >= 680) && !assistantOpen ? 'docked' : 'overlay'
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div ref={paneRef} className="flex h-full min-h-0 flex-col bg-background">
       <FailureBoundary area="actionItems" onFailure={report} resetKey={activeSummary?.id ?? null} fallback={() => <ClearedAddon slot={actionSlot} />}>
         <ActionItemsSource slot={actionSlot} client={client} email={activeEmail} summaryWorking={aiSummary?.phase === 'working'} />
       </FailureBoundary>
@@ -273,6 +319,7 @@ export function MailReaderPane({
               tagBusy={tagBusy}
               onToggleTag={onToggleTag}
               onCreateAndApplyTag={onCreateAndApplyTag}
+              onCreateRule={onCreateRule}
               translation={translation}
               aiSummary={aiSummary}
               actionItems={actionItems ?? undefined}
@@ -281,13 +328,15 @@ export function MailReaderPane({
               onRefetchBody={canRefetchActive ? activeBody.onRefetch : undefined}
               refetchingBody={activeBody.refetching}
               pinnedRight={pinnedRight}
+              contextInspector={onToggleContextInspector ? { open: contextInspectorOpen, onToggle: onToggleContextInspector } : undefined}
               report={report}
             />
           )}</AddonValue>
         </FailureBoundary>
       )}
 
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {isThreadView && threadPage && threadSession && opened ? (
           <FailureBoundary
             area="readingPane"
@@ -351,6 +400,7 @@ export function MailReaderPane({
                 onMailto={onMailto}
                 tags={tags}
                 tagsById={tagsById}
+                onCreateRule={onCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
@@ -422,14 +472,40 @@ export function MailReaderPane({
                 onMailto={onMailto ? (url) => onMailto(url, activeEmail?.summary.accountId ?? opened?.accountId) : undefined}
                 tags={tags}
                 tagsById={tagsById}
+                onCreateRule={onCreateRule}
                 tagBusy={tagBusy}
                 onToggleTag={onToggleTag}
                 onCreateAndApplyTag={onCreateAndApplyTag}
                 onSelectTag={onSelectTag}
+                onViewConversation={threaded && threadPage && threadPage.messages.length > 1
+                  ? () => onThreadModeChange('thread')
+                  : undefined}
               />
             )}</AddonValue>
           </FailureBoundary>
         )}
+      </div>
+      {showContextInspector && inspectorTarget && onToggleContextInspector && onOpenRelatedEmail && (
+        <FailureBoundary
+          area="contextInspector"
+          onFailure={report}
+          resetKey={inspectorTarget.id}
+        >
+          <ContextInspector
+            client={client}
+            emailId={inspectorTarget.id}
+            accountId={inspectorTarget.accountId}
+            accountIds={contextAccountIds}
+            mode={inspectorMode}
+            anchorStack={contextAnchorStack}
+            onBackToAnchor={onBackToContextAnchor ?? (() => {})}
+            onClose={onToggleContextInspector}
+            onOpenRelatedEmail={onOpenRelatedEmail}
+            onComposeTo={onComposeToAddress}
+            onOpenContact={onOpenContact}
+          />
+        </FailureBoundary>
+      )}
       </div>
 
       {activeEmail && (

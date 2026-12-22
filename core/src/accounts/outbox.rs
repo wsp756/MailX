@@ -462,7 +462,7 @@ impl AccountService {
         // Reading-first: outgoing rule failures are swallowed by the service
         // and never block the send queue.
         let sent_copy_id = format!("{}{}", crate::mail::LOCAL_SENT_PREFIX, item.id);
-        let _ = self.apply_outgoing_rules(
+        let _ = self.storage.apply_outgoing_rules_to_local_copy(
             &item.account_id,
             &sent_copy_id,
             &item.subject,
@@ -731,7 +731,7 @@ impl AccountService {
                         .is_none_or(|not_before| not_before <= now)
                     && uses_account_server(&identities, &overrides, &item.sender_email_address)
             })
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 
@@ -769,7 +769,7 @@ impl AccountService {
             .list_outbox(Some(account_id), false)?
             .into_iter()
             .filter(|item| resumed_ids.contains(&item.id))
-            .map(|item| Changed { item, draft: None })
+            .map(|item| Changed::plain(item, None))
             .collect())
     }
 

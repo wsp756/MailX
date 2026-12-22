@@ -37,9 +37,9 @@ const CURRENT_VERSION: u32 = 1;
 // Twenty AI connections with long addresses alone can pass 64 KiB.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
-pub const NAV_WIDTH_MIN: u32 = 190;
+pub const NAV_WIDTH_MIN: u32 = 220;
 pub const NAV_WIDTH_MAX: u32 = 420;
-const NAV_WIDTH_DEFAULT: u32 = 216;
+const NAV_WIDTH_DEFAULT: u32 = 256;
 
 pub const LIST_WIDTH_MIN: u32 = 300;
 pub const LIST_WIDTH_MAX: u32 = 2000;
@@ -48,6 +48,10 @@ const LIST_WIDTH_DEFAULT: u32 = 420;
 pub const ASSISTANT_WIDTH_MIN: u32 = 320;
 pub const ASSISTANT_WIDTH_MAX: u32 = 560;
 const ASSISTANT_WIDTH_DEFAULT: u32 = 380;
+
+pub const CONTACTS_LIST_WIDTH_MIN: u32 = 260;
+pub const CONTACTS_LIST_WIDTH_MAX: u32 = 800;
+const CONTACTS_LIST_WIDTH_DEFAULT: u32 = 320;
 
 pub const INTERFACE_FONT_SIZE_MIN: u32 = 14;
 pub const INTERFACE_FONT_SIZE_MAX: u32 = 20;
@@ -67,25 +71,6 @@ pub enum ThemeMode {
     System,
     Light,
     Dark,
-}
-
-/// A curated color palette, applied on top of the light/dark appearance mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum ThemePalette {
-    /// MailX's built-in graphite palette.
-    #[default]
-    Default,
-    Pine,
-    Github,
-    Vscode,
-    Dracula,
-    Catppuccin,
-    Solarized,
-    Nord,
-    Tokyo,
-    Blue,
-    Sand,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -238,7 +223,6 @@ impl<'de> Deserialize<'de> for ThreadExpand {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
     pub theme: ThemeMode,
-    pub theme_palette: ThemePalette,
     /// `""` or a lowercase `#rrggbb` color.
     pub accent_color: String,
     /// `""` or comma-separated font families, tried in order.
@@ -272,7 +256,6 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
-            theme_palette: ThemePalette::default(),
             accent_color: String::new(),
             interface_font: String::new(),
             mail_font: String::new(),
@@ -573,12 +556,6 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<NotificationScope>", optional)]
     pub scope: NotificationScope,
-    /// How long the in-app new-mail bubble stays open, in seconds. Optional so
-    /// saved settings without it keep the 10s default. The host still controls
-    /// how long OS notifications last.
-    #[serde(default)]
-    #[ts(as = "Option<u32>", optional)]
-    pub toast_duration_seconds: u32,
     /// Quick-action buttons shown on single-message Windows notifications
     /// (and previewed on test notifications). Defaults to star, read, archive.
     #[serde(default = "default_notification_actions")]
@@ -598,14 +575,10 @@ impl Default for NotificationSettings {
             tray_flash: false,
             priority_only: false,
             scope: NotificationScope::default(),
-            toast_duration_seconds: DEFAULT_TOAST_DURATION_SECONDS,
             actions: default_notification_actions(),
         }
     }
 }
-
-/// Default time the in-app new-mail bubble stays open, in seconds.
-pub const DEFAULT_TOAST_DURATION_SECONDS: u32 = 10;
 
 impl NotificationSettings {
     /// Resolves the effective notification scope while honoring legacy
@@ -803,6 +776,10 @@ pub struct LayoutSettings {
     pub reading_mode: ReadingMode,
     /// Width of the assistant's own island beside the mail, `320..=560`.
     pub assistant_width: u32,
+    /// Width of the contacts list pane beside the contact detail pane, `260..=800`.
+    pub contacts_list_width: u32,
+    /// Whether the reader's email context & participants inspector is open.
+    pub context_inspector_open: bool,
     /// Display order only; unknown account ids are ignored by the UI.
     #[serde(deserialize_with = "deserialize_account_order")]
     pub account_order: Vec<String>,
@@ -817,6 +794,8 @@ impl Default for LayoutSettings {
             reader_collapsed: false,
             reading_mode: ReadingMode::default(),
             assistant_width: ASSISTANT_WIDTH_DEFAULT,
+            contacts_list_width: CONTACTS_LIST_WIDTH_DEFAULT,
+            context_inspector_open: false,
             account_order: Vec::new(),
         }
     }
@@ -872,6 +851,10 @@ pub struct LayoutSettingsPatch {
     pub reading_mode: Option<ReadingMode>,
     #[ts(optional)]
     pub assistant_width: Option<u32>,
+    #[ts(optional)]
+    pub contacts_list_width: Option<u32>,
+    #[ts(optional)]
+    pub context_inspector_open: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_order_patch")]
     #[ts(optional)]
     pub account_order: Option<Vec<String>>,
@@ -886,6 +869,12 @@ impl LayoutSettingsPatch {
             reader_collapsed: self.reader_collapsed.unwrap_or(current.reader_collapsed),
             reading_mode: self.reading_mode.unwrap_or(current.reading_mode),
             assistant_width: self.assistant_width.unwrap_or(current.assistant_width),
+            contacts_list_width: self
+                .contacts_list_width
+                .unwrap_or(current.contacts_list_width),
+            context_inspector_open: self
+                .context_inspector_open
+                .unwrap_or(current.context_inspector_open),
             account_order: self
                 .account_order
                 .unwrap_or_else(|| current.account_order.clone()),
@@ -902,6 +891,8 @@ impl From<LayoutSettings> for LayoutSettingsPatch {
             reader_collapsed: Some(settings.reader_collapsed),
             reading_mode: Some(settings.reading_mode),
             assistant_width: Some(settings.assistant_width),
+            contacts_list_width: Some(settings.contacts_list_width),
+            context_inspector_open: Some(settings.context_inspector_open),
             account_order: Some(settings.account_order),
         }
     }
@@ -1489,12 +1480,6 @@ pub struct ComposeSettings {
     /// Where new mail, replies and continued drafts open. Files written
     /// before the setting existed open a composer window.
     pub open_mode: ComposeOpenMode,
-    /// Keep the Cc row visible while the body is being written, even after
-    /// the body takes focus. Independent of `bcc_pinned`.
-    pub cc_pinned: bool,
-    /// Keep the Bcc row visible while the body is being written, even after
-    /// the body takes focus. Independent of `cc_pinned`.
-    pub bcc_pinned: bool,
     /// Automatically add newly messaged UI recipients to the default local
     /// contact book once the undo-send window completes. Off by default.
     #[serde(default)]
@@ -1505,6 +1490,11 @@ pub struct ComposeSettings {
     #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub auto_save_contacts_prompt_dismissed: bool,
+    /// Fold the sender and recipient rows into one summary line while the
+    /// cursor is in the body (sending.md section 17.2). On by default; turning
+    /// it off keeps the full header expanded while writing.
+    #[ts(as = "Option<bool>", optional)]
+    pub collapse_header: bool,
 }
 
 impl Default for ComposeSettings {
@@ -1512,11 +1502,10 @@ impl Default for ComposeSettings {
         Self {
             default_account_id: String::new(),
             undo_send_seconds: 0,
-            open_mode: ComposeOpenMode::Window,
-            cc_pinned: false,
-            bcc_pinned: false,
+            open_mode: ComposeOpenMode::default(),
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
+            collapse_header: true,
         }
     }
 }
@@ -1615,11 +1604,6 @@ pub struct GeneralSettings {
     /// Download new versions automatically and install on a normal application
     /// exit. Update checks always run; the desktop never restarts by itself.
     pub auto_update: bool,
-    /// Release version the user chose to skip. The desktop updater suppresses
-    /// notices and automatic preparation only for this exact version.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub ignored_update_version: Option<String>,
     /// Preferred host for desktop update checks and downloads (`github` by
     /// default, or `cnb` mirror); the other source acts as fallback.
     pub update_source: UpdateSource,
@@ -1631,6 +1615,8 @@ pub struct GeneralSettings {
     pub release_ui_in_background: bool,
     /// Optional macOS menu bar shortcut.
     pub show_menu_bar_icon: bool,
+    /// Show the configured unread badge count next to the macOS menu bar icon even while the Dock icon remains visible.
+    pub show_menu_bar_unread_count: bool,
     pub hide_dock_in_background: bool,
     /// Hide the main window only on a registered desktop login launch. The
     /// desktop host still requires an available Dock/tray recovery entry.
@@ -1648,20 +1634,9 @@ pub struct GeneralSettings {
     /// Prompt with the system save dialog before saving an attachment. When
     /// false and `download_directory` is set, attachments save directly there.
     pub ask_download_location: bool,
-    /// Per-extension override for double-clicking an attachment. `true` means
-    /// the operating system's associated app; absent or `false` means built-in preview.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    #[ts(as = "Option<std::collections::BTreeMap<String, bool>>", optional)]
-    pub attachment_system_open_defaults: std::collections::BTreeMap<String, bool>,
 }
 
 /// How far back in time each account's folders are synchronized.
-/// Shortest and longest POP3 polling interval a user may choose.
-pub const POP3_POLL_INTERVAL_MIN_SECONDS: u32 = 15;
-pub const POP3_POLL_INTERVAL_MAX_SECONDS: u32 = 3600;
-/// Current built-in POP3 cadence: one round a minute while the app is in front.
-pub const POP3_POLL_INTERVAL_DEFAULT_SECONDS: u32 = 60;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncWindow {
@@ -1829,10 +1804,10 @@ pub struct MailSettings {
     pub trash_verification_mail_after_copy: bool,
     /// Global default synchronization history depth; individual accounts may override.
     pub sync_window: SyncWindow,
-    /// Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts.
-    pub pop3_poll_interval_seconds: u32,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
+    /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
+    pub quick_reply_bar: bool,
     /// Action for a left swipe on a message in the mail list. Defaults to archive.
     pub swipe_left: SwipeAction,
     /// Action for a right swipe on a message in the mail list. Defaults to toggling read status.
@@ -1857,8 +1832,8 @@ impl Default for MailSettings {
             auto_copy_verification_codes: false,
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
-            pop3_poll_interval_seconds: POP3_POLL_INTERVAL_DEFAULT_SECONDS,
             detect_action_items: true,
+            quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
             swipe_right: SwipeAction::Read,
             auto_mark_as_read: true,
@@ -1883,18 +1858,17 @@ impl Default for GeneralSettings {
         Self {
             language: "system".into(),
             auto_update: true,
-            ignored_update_version: None,
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
             show_menu_bar_icon: true,
+            show_menu_bar_unread_count: false,
             hide_dock_in_background: false,
             silent_start: false,
             single_key_shortcuts: true,
             startup_view: StartupView::Now,
             download_directory: None,
             ask_download_location: true,
-            attachment_system_open_defaults: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -1908,15 +1882,6 @@ fn normalize_download_directory(value: Option<String>) -> Option<String> {
         return None;
     }
     Some(path)
-}
-
-fn normalize_ignored_update_version(value: Option<String>) -> Option<String> {
-    let version = value?;
-    let version = version.trim();
-    if version.is_empty() || version.len() > 64 || version.contains('\0') {
-        return None;
-    }
-    Some(version.to_owned())
 }
 
 fn valid_language(value: &str) -> bool {
@@ -1994,7 +1959,7 @@ pub struct SettingsSnapshot {
     pub revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, TS)]
+#[derive(Clone, Copy, Debug, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsChanged {
     #[ts(type = "number")]
@@ -2022,11 +1987,6 @@ impl AppSettings {
         }
         if self.mail.sync_window == SyncWindow::Invalid {
             return Err(AppError::validation("mail.syncWindow"));
-        }
-        if !(POP3_POLL_INTERVAL_MIN_SECONDS..=POP3_POLL_INTERVAL_MAX_SECONDS)
-            .contains(&self.mail.pop3_poll_interval_seconds)
-        {
-            return Err(AppError::validation("mail.pop3PollIntervalSeconds"));
         }
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
@@ -2060,6 +2020,11 @@ impl AppSettings {
         }
         if !(ASSISTANT_WIDTH_MIN..=ASSISTANT_WIDTH_MAX).contains(&self.layout.assistant_width) {
             return Err(AppError::validation("layout.assistantWidth"));
+        }
+        if !(CONTACTS_LIST_WIDTH_MIN..=CONTACTS_LIST_WIDTH_MAX)
+            .contains(&self.layout.contacts_list_width)
+        {
+            return Err(AppError::validation("layout.contactsListWidth"));
         }
         let layout = LayoutSettings {
             account_order: self
@@ -2158,10 +2123,9 @@ impl AppSettings {
                 ComposeOpenMode::Invalid => ComposeOpenMode::Window,
                 mode => mode,
             },
-            cc_pinned: self.compose.cc_pinned,
-            bcc_pinned: self.compose.bcc_pinned,
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
+            collapse_header: self.compose.collapse_header,
         };
         Self {
             network: self.network.sanitized(),
@@ -2170,10 +2134,6 @@ impl AppSettings {
                     SyncWindow::Invalid => SyncWindow::Days30,
                     window => window,
                 },
-                pop3_poll_interval_seconds: self.mail.pop3_poll_interval_seconds.clamp(
-                    POP3_POLL_INTERVAL_MIN_SECONDS,
-                    POP3_POLL_INTERVAL_MAX_SECONDS,
-                ),
                 offline_window: match self.mail.offline_window {
                     OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
@@ -2185,9 +2145,6 @@ impl AppSettings {
                     download_directory: normalize_download_directory(
                         self.general.download_directory,
                     ),
-                    ignored_update_version: normalize_ignored_update_version(
-                        self.general.ignored_update_version,
-                    ),
                     ..self.general
                 }
             } else {
@@ -2195,9 +2152,6 @@ impl AppSettings {
                     language: GeneralSettings::default().language,
                     download_directory: normalize_download_directory(
                         self.general.download_directory,
-                    ),
-                    ignored_update_version: normalize_ignored_update_version(
-                        self.general.ignored_update_version,
                     ),
                     ..self.general
                 }
@@ -2225,6 +2179,11 @@ impl AppSettings {
                     .layout
                     .assistant_width
                     .clamp(ASSISTANT_WIDTH_MIN, ASSISTANT_WIDTH_MAX),
+                contacts_list_width: self
+                    .layout
+                    .contacts_list_width
+                    .clamp(CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX),
+                context_inspector_open: self.layout.context_inspector_open,
                 account_order: self.layout.normalized_order().unwrap_or_default(),
             },
             appearance: AppearanceSettings {
@@ -2748,6 +2707,7 @@ impl SettingsStore {
         let local_close_behavior = state.settings.general.close_behavior;
         let local_release_ui = state.settings.general.release_ui_in_background;
         let local_menu_bar_icon = state.settings.general.show_menu_bar_icon;
+        let local_menu_bar_unread = state.settings.general.show_menu_bar_unread_count;
         let local_hide_dock = state.settings.general.hide_dock_in_background;
         let local_silent_start = state.settings.general.silent_start;
         let local_layout = state.settings.layout.clone();
@@ -2764,6 +2724,7 @@ impl SettingsStore {
         next.general.close_behavior = local_close_behavior;
         next.general.release_ui_in_background = local_release_ui;
         next.general.show_menu_bar_icon = local_menu_bar_icon;
+        next.general.show_menu_bar_unread_count = local_menu_bar_unread;
         next.general.hide_dock_in_background = local_hide_dock;
         next.general.silent_start = local_silent_start;
         next.layout = local_layout;
@@ -2945,12 +2906,6 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
             {
                 appearance.remove("weekStartsOn");
             }
-            if appearance
-                .get("themePalette")
-                .is_some_and(|value| serde_json::from_value::<ThemePalette>(value.clone()).is_err())
-            {
-                appearance.remove("themePalette");
-            }
         }
         if let Some(mail) = settings.get_mut("mail") {
             if let Some(mail) = mail.as_object_mut() {
@@ -3011,14 +2966,23 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }) {
                     mail.remove("syncWindow");
                 }
-                if mail
-                    .get("pop3PollIntervalSeconds")
-                    .is_some_and(|value| !value.is_u64())
-                {
-                    mail.remove("pop3PollIntervalSeconds");
-                }
             } else {
                 settings.remove("mail");
+            }
+        }
+        if let Some(compose) = settings.get_mut("compose") {
+            if let Some(compose) = compose.as_object_mut() {
+                for key in [
+                    "autoSaveContacts",
+                    "autoSaveContactsPromptDismissed",
+                    "collapseHeader",
+                ] {
+                    if compose.get(key).is_some_and(|value| !value.is_boolean()) {
+                        compose.remove(key);
+                    }
+                }
+            } else {
+                settings.remove("compose");
             }
         }
         if let Some(security) = settings.get_mut("security") {
@@ -3106,6 +3070,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                         "autoUpdate",
                         "releaseUiInBackground",
                         "showMenuBarIcon",
+                        "showMenuBarUnreadCount",
                         "hideDockInBackground",
                         "silentStart",
                         "singleKeyShortcuts",

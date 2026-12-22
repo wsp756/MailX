@@ -47,7 +47,6 @@ import {
   type BodyLinkIdentity,
   type BodyLinkRequest,
   type BodyLinks,
-  type BatchExportReport,
   type ClientFailure,
   type DocumentActions,
   type DroppedFilesAdded,
@@ -70,6 +69,19 @@ export type WebComposerOpenRequest = {
 const webComposerOpenListeners = new Set<(request: WebComposerOpenRequest) => void>()
 const webNotificationOpenListeners = new Set<(request: NotificationOpen) => void>()
 const httpClientSseHubs = new WeakMap<MailxClient, SseHub>()
+const MAX_WEB_BACKUP_BYTES = 64 * 1024 * 1024
+
+function generateBackupToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 export function dispatchWebNotificationOpen(request: NotificationOpen): void {
   webNotificationOpenListeners.forEach((listener) => listener(request))
@@ -446,6 +458,88 @@ export class SseHub {
 export function createHttpClient(): MailxClient {
   const sse = new SseHub()
   const canceledOAuthSessions = new Set<string>()
+  const stagedBackups = new Map<string, File>()
+
+  // Self-hosted update notice: the server checks on its own schedule, so the
+  // page only reads `updater_get_state` at startup, on focus/visibility, and
+  // on a slow interval. Nothing here polls while no listener is attached.
+  const updateListeners = new Set<(snapshot: UpdateSnapshot) => void>()
+  let lastUpdateSnapshot: UpdateSnapshot | null = null
+  let updatePollTimer: number | null = null
+  let updateFollowUpTimer: number | null = null
+  let updatePollInFlight = false
+  let updateManualCheckInFlight = false
+  let lastUpdatePollAt = 0
+  const UPDATE_POLL_INTERVAL_MS = 5 * 60 * 1000
+  const UPDATE_FOCUS_POLL_GAP_MS = 30 * 1000
+  const UPDATE_CHECKING_FOLLOW_UP_MS = 3 * 1000
+
+  const scheduleUpdateFollowUp = (): void => {
+    if (updateFollowUpTimer !== null || updateListeners.size === 0) return
+    updateFollowUpTimer = window.setTimeout(() => {
+      updateFollowUpTimer = null
+      void pollUpdateState()
+    }, UPDATE_CHECKING_FOLLOW_UP_MS)
+  }
+
+  const noteUpdateSnapshot = (snapshot: UpdateSnapshot): void => {
+    lastUpdateSnapshot = snapshot
+    if (snapshot.phase === 'checking') scheduleUpdateFollowUp()
+  }
+
+  const emitUpdateSnapshot = (snapshot: UpdateSnapshot): void => {
+    noteUpdateSnapshot(snapshot)
+    for (const listener of [...updateListeners]) listener(snapshot)
+  }
+
+  const pollUpdateState = async (): Promise<void> => {
+    if (updatePollInFlight || updateManualCheckInFlight || updateListeners.size === 0) return
+    updatePollInFlight = true
+    lastUpdatePollAt = Date.now()
+    try {
+      const next = await rpc<UpdateSnapshot>('updater_get_state')
+      if (updateListeners.size === 0) return
+      const changed = lastUpdateSnapshot === null
+        || JSON.stringify(next) !== JSON.stringify(lastUpdateSnapshot)
+      noteUpdateSnapshot(next)
+      if (!changed) return
+      for (const listener of [...updateListeners]) listener(next)
+    } catch {
+      // Background refresh is best-effort; the next focus or interval retries.
+    } finally {
+      updatePollInFlight = false
+    }
+  }
+
+  const onUpdateVisibility = (): void => {
+    if (document.visibilityState === 'visible') void pollUpdateState()
+  }
+
+  const onUpdateFocus = (): void => {
+    if (Date.now() - lastUpdatePollAt >= UPDATE_FOCUS_POLL_GAP_MS) void pollUpdateState()
+  }
+
+  const startUpdatePolling = (): void => {
+    if (updatePollTimer !== null) return
+    updatePollTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') void pollUpdateState()
+    }, UPDATE_POLL_INTERVAL_MS)
+    document.addEventListener('visibilitychange', onUpdateVisibility)
+    window.addEventListener('focus', onUpdateFocus)
+  }
+
+  const stopUpdatePolling = (): void => {
+    if (updatePollTimer !== null) {
+      window.clearInterval(updatePollTimer)
+      updatePollTimer = null
+    }
+    if (updateFollowUpTimer !== null) {
+      window.clearTimeout(updateFollowUpTimer)
+      updateFollowUpTimer = null
+    }
+    document.removeEventListener('visibilitychange', onUpdateVisibility)
+    window.removeEventListener('focus', onUpdateFocus)
+  }
 
   async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -649,24 +743,6 @@ export function createHttpClient(): MailxClient {
       )
       triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
       return 'saved'
-    },
-    async exportLocalMessages(emailIds): Promise<BatchExportReport | null> {
-      // Browsers have no native folder picker, so each message downloads
-      // separately; report the tally like the desktop host does.
-      let saved = 0
-      let failed = 0
-      for (const emailId of emailIds) {
-        try {
-          const { blob, filename } = await requestBinary(
-            `/api/v1/emails/${encodeURIComponent(emailId)}/export`,
-          )
-          triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
-          saved += 1
-        } catch {
-          failed += 1
-        }
-      }
-      return { saved, failed }
     },
     async exportLocalFolder(folderId): Promise<LocalSaveOutcome> {
       const { blob, filename } = await requestBinary(
@@ -963,17 +1039,48 @@ export function createHttpClient(): MailxClient {
     onComposerCloseRequested: () => () => undefined,
     onAppCloseCancelled: () => () => undefined,
 
-    // --- Updater (unsupported in browser) & External Links ---
-    getUpdateState: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
+    // --- Updater (notify only on Web) & External Links ---
+    async getUpdateState(): Promise<UpdateSnapshot> {
+      const snapshot = await rpc<UpdateSnapshot>('updater_get_state')
+      noteUpdateSnapshot(snapshot)
+      return snapshot
+    },
     acknowledgeUpdateInstalled: async () => undefined,
-    checkForUpdates: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
+    async checkForUpdates(): Promise<UpdateSnapshot> {
+      // The server RPC answers only when the check finishes; announce the
+      // in-progress phase locally so the About page can show it and disable
+      // its button, and keep background polls from racing this manual check.
+      updateManualCheckInFlight = true
+      if (updateFollowUpTimer !== null) {
+        window.clearTimeout(updateFollowUpTimer)
+        updateFollowUpTimer = null
+      }
+      emitUpdateSnapshot({ canInstall: false, phase: 'checking' })
+      try {
+        const snapshot = await rpc<UpdateSnapshot>('updater_check')
+        emitUpdateSnapshot(snapshot)
+        return snapshot
+      } catch (error) {
+        emitUpdateSnapshot({ canInstall: false, phase: 'failed', stage: 'check', version: null })
+        throw error
+      } finally {
+        updateManualCheckInFlight = false
+      }
+    },
     downloadUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     cancelUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     restartToUpdate: async (): Promise<UpdateSnapshot> => IDLE_UPDATE,
     async openExternalLink(url) {
       openSafeExternalTab(url)
     },
-    onUpdateState: () => () => undefined,
+    onUpdateState: (listener) => {
+      updateListeners.add(listener)
+      startUpdatePolling()
+      return () => {
+        updateListeners.delete(listener)
+        if (updateListeners.size === 0) stopUpdatePolling()
+      }
+    },
 
     // --- Remote MCP & Browser Diagnostics ---
     getMcpStatus: () => rpc<McpStatus>('mcp_get_status'),
@@ -1014,10 +1121,63 @@ export function createHttpClient(): MailxClient {
     getDiagnosticsOverview: () => unsupportedInWeb<DiagnosticsOverview>(),
     exportDiagnostics: () => unsupportedInWeb<LocalSaveOutcome>(),
     onMcpStatus: (listener) => sse.subscribe<McpStatus>(HOST_EVENTS.mcp, listener),
-    e2eeBackupExport: () => unsupportedInWeb(),
-    e2eeBackupPick: () => unsupportedInWeb(),
-    e2eeBackupPreview: () => unsupportedInWeb(),
-    e2eeBackupImport: () => unsupportedInWeb(),
+    async e2eeBackupExport(request): Promise<LocalSaveOutcome> {
+      const { blob, filename } = await requestBinary('/api/v1/e2ee/backup/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      triggerBrowserDownload(blob, filename || 'mailx-backup.mailxbak')
+      return 'saved'
+    },
+    async e2eeBackupPick() {
+      const files = await pickBrowserFiles({ accept: '.mailxbak,application/octet-stream', multiple: false })
+      const file = files?.[0]
+      if (!file) return null
+      if (file.size > MAX_WEB_BACKUP_BYTES) {
+        throw new MailxClientError({ code: 'validation', message: '', field: 'backup' })
+      }
+      stagedBackups.clear()
+      const backupToken = generateBackupToken()
+      stagedBackups.set(backupToken, file)
+      return {
+        backupToken,
+        fileName: file.name || 'backup.mailxbak',
+        sizeBytes: file.size,
+      }
+    },
+    async e2eeBackupPreview(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+      }))
+      return requestJson('/api/v1/e2ee/backup/preview', { method: 'POST', body: form })
+    },
+    async e2eeBackupImport(request) {
+      const file = stagedBackups.get(request.backupToken)
+      if (!file) {
+        throw new MailxClientError({ code: 'notFound', message: '', field: 'backupToken' })
+      }
+      const form = new FormData()
+      form.append('file', file, file.name || 'backup.mailxbak')
+      form.append('request', JSON.stringify({
+        ...(request.passphrase !== undefined ? { passphrase: request.passphrase } : {}),
+        ...(request.recoveryKey !== undefined ? { recoveryKey: request.recoveryKey } : {}),
+        ...(request.strategy !== undefined ? { strategy: request.strategy } : {}),
+      }))
+      const outcome = await requestJson<Awaited<ReturnType<MailxClient['e2eeBackupImport']>>>(
+        '/api/v1/e2ee/backup/import',
+        { method: 'POST', body: form },
+      )
+      stagedBackups.delete(request.backupToken)
+      return outcome
+    },
     // The phrase never leaves the page here: it is already on screen, so the
     // browser writes the same text to a download the user keeps.
     async saveSyncRecoveryKey(text: string): Promise<LocalSaveOutcome> {

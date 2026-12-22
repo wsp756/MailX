@@ -60,14 +60,17 @@ fn newest_name(time: &str, name: &str) -> String {
 pub(crate) enum CandidateFilter {
     /// Every address.
     All,
-    /// The value contains this ASCII-lowercased text.
-    Contains(String),
+    /// The value contains this ASCII-lowercased text; when `pinyin` is true,
+    /// names containing Han ideographs are also passed through for Rust Pinyin
+    /// matching.
+    Contains { text: String, pinyin: bool },
     /// The whole query, already lowercased, where SQLite's ASCII-only
     /// `lower()` folds it exactly as Rust does: the address or its domain
     /// starts with it, or the name has it at the start of a word. Names with
     /// other whitespace than a plain space, or with CJK text, fall back to
-    /// containing it.
-    Prefix(String),
+    /// containing it; when `pinyin` is true, names containing Han ideographs
+    /// are also passed through for Rust Pinyin matching.
+    Prefix { text: String, pinyin: bool },
 }
 
 /// Characters `char::is_whitespace` accepts besides the plain space, as a
@@ -77,54 +80,81 @@ const OTHER_WHITESPACE: &str =
 /// A superset of the CJK ranges the exact match treats as CJK, as a GLOB class.
 const CJK: &str =
     "*[\u{1100}-\u{11ff}\u{2e80}-\u{9fff}\u{ac00}-\u{d7af}\u{f900}-\u{faff}\u{20000}-\u{3134f}]*";
+/// Han ideographs (plus `〇`) that can match Pinyin queries, excluding Kana
+/// and Hangul so ASCII queries do not pull all JP/KR contacts through SQLite.
+const HAN: &str =
+    "*[\u{3007}\u{3400}-\u{4dbf}\u{4e00}-\u{9fff}\u{f900}-\u{faff}\u{20000}-\u{3134f}]*";
 
 impl CandidateFilter {
     /// The condition on one address expression and its name expression.
-    /// Parameters: ?1 the text, ?2 the text escaped for LIKE, ?3 and ?4 the
-    /// GLOB classes.
+    /// Parameters: ?1 the text, ?2 the text escaped for LIKE, ?3..=?5 the
+    /// GLOB classes (`OTHER_WHITESPACE`, `CJK`, `HAN`).
     fn sql(&self, address: &str, name: Option<&str>) -> String {
         let address = format!("lower(COALESCE({address}, ''))");
         let name = name.map(|name| format!("lower(COALESCE({name}, ''))"));
         match self {
             Self::All => "1".into(),
-            Self::Contains(_) => {
+            Self::Contains { pinyin, .. } => {
                 let mut sql = format!("instr({address}, ?1) > 0");
                 if let Some(name) = name {
-                    sql.push_str(&format!(" OR instr({name}, ?1) > 0"));
+                    if *pinyin {
+                        sql.push_str(&format!(" OR instr({name}, ?1) > 0 OR {name} GLOB ?5"));
+                    } else {
+                        sql.push_str(&format!(" OR instr({name}, ?1) > 0"));
+                    }
                 }
                 sql
             }
-            Self::Prefix(_) => {
+            Self::Prefix { pinyin, .. } => {
                 let mut sql = format!(
                     "{address} LIKE ?2 || '%' ESCAPE '\\' OR {address} LIKE '%@' || ?2 || '%' ESCAPE '\\'"
                 );
                 if let Some(name) = name {
-                    sql.push_str(&format!(
-                        " OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
-                           OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
-                           OR {name} GLOB ?3 OR {name} GLOB ?4))"
-                    ));
+                    if *pinyin {
+                        sql.push_str(&format!(
+                            " OR {name} GLOB ?5
+                              OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
+                               OR {name} GLOB ?3 OR {name} GLOB ?4))"
+                        ));
+                    } else {
+                        sql.push_str(&format!(
+                            " OR (instr({name}, ?1) > 0 AND ({name} LIKE ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '% ' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%.' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%-' || ?2 || '%' ESCAPE '\\'
+                               OR {name} LIKE '%\\_' || ?2 || '%' ESCAPE '\\'
+                               OR {name} GLOB ?3 OR {name} GLOB ?4))"
+                        ));
+                    }
                 }
                 sql
             }
         }
     }
 
-    /// Exactly the parameters [`Self::sql`] refers to.
+    /// Exactly the parameters [`Self::sql`] refers to (`?1`..=`?5`).
     fn params(&self) -> Vec<String> {
         match self {
-            Self::All => vec![String::new(); 4],
-            Self::Contains(text) => vec![text.clone(), String::new(), String::new(), String::new()],
-            Self::Prefix(text) => vec![
+            Self::All => vec![String::new(); 5],
+            Self::Contains { text, .. } => vec![
+                text.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                HAN.into(),
+            ],
+            Self::Prefix { text, .. } => vec![
                 text.clone(),
                 text.replace('\\', "\\\\")
                     .replace('%', "\\%")
                     .replace('_', "\\_"),
                 OTHER_WHITESPACE.into(),
                 CJK.into(),
+                HAN.into(),
             ],
         }
     }
@@ -164,25 +194,32 @@ impl Storage {
         sender_name: Option<(&str, &str)>,
         aggregated: bool,
         custom_name: Option<&str>,
+        group_by_subject: Option<bool>,
     ) -> Result<Vec<SavedContactAggregation>, AppError> {
         let tx = self.db.transaction()?;
-        let existing: Vec<(String, Option<String>, Option<String>)> = {
+        type RuleRow = (String, Option<String>, Option<String>, bool);
+        let existing: Vec<RuleRow> = {
             let mut stmt = tx.prepare(
-                "SELECT sender_name_key, sender_name, custom_name
+                "SELECT sender_name_key, sender_name, custom_name, group_by_subject
                  FROM contact_aggregations
                  WHERE address = ?1
                  ORDER BY sender_name_key ASC",
             )?;
-            stmt.query_map([address], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?
+            stmt.query_map([address], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
         };
-        let to_saved = |rows: Vec<(String, Option<String>, Option<String>)>| {
+        let to_saved = |rows: Vec<RuleRow>| {
             rows.into_iter()
-                .map(|(_, sender_name, custom_name)| SavedContactAggregation {
-                    address: address.to_owned(),
-                    sender_name,
-                    custom_name,
-                })
+                .map(
+                    |(_, sender_name, custom_name, group_by_subject)| SavedContactAggregation {
+                        address: address.to_owned(),
+                        sender_name,
+                        custom_name,
+                        group_by_subject,
+                    },
+                )
                 .collect::<Vec<_>>()
         };
         let now = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
@@ -194,30 +231,32 @@ impl Storage {
                         [address],
                     )?;
                     tx.execute(
-                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
-                         VALUES (?1, '', NULL, ?2, ?3)
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at, group_by_subject)
+                         VALUES (?1, '', NULL, ?2, ?3, COALESCE(?4, 0))
                          ON CONFLICT(address, sender_name_key) DO UPDATE SET
-                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
-                        params![address, custom_name, now],
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name),
+                            group_by_subject = COALESCE(?4, contact_aggregations.group_by_subject)",
+                        params![address, custom_name, now, group_by_subject],
                     )?;
                     to_saved(existing)
                 }
                 Some((display_sn, sn_key)) => {
                     let affected: Vec<_> = existing
                         .into_iter()
-                        .filter(|(key, _, _)| key.is_empty() || key == sn_key)
+                        .filter(|(key, _, _, _)| key.is_empty() || key == sn_key)
                         .collect();
                     tx.execute(
                         "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ''",
                         [address],
                     )?;
                     tx.execute(
-                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5)
+                        "INSERT INTO contact_aggregations(address, sender_name_key, sender_name, custom_name, created_at, group_by_subject)
+                         VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0))
                          ON CONFLICT(address, sender_name_key) DO UPDATE SET
                             sender_name = excluded.sender_name,
-                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name)",
-                        params![address, sn_key, display_sn, custom_name, now],
+                            custom_name = COALESCE(excluded.custom_name, contact_aggregations.custom_name),
+                            group_by_subject = COALESCE(?6, contact_aggregations.group_by_subject)",
+                        params![address, sn_key, display_sn, custom_name, now, group_by_subject],
                     )?;
                     to_saved(affected)
                 }
@@ -226,7 +265,7 @@ impl Storage {
             let target_key = sender_name.map(|(_, key)| key).unwrap_or("");
             let affected: Vec<_> = existing
                 .into_iter()
-                .filter(|(key, _, _)| key == target_key)
+                .filter(|(key, _, _, _)| key == target_key)
                 .collect();
             tx.execute(
                 "DELETE FROM contact_aggregations WHERE address = ?1 AND sender_name_key = ?2",
@@ -253,74 +292,22 @@ impl Storage {
         if changed == 0 {
             return Err(AppError::new(ErrorCode::NotFound));
         }
-        // Single-row fetch instead of scanning all aggregations with 4
-        // correlated subqueries per row — the old path loaded every contact
-        // just to return one.
-        let scope_match = format!(
-            "lower(m.from_address) = r.address AND (r.sender_name_key = '' OR {SENDER_NAME_KEY_SQL} = r.sender_name_key)"
-        );
-        let multi_sender_sql = format!(
-            "(SELECT COUNT(*) >= 2 FROM (
-             SELECT DISTINCT {SENDER_NAME_KEY_SQL} AS k
-             {VISIBLE_MESSAGES}
-               AND {OUTSIDE_JUNK}
-               AND lower(m.from_address) = r.address
-               AND {SENDER_NAME_KEY_SQL} <> ''
-             LIMIT 2
-         ))"
-        );
-        let sql = format!(
-            "SELECT r.address, r.sender_name_key, r.sender_name, r.custom_name, r.created_at,
-                (SELECT COUNT(*) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
-                (SELECT m.from_name {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}
-                    ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
-                (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
-                {multi_sender_sql}
-             FROM contact_aggregations r
-             WHERE r.address = ?1 AND r.sender_name_key = ?2",
-        );
-        let item = self
-            .db
-            .prepare(&sql)?
-            .query_row(params![address, sender_name_key], |row| {
-                let address: String = row.get(0)?;
-                let sender_name_key: String = row.get(1)?;
-                let sender_name: Option<String> = row.get(2)?;
-                let custom_name: Option<String> = row.get(3)?;
-                let created_at: String = row.get(4)?;
-                let count: i64 = row.get(5)?;
-                let raw_name: Option<String> = row.get(6)?;
-                let latest_received_at: Option<String> = row.get(7)?;
-                let multi_sender_address: bool = row.get(8)?;
-                let newest_name = raw_name
-                    .map(|name| name.trim().to_owned())
-                    .filter(|name| !name.is_empty());
-                let display_name = if let Some(custom) = &custom_name {
-                    custom.clone()
-                } else if !sender_name_key.is_empty() {
-                    newest_name
-                        .clone()
-                        .or_else(|| sender_name.clone())
-                        .unwrap_or_else(|| address.clone())
-                } else if multi_sender_address {
-                    address.clone()
-                } else {
-                    newest_name.clone().unwrap_or_else(|| address.clone())
-                };
-                Ok(ContactAggregation {
-                    address,
-                    name: newest_name,
-                    sender_name,
-                    custom_name,
-                    display_name: Some(display_name),
-                    multi_sender_address,
-                    message_count: u32::try_from(count).unwrap_or(u32::MAX),
-                    latest_received_at,
-                    created_at,
-                })
+        self.list_contact_aggregations()?
+            .into_iter()
+            .find(|item| {
+                item.address == address
+                    && item
+                        .sender_name
+                        .as_deref()
+                        .map(|name| {
+                            name.trim_matches([' ', '\t', '\n', '\r'])
+                                .to_ascii_lowercase()
+                        })
+                        .as_deref()
+                        .unwrap_or("")
+                        == sender_name_key
             })
-            .optional()?;
-        item.ok_or_else(|| AppError::new(ErrorCode::NotFound))
+            .ok_or_else(|| AppError::new(ErrorCode::NotFound))
     }
 
     /// Returns whether visible messages (outside junk & trash) for `address`
@@ -419,7 +406,7 @@ impl Storage {
                 (SELECT m.from_name {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}
                     ORDER BY m.received_at DESC, m.id DESC LIMIT 1),
                 (SELECT MAX(m.received_at) {VISIBLE_MESSAGES} AND {scope_match} AND {OUTSIDE_JUNK}),
-                {multi_sender_sql}
+                {multi_sender_sql}, r.group_by_subject
              FROM contact_aggregations r"
         );
         let mut statement = self.db.prepare(&sql)?;
@@ -434,6 +421,7 @@ impl Storage {
                 let raw_name: Option<String> = row.get(6)?;
                 let latest_received_at: Option<String> = row.get(7)?;
                 let multi_sender_address: bool = row.get(8)?;
+                let group_by_subject: bool = row.get(9)?;
                 let newest_name = raw_name
                     .map(|name| name.trim().to_owned())
                     .filter(|name| !name.is_empty());
@@ -456,6 +444,7 @@ impl Storage {
                     custom_name,
                     display_name: Some(display_name),
                     multi_sender_address,
+                    group_by_subject,
                     message_count: u32::try_from(count).unwrap_or(u32::MAX),
                     latest_received_at,
                     created_at,
@@ -681,18 +670,18 @@ impl Storage {
         // distinct recipient lists of sent-role rows.
         let sql = format!(
             "WITH p AS MATERIALIZED (SELECT DISTINCT from_address AS address, from_name AS name
-                                       FROM messages WHERE (?5 IS NULL OR account_id IN (SELECT value FROM json_each(?5)))),
+                                       FROM messages WHERE (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   u AS MATERIALIZED (SELECT DISTINCT to_addresses AS to_list, cc_addresses AS cc_list
                                        FROM messages
                                       WHERE folder_id IN (SELECT id FROM folders WHERE role = 'sent')
-                                        AND (?5 IS NULL OR account_id IN (SELECT value FROM json_each(?5)))),
+                                        AND (?6 IS NULL OR account_id IN (SELECT value FROM json_each(?6)))),
                   t AS (SELECT to_list AS list FROM u UNION SELECT cc_list FROM u)
              SELECT lower(p.address) FROM p WHERE p.address <> '' AND ({})
              UNION
              SELECT lower({address}) FROM t, json_each(t.list) j WHERE ({})
              UNION
              SELECT lower(j.value) FROM outbox o, json_each(o.envelope, '$.recipients') j
-              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?5 IS NULL OR o.account_id IN (SELECT value FROM json_each(?5))) AND ({})",
+              WHERE o.state = 'accepted' AND {EXPLICIT_RECIPIENT} AND (?6 IS NULL OR o.account_id IN (SELECT value FROM json_each(?6))) AND ({})",
             filter.sql("p.address", Some("p.name")),
             filter.sql(address, Some(name)),
             filter.sql("j.value", None),

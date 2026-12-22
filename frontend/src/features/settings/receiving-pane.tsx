@@ -29,7 +29,6 @@ import {
 } from './settings-queries'
 
 const SYNC_WINDOWS: SyncWindow[] = ['days30', 'days90', 'year1', 'all']
-const POP3_POLL_INTERVALS = [15, 30, 60, 120, 300, 600] as const
 const OFFLINE_WINDOWS: OfflineWindow[] = ['off', 'days7', 'days30', 'days90', 'year1', 'all']
 
 function offlineExceedsSync(offline: OfflineWindow, sync: SyncWindow): boolean {
@@ -111,10 +110,6 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
   const syncWindowItems: Record<SyncWindow, string> = Object.fromEntries(
     SYNC_WINDOWS.map((option) => [option, t(`settings:syncWindowOption.${option}`)]),
   ) as Record<SyncWindow, string>
-  const pop3Interval = settings.data.settings.mail.pop3PollIntervalSeconds ?? 60
-  const pop3IntervalItems: Record<string, string> = Object.fromEntries(
-    POP3_POLL_INTERVALS.map((option) => [String(option), t(`settings:pop3PollInterval.${option}`)]),
-  )
   const offlineWindow: OfflineWindow = settings.data.settings.mail.offlineWindow ?? 'off'
   const offlineWindowItems: Record<OfflineWindow, string> = Object.fromEntries(
     OFFLINE_WINDOWS.map((option) => [option, t(`settings:offlineWindowOption.${option}`)]),
@@ -188,23 +183,6 @@ export function ReceivingPane({ client, onNavigate }: { client: MailxClient; onN
             <SelectContent>
               {SYNC_WINDOWS.map((option) => (
                 <SelectItem key={option} value={option}>{syncWindowItems[option]}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </SettingsRow>
-        <SettingsRow label={t('settings:pop3PollInterval')} description={t('settings:pop3PollIntervalHint')} htmlFor="mail.pop3PollIntervalSeconds">
-          <Select
-            value={String(pop3Interval)}
-            items={pop3IntervalItems}
-            disabled={!settings.data}
-            onValueChange={(value) => { if (value) updateMail.mutate({ pop3PollIntervalSeconds: Number(value) }) }}
-          >
-            <SelectTrigger id="mail.pop3PollIntervalSeconds" aria-label={t('settings:pop3PollInterval')} className="w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {POP3_POLL_INTERVALS.map((option) => (
-                <SelectItem key={option} value={String(option)}>{pop3IntervalItems[String(option)]}</SelectItem>
               ))}
             </SelectContent>
           </Select>

@@ -14,12 +14,12 @@ import { displayName, formatFullTime, formatListTime, formatScheduledTime, recip
 import { EmailRowTags } from './tag-badge'
 import { LocalOnlyMarker } from './local-only-marker'
 import { OfflineReadyMarker } from './offline-ready-marker'
+import { ResponseMarker } from './response-marker'
 import { SenderAvatar } from './sender-avatar'
-import { useContactDirectory } from '@/features/contacts/contact-directory'
+import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
 import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { readyVerificationCode, type ReadyVerificationCode, type VerificationCodes } from './use-verification-codes'
-import { useContactName, withContactName } from './contact-name-context'
 import type { HighlightTerm } from './search-highlight'
 import { HighlightText, SnippetText } from './search-highlight-text'
 import { MAIL_DRAG_TYPE, type MailDragData } from './folder-dnd'
@@ -153,7 +153,6 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   useTranslation()
   const contactDirectory = useContactDirectory()
   const density = ROW_DENSITY[listDensity]
-  const contactName = useContactName()
   // While picking messages the opened-message highlight and the quick actions step aside.
   // A group row stands for a whole sender or category: it opens a list, never a message, so it has
   // no opened state, no quick actions and nothing to pick.
@@ -161,25 +160,16 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const groupDisplayName = group
     ? (group.customName?.trim() || (group.senderName ? null : contactDirectory.nameFor(group.address)) || group.displayName?.trim() || displayName(email.from))
     : null
-  // Contact-book names win over whatever name the remote server put in the envelope.
-  const namedFrom = withContactName(email.from, contactName, email.accountId)
-  const fromDisplayName = displayName(namedFrom)
-  const sentFirst = email.to.addresses[0]
-  const namedSentFirst = sentFirst ? withContactName(sentFirst, contactName, email.accountId) : null
+  const resolvedFrom = withContactName(contactDirectory, email.from)
   // In a sent view the row is about who the mail went to. The avatar follows
   // the same person, so it never shows the account owner on every row.
   const counterpart = sentView
-    ? namedSentFirst ?? namedFrom
+    ? withContactName(contactDirectory, email.to.addresses[0] ?? email.from)
     : group && groupDisplayName
       ? { name: groupDisplayName === group.address ? null : groupDisplayName, address: group.address }
-      : namedFrom
+      : resolvedFrom
   const categoryGroup = email.categoryGroup ?? null
   const isGroup = Boolean(group || categoryGroup)
-  // Unread rows read heavier in every mail view (Inbox, Unread, search), so the
-  // state is legible at a glance rather than only through the blue dot.
-  const unread = isGroup
-    ? (categoryGroup?.unread ?? group?.unread ?? 0) > 0
-    : !email.isRead
   const avatarSelectable = canSelect && !isGroup
   const selected = opened && !selectionMode && !isGroup
   const canChangeFlags = !selectionMode && !isGroup && Boolean(onFlag) && !email.localOnly
@@ -204,6 +194,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   const rowRef = useRef<HTMLDivElement | null>(null)
   const hideTimer = useRef<number | null>(null)
   const armTimer = useRef<number | null>(null)
+  const draggedAt = useRef(0)
   const { ref: dragRef, isDragging } = useDraggable<MailDragData>({
     id: `mail-drag:${email.id}`,
     type: MAIL_DRAG_TYPE,
@@ -292,6 +283,15 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
     registerHover(email.id, controller)
     return () => { registerHover(email.id, null) }
   }, [email.id, registerHover])
+  useLayoutEffect(() => {
+    if (!isDragging) return
+    pointerDown.current = false
+    latestHover.current.hideActions()
+    draggedAt.current = Date.now()
+    return () => {
+      draggedAt.current = Date.now()
+    }
+  }, [isDragging])
   useEffect(() => {
     if (!actionsMounted) return
     // Paint the transparent controls once before fading them in.
@@ -363,9 +363,9 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
   )
   // In a view spanning accounts the owning mailbox is named after the sender,
   // shown as a leading vertical color bar, or marked by a badge on the avatar.
-  const mailboxNameMode = account && !isGroup && mailboxLabel === 'name'
-  const mailboxBar = account && !isGroup && mailboxLabel === 'bar'
-  const mailboxBadge = account && !isGroup && mailboxLabel === 'icon'
+  const mailboxNameMode = account && (!isGroup || group?.subject) && mailboxLabel === 'name'
+  const mailboxBar = account && (!isGroup || group?.subject) && mailboxLabel === 'bar'
+  const mailboxBadge = account && (!isGroup || group?.subject) && mailboxLabel === 'icon'
   const mailboxName = `${account?.displayName ?? ''} <${account?.emailAddress ?? ''}>`
   const categoryTitle = categoryGroup
     ? t(categoryGroup.category === 'notifications' ? 'mail:categoryNotifications' : 'mail:categoryNewsletters')
@@ -434,6 +434,13 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
         // Shift+click picks a range; it must not also select the text in between.
         if (event.shiftKey) event.preventDefault()
       }}
+      onClickCapture={(event) => {
+        // Swallow stray clicks fired immediately after a drag ends or is Escape-canceled.
+        if (isDragging || Date.now() - draggedAt.current < 250) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
       onClick={(event) => {
         if ((event.target as HTMLElement).closest('[data-row-action]')) return
         onSelect({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey })
@@ -465,7 +472,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
           </button>
         )
       })}
-      <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3 pl-1', density.row)}>
+      <div className={cn('mail-row-surface relative flex items-center gap-1 rounded-[inherit] pr-3', mailboxBar && account.color ? 'pl-1.5' : 'pl-1', density.row)}>
         {mailboxBar && account.color && (
           <AccountBar
             data-slot="mailbox-bar"
@@ -576,7 +583,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 unread: categoryGroup.unread,
               })
             : group
-              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: groupDisplayName ?? fromDisplayName, total: group.total, unread: group.unread })
+              ? t(group.unread > 0 ? 'mail:senderGroupLabelUnread' : 'mail:senderGroupLabel', { name: [groupDisplayName ?? displayName(email.from), group.subject].filter(Boolean).join(' · '), total: group.total, unread: group.unread })
               : undefined}
           className="order-3 flex min-w-0 flex-1 items-center gap-3 text-left outline-none"
         >
@@ -588,14 +595,14 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
                   <span className={cn(
-                    unread ? 'font-semibold text-foreground' : 'font-normal',
+                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
                     {categoryTitle
                       ? categoryTitle
                       : sentView
                         ? <HighlightedRecipients to={email.to} terms={highlightTerms} />
-                        : <HighlightText text={groupDisplayName ?? displayName(email.from)} terms={highlightTerms} />}
+                        : <HighlightText text={groupDisplayName ?? displayName(resolvedFrom)} terms={highlightTerms} />}
                   </span>
                   {categoryGroup && (
                     <>
@@ -641,8 +648,8 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                   </span>
                 )}
               </div>
-              {/* The blue dot marks unread rows; their sender and subject also read heavier. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs', unread ? 'font-semibold text-foreground' : 'text-foreground/75', isGroup && 'pr-5')}>
+              {/* The blue dot is the only visual read-state marker in the row. */}
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
@@ -677,11 +684,19 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
             )}
           </div>
         </button>
-        {/* A fixed narrow strip, the same on every row so the dots line up. It only
-            shows the unread dot; read rows leave it empty. */}
-        <div data-slot="email-state" className="order-1 flex h-2 w-3 shrink-0 items-center justify-center">
+        {/* A fixed narrow strip, the same on every row so the dots line up.
+            Unread stays centered; replied / forwarded stays fixed 4px beneath it
+            so toggling read state never shifts its position. */}
+        <div data-slot="email-state" className="order-1 relative flex h-2 w-3 shrink-0 items-center justify-center">
           {(categoryGroup ? categoryGroup.unread > 0 : group ? group.unread > 0 : !email.isRead) && (
             <span role="img" aria-label={t('mail:unread')} className="pointer-events-none size-2 rounded-full bg-blue-500 dark:bg-blue-400" />
+          )}
+          {!isGroup && !email.localOnly && (email.isReplied || email.isForwarded) && (
+            <ResponseMarker
+              isReplied={email.isReplied}
+              isForwarded={email.isForwarded}
+              className="absolute top-[calc(100%+4px)] left-1/2 -translate-x-1/2"
+            />
           )}
         </div>
         <div className={cn('order-4 absolute right-3 flex h-7 items-center justify-end', density.actions)}>
@@ -771,7 +786,7 @@ function HighlightedRecipients({ to, terms }: { to: EmailRecipients; terms?: rea
   const contactDirectory = useContactDirectory()
   const first = to.addresses[0]
   const effectiveTo: EmailRecipients = first
-    ? { ...to, addresses: [withContactName(first, (person) => contactDirectory.nameFor(person.address)), ...to.addresses.slice(1)] }
+    ? { ...to, addresses: [withContactName(contactDirectory, first), ...to.addresses.slice(1)] }
     : to
   if (!first || !terms || terms.length === 0) return <>{recipientsLabel(effectiveTo)}</>
   const name = displayName(effectiveTo.addresses[0])

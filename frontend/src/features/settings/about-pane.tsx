@@ -4,7 +4,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { ArrowRight01Icon, ArrowUpRight01Icon, Bug01Icon, BulbIcon, GithubIcon, News01Icon, SunriseIcon } from '@hugeicons/core-free-icons'
 import { Button } from '@/components/ui/button'
 import { FieldGroup } from '@/components/ui/field'
-import { AutoUpdateRow, IgnoredUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
+import { AutoUpdateRow, InstalledReleaseNotesButton, UpdateSourceRow, UpdateStatusRow } from '@/features/updater/about-updates'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
@@ -41,7 +41,6 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           <div className={`${SETTINGS_CARD_CLASS} px-4`}>
             <FieldGroup className="settings-group-body gap-0">
               <UpdateStatusRow client={client} />
-              <IgnoredUpdateRow client={client} />
               <UpdateSourceRow client={client} />
               <AutoUpdateRow client={client} />
             </FieldGroup>
@@ -52,6 +51,11 @@ export function AboutPane({ client, onReplayOnboarding, onOpenDiagnostics }: {
           <h3 id={`${id}-self-hosted`} className="px-1 text-xs font-medium text-muted-foreground">{t('webSelfHostedAboutTitle')}</h3>
           <div className={`${SETTINGS_CARD_CLASS} px-4 py-3 text-xs leading-relaxed text-muted-foreground`}>
             {t('webSelfHostedAboutHint')}
+          </div>
+          <div className={`${SETTINGS_CARD_CLASS} px-4`}>
+            <FieldGroup className="settings-group-body gap-0">
+              <UpdateStatusRow client={client} />
+            </FieldGroup>
           </div>
         </section>
       )}

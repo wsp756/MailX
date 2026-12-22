@@ -291,14 +291,6 @@ pub fn import_backup_bytes(
 ) -> Result<(E2eeBackupImportOutcome, Option<u64>, Vec<String>), AppError> {
     let (doc, dek, blobs) = open_backup_archive(bytes, unlock)?;
 
-    // A legacy backup may carry tags but no automatic rules (rules were added to
-    // the backup format later). Remember that so we can seed inert draft rules
-    // from the restored tags once the import is done.
-    let backup_has_rules = doc
-        .records
-        .values()
-        .any(|env| env.kind == super::model::record_kinds::MAIL_RULE);
-
     // Save a local pre-restore safety snapshot before mutating local data.
     let _ = write_local_safety_snapshot(
         service,
@@ -359,12 +351,6 @@ pub fn import_backup_bytes(
             let local_tags = service.storage().export_synced_mail_tags()?;
             let local_tag_ids: std::collections::HashSet<String> =
                 local_tags.iter().map(|t| t.id.clone()).collect();
-            let local_mail_rule_ids: std::collections::HashSet<String> = service
-                .storage()
-                .export_synced_mail_rules()?
-                .into_iter()
-                .map(|r| r.id)
-                .collect();
             let local_tag_names: std::collections::HashSet<String> = local_tags
                 .iter()
                 .map(|t| t.name.trim().to_lowercase())
@@ -374,6 +360,12 @@ pub fn import_backup_bytes(
                 .export_synced_sender_rules()?
                 .into_iter()
                 .map(|r| r.address.to_ascii_lowercase())
+                .collect();
+            let local_mail_rule_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_mail_rules()?
+                .into_iter()
+                .map(|r| r.id)
                 .collect();
             let local_contact_groups = service.storage().export_synced_contact_groups()?;
             let local_contact_group_ids: std::collections::HashSet<String> =
@@ -388,12 +380,6 @@ pub fn import_backup_bytes(
             let local_contact_emails: std::collections::HashSet<String> = local_contacts
                 .iter()
                 .flat_map(|c| c.emails.iter().map(|e| e.address.to_ascii_lowercase()))
-                .collect();
-            let local_planner_item_ids: std::collections::HashSet<String> = service
-                .storage()
-                .export_synced_planner_items()?
-                .into_iter()
-                .map(|item| item.id)
                 .collect();
             let local_sig_bindings: std::collections::HashSet<String> = service
                 .storage()
@@ -485,7 +471,6 @@ pub fn import_backup_bytes(
                     }
                     super::model::record_kinds::SIGNATURE => local_sig_ids.contains(&env.id),
                     super::model::record_kinds::TEMPLATE => local_tmpl_ids.contains(&env.id),
-                    super::model::record_kinds::MAIL_RULE => local_mail_rule_ids.contains(&env.id),
                     super::model::record_kinds::MAIL_TAG => {
                         local_tag_ids.contains(&env.id)
                             || plain
@@ -511,6 +496,7 @@ pub fn import_backup_bytes(
                         .is_some_and(|r| {
                             local_rule_addrs.contains(&r.address.to_ascii_lowercase())
                         }),
+                    super::model::record_kinds::MAIL_RULE => local_mail_rule_ids.contains(&env.id),
                     super::model::record_kinds::CONTACT_GROUP => {
                         local_contact_group_ids.contains(&env.id)
                             || plain
@@ -531,17 +517,17 @@ pub fn import_backup_bytes(
                             || plain
                                 .as_deref()
                                 .and_then(|p| {
-                                    crate::storage::e2ee_sync::parse_synced_contact_payload(p).ok()
+                                    serde_json::from_slice::<
+                                        crate::storage::e2ee_sync::SyncedContactPayload,
+                                    >(p)
+                                    .ok()
                                 })
-                                .is_some_and(|(c, _)| {
+                                .is_some_and(|c| {
                                     c.emails.iter().any(|e| {
                                         local_contact_emails
                                             .contains(&e.address.to_ascii_lowercase())
                                     })
                                 })
-                    }
-                    super::model::record_kinds::PLANNER_ITEM => {
-                        local_planner_item_ids.contains(&env.id)
                     }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)
@@ -596,86 +582,18 @@ pub fn import_backup_bytes(
             .upsert_e2ee_pending(k, &env.kind, &env.hlc, env)?;
     }
 
-    // Legacy backups restore tags but carry no automatic rules. Seed one inert
-    // draft rule per tag per account so the user only has to fill in a condition
-    // and can then classify old mail with "apply rules to history". Rules with
-    // an empty condition set never match on their own, so these drafts are safe.
-    let seeded_rules = if backup_has_rules {
-        0
-    } else {
-        seed_draft_rules_from_tags(service)?
-    };
-    let applied_records = report
-        .applied_records
-        .saturating_add(u32::try_from(seeded_rules).unwrap_or(u32::MAX));
-
     let (accounts_needing_oauth, accounts_needing_security_confirmation) =
         service.storage().account_attention_lists(secrets)?;
 
     Ok((
         E2eeBackupImportOutcome {
-            applied_records,
+            applied_records: report.applied_records,
             accounts_needing_oauth,
             accounts_needing_security_confirmation,
         },
         report.settings_revision,
         report.affected_account_ids,
     ))
-}
-
-/// Creates one inert draft rule per (account, tag) from the tags that just came
-/// in with a legacy backup that had no rules. Each draft has a single `tag`
-/// action targeting that tag and an empty condition set, so `rule_matches`
-/// never fires it until the user edits in a condition. Returns the number of
-/// rules created. Existing rules that already tag the same tag are left alone,
-/// so re-importing never duplicates drafts.
-fn seed_draft_rules_from_tags(service: &mut AccountService) -> Result<usize, AppError> {
-    use crate::mail::rules::{
-        CreateMailRuleRequest, RuleActionInput, RuleActionKind, RuleDirection, RuleMatchMode,
-    };
-
-    let tags = service.storage().export_synced_mail_tags()?;
-    if tags.is_empty() {
-        return Ok(0);
-    }
-    let accounts = service.list()?;
-    if accounts.is_empty() {
-        return Ok(0);
-    }
-
-    let mut created = 0usize;
-    for account in accounts {
-        let existing = service.storage().list_mail_rules(&account.id)?;
-        let covered: std::collections::HashSet<&str> = existing
-            .iter()
-            .flat_map(|rule| rule.actions.iter())
-            .filter(|action| action.kind == RuleActionKind::Tag)
-            .map(|action| action.target.as_str())
-            .collect();
-
-        for tag in &tags {
-            if covered.contains(tag.id.as_str()) {
-                continue;
-            }
-            let request = CreateMailRuleRequest {
-                account_id: account.id.clone(),
-                // Keep the name short and recognisable; the tag is the payload.
-                name: tag.name.chars().take(64).collect(),
-                direction: RuleDirection::Incoming,
-                match_mode: RuleMatchMode::Any,
-                conditions: Vec::new(),
-                actions: vec![RuleActionInput {
-                    kind: RuleActionKind::Tag,
-                    target: tag.id.clone(),
-                }],
-            };
-            // A malformed tag name or a full rule catalog must not abort the import.
-            if service.create_mail_rule(&request).is_ok() {
-                created += 1;
-            }
-        }
-    }
-    Ok(created)
 }
 
 /// Writes an automatic pre-merge/pre-restore safety snapshot to

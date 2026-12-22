@@ -40,10 +40,6 @@ export function ComposePane({ client }: { client: MailxClient }) {
         { value: 'floating', label: t('settings:composeOpenFloating') },
         { value: 'inline', label: t('settings:composeOpenInline') },
       ]
-  const PINNED_CHOICES = {
-    pinned: t('settings:recipientRowsPinned'),
-    flexible: t('settings:recipientRowsFlexible'),
-  } as const
   const settings = useSettings(client)
   const update = useUpdateCompose(client)
   const accounts = useQuery({ queryKey: mailKeys.tree(), queryFn: () => loadMailTree(client), select: (tree) => tree.accounts })
@@ -80,25 +76,12 @@ export function ComposePane({ client }: { client: MailxClient }) {
           onChange={(openMode) => update.mutate({ openMode })}
         />
       </SettingsRow>
-      <SettingsRow label={t('settings:ccPinning')}
-        description={t('settings:ccPinningDescription')}>
-        <SettingsSegmentedControl
-          ariaLabel={t('settings:ccPinning')}
-          value={compose.ccPinned ? 'pinned' : 'flexible'}
-          options={Object.entries(PINNED_CHOICES).map(([value, label]) => ({ value, label }))}
-          onChange={(value) => update.mutate({ ccPinned: value === 'pinned' })}
-        />
+      <SettingsRow label={t('settings:composeCollapseHeader')} htmlFor="compose.collapseHeader"
+        description={t('settings:composeCollapseHeaderDescription')}>
+        <Switch id="compose.collapseHeader" checked={compose.collapseHeader ?? true}
+          onCheckedChange={(collapseHeader) => update.mutate({ collapseHeader })} />
       </SettingsRow>
-      <SettingsRow label={t('settings:bccPinning')}
-        description={t('settings:bccPinningDescription')}>
-        <SettingsSegmentedControl
-          ariaLabel={t('settings:bccPinning')}
-          value={compose.bccPinned ? 'pinned' : 'flexible'}
-          options={Object.entries(PINNED_CHOICES).map(([value, label]) => ({ value, label }))}
-          onChange={(value) => update.mutate({ bccPinned: value === 'pinned' })}
-        />
-      </SettingsRow>
-      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'ccPinned', 'bccPinned']} />
+      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader']} />
     </SettingsGroup>
     <SettingsGroup title={t('settings:send')}>
       <SettingsRow label={t('settings:undo')} htmlFor="compose.undoSend"

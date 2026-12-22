@@ -21,7 +21,6 @@ afterEach(() => {
   localStorage.clear()
   root().className = ''
   root().removeAttribute('style')
-  root().removeAttribute('data-theme-palette')
 })
 
 describe('font families', () => {
@@ -83,21 +82,6 @@ describe('applyAppearance', () => {
     expect(root().style.getPropertyValue('--primary')).toBe('')
     expect(root().style.getPropertyValue('--mail-selection-accent')).toBe('')
     expect(root().style.fontSize).toBe('')
-  })
-
-  it('applies the palette attribute and resets it for the default palette', () => {
-    applyAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'github' })
-    expect(root().getAttribute('data-theme-palette')).toBe('github')
-
-    applyAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'default' })
-    expect(root().hasAttribute('data-theme-palette')).toBe(false)
-  })
-
-  it('keeps a cached palette across first-paint reads and rejects unknown values', () => {
-    cacheAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'nord' })
-    expect(cachedAppearance().themePalette).toBe('nord')
-    localStorage.setItem('mailx.appearance', JSON.stringify({ themePalette: 'unknown' }))
-    expect(cachedAppearance().themePalette).toBe('default')
   })
 
   it('picks readable text for light and dark accents', () => {

@@ -23,6 +23,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AssistantEvent,
   AssistantPurpose,
   CachedEmailActionItems,
@@ -74,6 +75,11 @@ import type {
   MessagesMoved,
   MailStateChanged,
   MailTag,
+  MailRule,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
+  RunMailRuleRequest,
   FolderBackupOutcome,
   FolderExportOutcome,
   FolderTransferProgress,
@@ -81,27 +87,13 @@ import type {
   OfflineStorageSummary,
   CreateMailTagRequest,
   UpdateMailTagRequest,
-  PlannerChanged,
-  PlannerItem,
-  CreatePlannerItemRequest,
-  UpdatePlannerItemRequest,
   SetEmailTagsRequest,
   SetEmailTagsOutcome,
-  MailRule,
-  MailContact,
-  CreateMailContactRequest,
-  UpdateMailContactRequest,
-  ApplyRulesOutcome,
-  CreateMailRuleRequest,
-  UpdateMailRuleRequest,
-  ReorderMailRulesRequest,
-  ApplyRulesToHistoryRequest,
   MarkReadScope,
   MarkScopeReadOutcome,
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MailCategory,
-  NewMail,
   SnoozeOutcome,
   SnoozeDue,
   CreateAccountRequest,
@@ -171,9 +163,17 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
+  EmailContextSnapshot,
+  ExtractedContactProfile,
+  MergeContactsInput,
+  OrganizationPeer,
   UpsertContactGroupInput,
   UpsertContactInput,
   VcardExportResult,
@@ -258,12 +258,6 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
 
-/** Result of exporting several messages into one host-chosen directory. */
-export interface BatchExportReport {
-  saved: number
-  failed: number
-}
-
 /** One error record in the local diagnostic log, newest first in the overview. */
 export interface DiagnosticsErrorSummary {
   timestamp: string
@@ -301,6 +295,25 @@ export type BodyImageSource =
   | { kind: 'partIndex'; index: number }
   | { kind: 'remote'; index: number }
   | { kind: 'data'; index: number }
+
+export interface PreparedBodyResult {
+  documentToken: string
+  hydrateImages?: boolean
+  legacyWebviewVersion?: string
+}
+
+export interface BodySubresourceStatus {
+  boundImageSlots: number
+  subresourceHits: number
+  hydrateImages: boolean
+  reactiveFallbackAllowed: boolean
+  legacyWebviewVersion?: string
+}
+
+export interface HydratedBodyImage {
+  mimeType: string
+  dataUrl: string
+}
 
 export type AttachmentOpenOutcome =
   | { status: 'opened'; fileName: string }
@@ -441,23 +454,14 @@ export interface MailxClient {
    */
   saveEmailsToLocal(emailIds: string[], targetFolderId: string, deleteOriginal: boolean): Promise<LocalFolderSave>
   /**
-   * Opens the host's picker and imports `.eml` / mbox files into a folder.
-   * `source` selects multiple files (default) or every mail file in a chosen
+   * Opens the host's file picker and imports `.eml` / mbox files into a local
    * folder. `null` means the picker was cancelled; the batch can be undone.
    */
-  importLocalMessages(
-    folderId: string,
-    source?: 'files' | 'folder',
-  ): Promise<LocalImportReport | null>
+  importLocalMessages(folderId: string): Promise<LocalImportReport | null>
   /** Removes every message an import batch created. */
   undoLocalImport(batchId: string): Promise<number>
   /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
   exportLocalMessage(emailId: string): Promise<LocalSaveOutcome>
-  /**
-   * Saves several messages as individual `.eml` files into one directory chosen
-   * once through the host picker. `null` means the picker was cancelled.
-   */
-  exportLocalMessages(emailIds: string[]): Promise<BatchExportReport | null>
   /** Saves a local folder as one mboxrd file through the host dialog. */
   exportLocalFolder(folderId: string): Promise<LocalSaveOutcome>
   listSyncStates(): Promise<AccountSyncState[]>
@@ -518,38 +522,18 @@ export interface MailxClient {
   deleteMailTag(id: string): Promise<void>
   /** Reorders local mail tags by id. */
   reorderMailTags(tagIds: string[]): Promise<MailTag[]>
-  /** Lists local calendar events and to-dos across all accounts. */
-  listPlannerItems(): Promise<PlannerItem[]>
-  /** Adds a calendar event or to-do to the local planner. */
-  createPlannerItem(request: CreatePlannerItemRequest): Promise<PlannerItem>
-  /** Edits a local planner item (title, schedule, done state). */
-  updatePlannerItem(request: UpdatePlannerItemRequest): Promise<PlannerItem>
-  /** Deletes a local planner item. */
-  deletePlannerItem(id: string): Promise<void>
-  /** Lists automatic mail rules for an account. */
-  listMailRules(accountId: string): Promise<MailRule[]>
-  /** Creates an automatic mail rule. */
-  createMailRule(request: CreateMailRuleRequest): Promise<MailRule>
-  /** Updates an automatic mail rule. */
-  updateMailRule(request: UpdateMailRuleRequest): Promise<MailRule>
-  /** Deletes an automatic mail rule. */
-  deleteMailRule(id: string): Promise<void>
-  /** Enables or disables an automatic mail rule. */
-  setMailRuleEnabled(id: string, enabled: boolean): Promise<void>
-  /** Reorders automatic mail rules. */
-  reorderMailRules(request: ReorderMailRulesRequest): Promise<MailRule[]>
-  /** Applies rules of a flow to cached history. */
-  applyRulesToHistory(request: ApplyRulesToHistoryRequest): Promise<ApplyRulesOutcome>
-  /** Lists the account's locally saved address-book entries. */
-  listMailContacts(accountId: string): Promise<MailContact[]>
-  /** Creates an address-book entry. */
-  createMailContact(request: CreateMailContactRequest): Promise<MailContact>
-  /** Edits an address-book entry. */
-  updateMailContact(request: UpdateMailContactRequest): Promise<MailContact>
-  /** Deletes an address-book entry without touching mail. */
-  deleteMailContact(id: string): Promise<void>
-  /** Adds an address-book entry from a mail address, updating an existing email. */
-  upsertMailContact(request: CreateMailContactRequest): Promise<MailContact>
+  /** Lists incoming mail automation rules in execution priority order. */
+  listMailRules(): Promise<MailRule[]>
+  /** Creates or updates an incoming mail automation rule. */
+  upsertMailRule(request: UpsertMailRuleRequest): Promise<MailRule>
+  /** Deletes an incoming mail automation rule by id. */
+  deleteMailRule(id: string): Promise<boolean>
+  /** Reorders incoming mail automation rules by priority. */
+  reorderMailRules(ruleIds: string[]): Promise<MailRule[]>
+  /** Previews existing Inbox matches for a saved or draft incoming mail rule. */
+  previewMailRule(request: RunMailRuleRequest): Promise<MailRulePreview>
+  /** Executes a saved or draft incoming mail rule over up to 500 matching Inbox messages. */
+  runMailRule(request: RunMailRuleRequest): Promise<MailRuleRunOutcome>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
   markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */
@@ -578,6 +562,40 @@ export interface MailxClient {
   exportContactsVcard(contactIds?: string[]): Promise<VcardExportResult>
   /** Desktop-only: saves contacts directly as a `.vcf` file through the OS save dialog. */
   saveContactsVcardFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Merges one or more duplicate source contacts into a target contact. */
+  mergeContacts(request: MergeContactsInput): Promise<Contact>
+  /** Imports RFC 4180 UTF-8 CSV contacts into the local address book. */
+  importContactsCsv(csvText: string): Promise<CsvImportResult>
+  /** Exports all (or selected) contacts as UTF-8 CSV with BOM. */
+  exportContactsCsv(contactIds?: string[]): Promise<CsvExportResult>
+  /** Desktop-only: saves contacts directly as a `.csv` file through the OS save dialog. */
+  saveContactsCsvFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
+  /** Aggregated sent/received/last-interaction stats per correspondent address. */
+  listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]>
+  /** Cached non-inline attachments exchanged bidirectionally with the given addresses. */
+  listCorrespondentAttachments(options: {
+    addresses: string[]
+    accountIds?: string[] | null
+    limit?: number
+  }): Promise<CorrespondentAttachmentsPage>
+  /** Saved or frequently contacted peers sharing the same company or corporate domain. */
+  listOrganizationPeers(options: {
+    addresses: string[]
+    company?: string | null
+    accountIds?: string[] | null
+    excludeContactId?: string | null
+    limit?: number
+  }): Promise<OrganizationPeer[]>
+  /** Anchor-email Context Inspector snapshot (#379). */
+  getEmailContext(options: {
+    emailId: string
+    accountIds?: string[] | null
+    focusAddress?: string | null
+  }): Promise<EmailContextSnapshot>
+  /** Pure offline heuristic extraction of signature fields from recent cached inbound mail. */
+  extractContactSignature(addresses: string[]): Promise<ExtractedContactProfile>
+  /** Manual AI extraction of signature fields from recent permitted inbound mail. */
+  extractContactSignatureAi(addresses: string[]): Promise<AiContactSignatureResult>
   /** Updates only the compose auto-save-contacts preference fields (safe for composer windows). */
   setContactAutoSavePreference(options: {
     autoSaveContacts?: boolean
@@ -601,7 +619,7 @@ export interface MailxClient {
   setContactAggregation(
     address: string,
     aggregated: boolean,
-    options?: { senderName?: string | null; customName?: string | null },
+    options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
   ): Promise<SavedContactAggregation[]>
   /** Updates or clears the local custom display name of an existing aggregation rule. */
   renameContactAggregation(
@@ -626,8 +644,7 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
-  /** Fires when a sync round found new unread mail, for the in-app bubble. */
-  onNewMail(listener: (mail: NewMail) => void): () => void
+  setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
@@ -660,10 +677,10 @@ export interface MailxClient {
   openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
-  /** Main window. Raw decoded bytes of an attachment for the in-app document preview. */
-  attachmentRead?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
   bodyImagePreview?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<ArrayBuffer>
+  /** Desktop only. Hydrates a bound body image as a passive `data:image/...` URL for legacy WebView2 runtimes. */
+  hydrateBodyImage?(request: { emailId: string; documentToken: string; source: Exclude<BodyImageSource, { kind: 'data' }> }): Promise<HydratedBodyImage>
   /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
   copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
   /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
@@ -739,6 +756,13 @@ export interface MailxClient {
    * preview are ignored.
    */
   requestPreviews(emailIds: string[]): Promise<void>
+  /**
+   * Hints that this message's body, or one next to it, is likely to be opened
+   * soon, so the core may open the mail connection ahead of time. Returns at
+   * once and downloads nothing; the core decides whether a connection is
+   * needed and ignores ids it cannot use.
+   */
+  warmBodySession(emailId: string): Promise<void>
   onEmailPreviews(listener: (previews: EmailPreviews) => void): () => void
   /** Throttled byte progress of an active foreground or full body download. */
   onBodyDownloadProgress?(listener: (progress: BodyDownloadProgress) => void): () => void
@@ -748,12 +772,14 @@ export interface MailxClient {
    * `translation` is the target language of the translated variant of the body;
    * the host serves it only while a current cached translation exists.
    */
-  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<{ documentToken: string }>
+  prepareBody(emailId: string, loadRemoteImages?: boolean, translation?: string): Promise<PreparedBodyResult>
   releaseBody(emailId: string, documentToken: string): Promise<void>
   /** Whether the body frame was actually served its document; a WebView error page also fires `load`. */
   bodyDelivered(emailId: string, documentToken: string): Promise<boolean>
+  /** Desktop only. Reports bound image slot count vs protocol subresource hits for legacy WebView2 detection. */
+  bodySubresourceStatus?(emailId: string, documentToken: string): Promise<BodySubresourceStatus>
   imageStatus(emailId: string, documentToken: string): Promise<RemoteImageStatus[]>
-  retryImages(emailId: string, documentToken: string): Promise<{ documentToken: string }>
+  retryImages(emailId: string, documentToken: string): Promise<PreparedBodyResult>
   bodyLinks(emailId: string, documentToken: string): Promise<BodyLinks>
   requestLink(request: BodyLinkIdentity): Promise<void>
   openLink(request: BodyLinkIdentity & { requestId: string }): Promise<BodyLinkOpenOutcome>
@@ -822,7 +848,7 @@ export interface MailxClient {
   listDrafts(accountId?: string | null): Promise<DraftSummary[]>
   getDraft(id: string): Promise<Draft>
   /** Main window. Isolated, read-only preview of this saved revision; no remote images. */
-  prepareDraftBody(draftId: string, expectedRevision: number): Promise<{ documentToken: string }>
+  prepareDraftBody(draftId: string, expectedRevision: number): Promise<PreparedBodyResult>
   /** Fails with `conflict` unless `expectedRevision` is current; `draftLocked` while a queue item holds the draft. */
   updateDraft(request: UpdateDraftRequest): Promise<Draft>
   deleteDraft(id: string): Promise<void>
@@ -880,7 +906,7 @@ export interface MailxClient {
   /** Main window. Saves an attachment of a decrypted message, by its `OpenPgpDecryptedAttachment.index`. */
   saveOpenPgpAttachment(emailId: string, index: number, options?: { prompt?: boolean }): Promise<AttachmentSaveOutcome>
   /** Main window. Prepares the decrypted HTML of a PGP/MIME message for the isolated body view. */
-  prepareOpenPgpBody(emailId: string): Promise<{ documentToken: string }>
+  prepareOpenPgpBody(emailId: string): Promise<PreparedBodyResult>
   /** Main window. Generates a key for one of the user's addresses; it becomes the personal key when the address has none. */
   generateOpenPgpKey(request: GenerateOpenPgpKeyRequest): Promise<OpenPgpGenerateResult>
   /** Main window. Moves the expiry of a key whose secret key is stored. */
@@ -1097,8 +1123,6 @@ export interface MailxClient {
   e2eeSyncResetPassphrase(request: E2eeResetPassphraseRequest): Promise<E2eeSyncStatus>
   e2eeSyncClearRemoteSecrets(): Promise<E2eeSyncStatus>
   onE2eeSync(listener: (changed: E2eeSyncChanged) => void): () => void
-  /** Local planner items changed by the agent, MCP or another view; refetch lists. */
-  onPlannerChanged(listener: (changed: PlannerChanged) => void): () => void
   /** Desktop native save dialog: exports an encrypted `.mailxbak` archive. */
   e2eeBackupExport(request: E2eeBackupExportRequest): Promise<LocalSaveOutcome>
   /** Desktop native open dialog: stages a `.mailxbak` file behind an opaque token. */
@@ -1196,11 +1220,11 @@ export function createDesktopClient(): MailxClient {
     finishOAuthReauthorization: (sessionId) => call<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),
 
     // --- Local Import/Export & Attachments (OS dialogs) ---
-    importLocalMessages: (folderId, source) => call<LocalImportReport | null>('local_import', { folderId, source: source ?? 'files' }),
+    importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
-    exportLocalMessages: (emailIds) => call<BatchExportReport | null>('local_export_messages', { emailIds }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
+    saveContactsCsvFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_csv_file', contactIds ? { contactIds } : {}),
     copyVerificationCode: (emailId, recognitionId) => call<VerificationCodeCopyOutcome>('emails_copy_verification_code', { emailId, recognitionId }),
     undoVerificationCodeDelete: (batchId) => call<void>('emails_undo_verification_code_delete', { batchId }),
     saveAttachmentArchive: (emailId, attachmentIds, options) =>
@@ -1228,14 +1252,6 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
-    async attachmentRead(emailId, attachmentId) {
-      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
-      try {
-        return await invoke<ArrayBuffer>('attachments_read', { emailId, attachmentId })
-      } catch (cause) {
-        throw new MailxClientError(rawFailure(cause))
-      }
-    },
     async bodyImagePreview({ emailId, documentToken, source }) {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
@@ -1244,6 +1260,8 @@ export function createDesktopClient(): MailxClient {
         throw new MailxClientError(rawFailure(cause))
       }
     },
+    hydrateBodyImage: ({ emailId, documentToken, source }) =>
+      call<HydratedBodyImage>('emails_hydrate_body_image', { emailId, documentToken, source }),
     copyBodyImage: ({ emailId, documentToken, source }) => call<void>('emails_copy_body_image', { emailId, documentToken, source }),
     saveBodyImage: ({ emailId, documentToken, source }) => call<AttachmentSaveOutcome>('emails_save_body_image', { emailId, documentToken, source }),
     copyBodyImageUrl: ({ emailId, documentToken, index }) => call<void>('emails_copy_body_image_url', { emailId, documentToken, index }),
@@ -1256,6 +1274,7 @@ export function createDesktopClient(): MailxClient {
     prepareBody: (emailId, loadRemoteImages = false, translation) => call('emails_prepare_body', { emailId, loadRemoteImages, translation }),
     releaseBody: (emailId, documentToken) => call('emails_release_body', { emailId, documentToken }),
     bodyDelivered: (emailId, documentToken) => call<boolean>('emails_body_delivered', { emailId, documentToken }),
+    bodySubresourceStatus: (emailId, documentToken) => call<BodySubresourceStatus>('emails_body_subresource_status', { emailId, documentToken }),
     imageStatus: (emailId, documentToken) => call('emails_image_status', { emailId, documentToken }),
     retryImages: (emailId, documentToken) => call('emails_retry_images', { emailId, documentToken }),
     bodyLinks: (emailId, documentToken) => call('emails_body_links', { emailId, documentToken }),

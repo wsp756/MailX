@@ -37,7 +37,6 @@ mod body_fixture;
 pub(crate) mod messages;
 pub(crate) mod model;
 pub(crate) mod pop3;
-pub(crate) mod rules;
 pub(crate) mod sync_plan;
 pub mod types;
 
@@ -118,7 +117,16 @@ impl AccountService {
     }
 
     pub fn open(path: &Path, secrets: Arc<dyn SecretStore>) -> Result<Self, AppError> {
-        let storage = Storage::open(path)?;
+        Self::open_with(path, secrets, None, None)
+    }
+
+    pub(crate) fn open_with(
+        path: &Path,
+        secrets: Arc<dyn SecretStore>,
+        diagnostics: Option<crate::diagnostics::DiagnosticSink>,
+        on_migration_progress: Option<&dyn Fn(crate::MigrationProgress)>,
+    ) -> Result<Self, AppError> {
+        let storage = Storage::open_with(path, diagnostics, on_migration_progress)?;
         let diagnostics = storage.diagnostics.clone();
         let mut service = Self {
             storage,

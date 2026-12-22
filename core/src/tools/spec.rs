@@ -35,6 +35,16 @@ impl AudiencePolicy {
         default_text_chars: 8_000,
         max_text_chars: 32_000,
     };
+
+    /// Tighter defaults for the built-in assistant loop so multi-step mail
+    /// queries do not immediately exhaust smaller model context windows.
+    /// Maximums stay aligned with the shared tool schemas and fixed tasks.
+    pub const BUILTIN_AGENT: Self = Self {
+        default_page_size: 15,
+        max_page_size: 100,
+        default_text_chars: 4_000,
+        max_text_chars: 32_000,
+    };
 }
 
 /// Behaviour hints for clients; never a security control.
@@ -401,11 +411,7 @@ impl Tools {
         super::accounts::register(&mut tools);
         super::mail::register(&mut tools);
         super::drafts::register(&mut tools);
-        super::appearance::register(&mut tools);
         super::organize::register(&mut tools);
-        super::local_data::register(&mut tools);
-        super::planner::register(&mut tools);
-        super::rules::register(&mut tools);
         super::sending::register(&mut tools);
         super::attachments::register(&mut tools);
         super::ui::register(&mut tools);

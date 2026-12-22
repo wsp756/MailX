@@ -18,8 +18,6 @@ use crate::accounts::AccountService;
 use crate::accounts::types::{MailConnection, RouteConfig};
 use crate::ai::AiSettings;
 use crate::error::{AppError, ErrorCode};
-use crate::mail::PlannerItem;
-use crate::mail::rules::MailRule;
 use crate::secrets::{SecretStore, SecretValue};
 use crate::settings::{
     AppearanceSettings, AssistantSettings, ComposeSettings, GeneralSettings, MailProfile,
@@ -28,10 +26,12 @@ use crate::settings::{
 };
 use crate::storage::bodies::StoredBlob;
 use crate::storage::e2ee_sync::{
-    E2eeSyncRecordRow, SyncedAccountPayload, SyncedIdentityDismissalPayload, SyncedIdentityPayload,
-    SyncedMailTagPayload, SyncedSenderRulePayload, SyncedSignatureBindingPayload,
-    SyncedSignaturePayload, SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
+    E2eeSyncRecordRow, SyncedAccountPayload, SyncedContactGroupPayload,
+    SyncedIdentityDismissalPayload, SyncedIdentityPayload, SyncedMailTagPayload,
+    SyncedSenderRulePayload, SyncedSignatureBindingPayload, SyncedSignaturePayload,
+    SyncedTemplateBindingPayload, SyncedTemplatePayload, account_dedup_key,
     account_secret_refs_from_snapshot, parse_synced_contact_payload,
+    parse_synced_mail_rule_payload,
 };
 
 fn is_valid_hmac_hex(id: &str) -> bool {
@@ -617,19 +617,11 @@ pub(super) fn collect_local_records(
         }
     }
 
-    // 3. Organize (Mail tags, sender rules, address-book contacts & planner)
+    // 3. Organize (Mail tags & sender rules)
     if categories.organize {
         for tag in storage.export_synced_mail_tags()? {
             let bytes = serde_json::to_vec(&tag).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::MAIL_TAG.to_owned(), tag.id.clone(), bytes));
-        }
-        for mut rule in storage.export_synced_mail_rules()? {
-            // Rules are local, but their account id must follow the vault's
-            // account identity so another device can remap it on restore.
-            rule.account_id = map_account_id(&rule.account_id);
-            let bytes =
-                serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            plain_entries.push((record_kinds::MAIL_RULE.to_owned(), rule.id.clone(), bytes));
         }
         for rule in storage.export_synced_sender_rules()? {
             // Privacy: hash sender email address so raw addresses never appear in outer keys.
@@ -641,6 +633,22 @@ pub(super) fn collect_local_records(
             let bytes =
                 serde_json::to_vec(&rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::SENDER_RULE.to_owned(), rec_id, bytes));
+        }
+        for mut mail_rule in storage.export_synced_mail_rules()? {
+            if let Some(ref acct) = mail_rule.account_id {
+                let mapped = map_account_id(acct);
+                if remotely_tombstoned_accounts.contains(&mapped) {
+                    continue;
+                }
+                mail_rule.account_id = Some(mapped);
+            }
+            let bytes =
+                serde_json::to_vec(&mail_rule).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((
+                record_kinds::MAIL_RULE.to_owned(),
+                mail_rule.id.clone(),
+                bytes,
+            ));
         }
         for group in storage.export_synced_contact_groups()? {
             let bytes =
@@ -655,17 +663,6 @@ pub(super) fn collect_local_records(
             let bytes =
                 serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id.clone(), bytes));
-        }
-        for mut item in storage.export_synced_planner_items()? {
-            // Planner entries may point at an account; publish the vault-side
-            // id so another device can remap it just like contacts. The email
-            // id stays as-is (messages themselves are not part of the vault).
-            if let Some(account_id) = item.account_id.as_deref() {
-                item.account_id = Some(map_account_id(account_id));
-            }
-            let bytes =
-                serde_json::to_vec(&item).map_err(|_| AppError::new(ErrorCode::Internal))?;
-            plain_entries.push((record_kinds::PLANNER_ITEM.to_owned(), item.id, bytes));
         }
     }
 
@@ -1045,7 +1042,6 @@ pub fn preview_remote_document(
     let mut remote_template_count = 0u32;
     let mut remote_tag_count = 0u32;
     let mut remote_rule_count = 0u32;
-    let mut remote_contact_count = 0u32;
     let mut has_remote_preferences = false;
     let mut has_remote_secrets = false;
     let mut passthrough_record_count = 0u32;
@@ -1087,9 +1083,7 @@ pub fn preview_remote_document(
             record_kinds::SIGNATURE => remote_signature_count += 1,
             record_kinds::TEMPLATE => remote_template_count += 1,
             record_kinds::MAIL_TAG => remote_tag_count += 1,
-            record_kinds::MAIL_RULE => remote_rule_count += 1,
-            record_kinds::SENDER_RULE => remote_rule_count += 1,
-            record_kinds::CONTACT => remote_contact_count += 1,
+            record_kinds::SENDER_RULE | record_kinds::MAIL_RULE => remote_rule_count += 1,
             k if k.starts_with("pref_") => has_remote_preferences = true,
             k if record_kinds::is_secret(k) => has_remote_secrets = true,
             _ => {}
@@ -1109,7 +1103,6 @@ pub fn preview_remote_document(
         remote_template_count,
         remote_tag_count,
         remote_rule_count,
-        remote_contact_count,
         has_remote_preferences,
         has_remote_secrets,
         passthrough_record_count,
@@ -1249,10 +1242,9 @@ fn apply_remote_winners_inner(
     // 1: sender_identities
     // 2: signatures & templates
     // 3: bindings & dismissals
-    // 4: mail_tags & contacts
-    // 5: automatic mail rules (after tags and accounts exist)
-    // 6: preference groups
-    // 7: secrets (applied after accounts/identities exist so secret_refs are ready)
+    // 4: mail_tags & sender_rules
+    // 5: preference groups
+    // 6: secrets (applied after accounts/identities exist so secret_refs are ready)
     fn topo_rank(kind: &str) -> u8 {
         match kind {
             record_kinds::ACCOUNT => 0,
@@ -1261,12 +1253,8 @@ fn apply_remote_winners_inner(
             record_kinds::SIGNATURE_BINDING
             | record_kinds::TEMPLATE_BINDING
             | record_kinds::IDENTITY_DISMISSAL => 3,
-            record_kinds::MAIL_TAG
-            | record_kinds::SENDER_RULE
-            | record_kinds::CONTACT_GROUP
-            | record_kinds::CONTACT
-            | record_kinds::PLANNER_ITEM => 4,
-            record_kinds::MAIL_RULE => 5,
+            record_kinds::MAIL_TAG | record_kinds::SENDER_RULE | record_kinds::CONTACT_GROUP => 4,
+            record_kinds::CONTACT | record_kinds::MAIL_RULE => 5,
             k if k.starts_with("pref_") => 6,
             k if record_kinds::is_secret(k) => 7,
             _ => 8,
@@ -1573,28 +1561,6 @@ fn apply_remote_winners_inner(
                     report.applied_records += 1;
                 }
             }
-            record_kinds::MAIL_RULE => {
-                if env.deleted {
-                    service.storage().delete_synced_mail_rule(&env.id)?;
-                    report.applied_records += 1;
-                } else {
-                    let mut rule: MailRule = serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                    if let Some(mapped) = account_id_remap.get(&rule.account_id) {
-                        rule.account_id = mapped.clone();
-                    }
-                    match service.storage_mut().apply_synced_mail_rule(&rule, &now) {
-                        Ok(()) => report.applied_records += 1,
-                        Err(e) if e.code == ErrorCode::NotFound => {
-                            service
-                                .storage()
-                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
-                            applied_ok = false;
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-            }
             record_kinds::SENDER_RULE => {
                 if env.deleted {
                     for rule in service.storage().export_synced_sender_rules()? {
@@ -1615,7 +1581,44 @@ fn apply_remote_winners_inner(
                     report.applied_records += 1;
                 }
             }
-
+            record_kinds::MAIL_RULE => {
+                if env.deleted {
+                    service.storage().delete_synced_mail_rule(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    // 新版结构优先；本地旧版备份导出的规则使用条件/动作分表 JSON，回退转换后写入。
+                    let mut rule = parse_synced_mail_rule_payload(plain)?;
+                    if let Some(acct_id) = rule.account_id.as_deref()
+                        && let Some(mapped) = account_id_remap.get(acct_id)
+                    {
+                        rule.account_id = Some(mapped.clone());
+                    }
+                    match service.storage_mut().apply_synced_mail_rule(&rule) {
+                        Ok(()) => report.applied_records += 1,
+                        Err(e) if e.code == ErrorCode::NotFound => {
+                            service
+                                .storage()
+                                .upsert_e2ee_pending(key, &env.kind, &env.hlc, env)?;
+                            applied_ok = false;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            record_kinds::CONTACT_GROUP => {
+                if env.deleted {
+                    service.storage().delete_synced_contact_group(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let group: SyncedContactGroupPayload = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    let merged = service
+                        .storage_mut()
+                        .apply_synced_contact_group(&group, &now, now_ms)?;
+                    report.recollect_needed |= merged;
+                    report.applied_records += 1;
+                }
+            }
             record_kinds::CONTACT => {
                 if env.deleted {
                     service.storage().delete_synced_contact(&env.id)?;
@@ -1632,24 +1635,6 @@ fn apply_remote_winners_inner(
                         .storage_mut()
                         .apply_synced_contact(&contact, &now, now_ms)?;
                     report.recollect_needed |= merged;
-                    report.applied_records += 1;
-                }
-            }
-            record_kinds::PLANNER_ITEM => {
-                if env.deleted {
-                    service.storage().delete_synced_planner_item(&env.id)?;
-                    report.applied_records += 1;
-                } else {
-                    let mut item: PlannerItem = serde_json::from_slice(plain)
-                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
-                    if let Some(account_id) = item.account_id.as_deref()
-                        && let Some(mapped) = account_id_remap.get(account_id)
-                    {
-                        item.account_id = Some(mapped.clone());
-                    }
-                    service
-                        .storage_mut()
-                        .apply_synced_planner_item(&item, &now)?;
                     report.applied_records += 1;
                 }
             }

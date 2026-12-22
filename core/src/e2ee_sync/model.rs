@@ -727,8 +727,6 @@ pub struct E2eeMergePreview {
     pub remote_tag_count: u32,
     #[ts(type = "number")]
     pub remote_rule_count: u32,
-    #[ts(type = "number")]
-    pub remote_contact_count: u32,
     pub has_remote_preferences: bool,
     pub has_remote_secrets: bool,
     #[ts(type = "number")]
@@ -940,11 +938,10 @@ pub mod record_kinds {
     pub const TEMPLATE: &str = "template";
     pub const TEMPLATE_BINDING: &str = "template_binding";
     pub const MAIL_TAG: &str = "mail_tag";
-    pub const MAIL_RULE: &str = "mail_rule";
     pub const SENDER_RULE: &str = "sender_rule";
+    pub const MAIL_RULE: &str = "mail_rule";
     pub const CONTACT_GROUP: &str = "contact_group";
     pub const CONTACT: &str = "contact";
-    pub const PLANNER_ITEM: &str = "planner_item";
     pub const PREF_GENERAL: &str = "pref_general";
     pub const PREF_APPEARANCE: &str = "pref_appearance";
     pub const PREF_MAIL: &str = "pref_mail";
@@ -974,11 +971,10 @@ pub mod record_kinds {
                 | TEMPLATE
                 | TEMPLATE_BINDING
                 | MAIL_TAG
-                | MAIL_RULE
                 | SENDER_RULE
+                | MAIL_RULE
                 | CONTACT_GROUP
                 | CONTACT
-                | PLANNER_ITEM
                 | PREF_GENERAL
                 | PREF_APPEARANCE
                 | PREF_MAIL
@@ -1015,9 +1011,7 @@ pub mod record_kinds {
             SIGNATURE | SIGNATURE_BINDING | TEMPLATE | TEMPLATE_BINDING => {
                 categories.compose_assets
             }
-            MAIL_TAG | MAIL_RULE | SENDER_RULE | CONTACT_GROUP | CONTACT | PLANNER_ITEM => {
-                categories.organize
-            }
+            MAIL_TAG | SENDER_RULE | MAIL_RULE | CONTACT_GROUP | CONTACT => categories.organize,
             PREF_GENERAL | PREF_APPEARANCE | PREF_MAIL | PREF_SECURITY | PREF_COMPOSE
             | PREF_TRANSLATION | PREF_ASSISTANT | PREF_NOW | PREF_PROFILES | PREF_AI => {
                 categories.preferences

@@ -1,11 +1,10 @@
 //! Which window may call which host command.
 //!
 //! Tauri's capabilities already limit commands per window label; this module
-//! is the second, host-side check every command makes. Three window kinds exist:
-//! the main window, one composer window per draft (`composer-<uuid>`), and the
-//! standalone attachment preview window. A composer may only touch its own
-//! draft, and the caller identity handed to the core is derived from the
-//! window kind here, never from the request.
+//! is the second, host-side check every command makes. Two window kinds exist:
+//! the main window and one composer window per draft (`composer-<uuid>`). A
+//! composer may only touch its own draft, and the caller identity handed to
+//! the core is derived from the window kind here, never from the request.
 
 use mailx_core::{AppError, Caller};
 use uuid::Uuid;
@@ -13,16 +12,12 @@ use uuid::Uuid;
 use crate::window_chrome::MAIN_WINDOW;
 
 pub(crate) const COMPOSER_PREFIX: &str = "composer-";
-pub(crate) const ATTACHMENT_PREVIEW_LABEL: &str = "attachment-preview";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowKind {
     Main,
     /// The draft this window edits; fixed by the window label.
     Composer(Uuid),
-    /// The standalone document/PDF viewer; acts with main-window privileges
-    /// only for attachment IO.
-    AttachmentPreview,
 }
 
 /// `composer-{draftId}`.
@@ -73,9 +68,6 @@ impl WindowKind {
         if label == MAIN_WINDOW {
             return Some(Self::Main);
         }
-        if label == ATTACHMENT_PREVIEW_LABEL {
-            return Some(Self::AttachmentPreview);
-        }
         parse_draft_id(label.strip_prefix(COMPOSER_PREFIX)?).map(Self::Composer)
     }
 
@@ -84,7 +76,6 @@ impl WindowKind {
         match self {
             Self::Main => Caller::MainWindow,
             Self::Composer(_) => Caller::Composer,
-            Self::AttachmentPreview => Caller::MainWindow,
         }
     }
 }
@@ -145,13 +136,25 @@ const MAIN_ONLY: &[&str] = &[
     "folders_empty",
     "folders_role_overrides_get",
     "folders_role_overrides_set",
+    "folders_preferences_set",
+    "folders_offline_status",
+    "folders_offline_estimate",
+    "folders_offline_download",
+    "folders_offline_clear",
+    "folders_offline_clear_all",
+    "folders_offline_storage",
+    "folders_export_mbox",
+    "folders_backup_to_local",
+    "folders_transfer_cancel",
+    "folders_pinned_reorder",
+    "folders_reorder",
+    "folders_order_reset",
     "folders_create_local",
     "folders_rename_local",
     "folders_delete_local",
     "local_import",
     "local_import_undo",
     "local_export_message",
-    "local_export_messages",
     "local_export_folder",
     "emails_list",
     "emails_save_to_local",
@@ -163,11 +166,13 @@ const MAIN_ONLY: &[&str] = &[
     "emails_copy_verification_code",
     "emails_undo_verification_code_delete",
     "emails_request_previews",
+    "emails_warm_body_session",
     "emails_prepare_body",
     "emails_image_status",
     "emails_retry_images",
     "emails_release_body",
     "emails_body_delivered",
+    "emails_body_subresource_status",
     "emails_body_links",
     "links_request",
     "links_open",
@@ -192,6 +197,7 @@ const MAIN_ONLY: &[&str] = &[
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
     "emails_mark_scope_read",
@@ -201,21 +207,12 @@ const MAIN_ONLY: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
-    "local_rules_list",
-    "local_rules_create",
-    "local_rules_update",
-    "local_rules_delete",
-    "local_rules_set_enabled",
-    "local_rules_reorder",
-    "local_rules_apply_history",
-    "planner_list",
-    "planner_create",
-    "planner_update",
-    "planner_delete",
-    "local_ab_create",
-    "local_ab_update",
-    "local_ab_delete",
-    "local_ab_upsert",
+    "rules_list",
+    "rules_upsert",
+    "rules_delete",
+    "rules_reorder",
+    "rules_preview",
+    "rules_run",
     "contacts_upsert",
     "contacts_delete",
     "contacts_upsert_group",
@@ -226,6 +223,16 @@ const MAIN_ONLY: &[&str] = &[
     "contacts_import_vcard",
     "contacts_export_vcard",
     "contacts_save_vcard_file",
+    "contacts_merge",
+    "contacts_import_csv",
+    "contacts_export_csv",
+    "contacts_save_csv_file",
+    "contacts_list_stats",
+    "contacts_list_attachments",
+    "contacts_list_org_peers",
+    "contacts_email_context",
+    "contacts_extract_signature",
+    "contacts_ai_extract_signature",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
     "contacts_rename_aggregation",
@@ -234,11 +241,10 @@ const MAIN_ONLY: &[&str] = &[
     "contacts_set_sender_rule",
     "attachments_save",
     "attachments_reveal",
-    "attachments_preview_image",
     "attachments_open",
-    "attachments_read",
-    "attachments_preview_window_open",
+    "attachments_preview_image",
     "emails_preview_body_image",
+    "emails_hydrate_body_image",
     "emails_copy_body_image",
     "emails_save_body_image",
     "emails_copy_body_image_url",
@@ -299,7 +305,6 @@ const MAIN_ONLY: &[&str] = &[
     "network_set_proxy_password",
     "network_remove_proxy_password",
     "network_test_route",
-    "settings_list_system_fonts",
     "settings_pick_download_directory",
     "settings_clear_download_directory",
     "autostart_get",
@@ -390,12 +395,15 @@ const MAIN_ONLY: &[&str] = &[
     "e2ee_backup_pick",
     "e2ee_backup_preview",
     "e2ee_backup_import",
+    "diagnostics_overview",
+    "diagnostics_export",
 ];
 
 /// Commands both kinds may call.
 const BOTH: &[&str] = &[
     "accounts_list",
     "settings_get",
+    "settings_list_system_fonts",
     "window_get_chrome",
     "window_perform",
     "app_menu_update",
@@ -406,6 +414,9 @@ const BOTH: &[&str] = &[
     "drafts_get",
     "drafts_update",
     "drafts_delete",
+    "contacts_list",
+    "contacts_list_groups",
+    "contacts_set_auto_save_preference",
     "contacts_suggest",
     // The composer's own commands, also used by the main window's inline
     // composer (sending.md section 17.7). Dropped files stay composer-only:
@@ -424,12 +435,6 @@ const BOTH: &[&str] = &[
     "templates_list",
     "templates_save_from_draft",
     "drafts_apply_template",
-    // Reading contacts while writing: the composer has its own address-book rail.
-    "local_ab_list",
-    "contacts_list",
-    "contacts_list_groups",
-    // The composer shows the auto-save hint and can enable it in place.
-    "contacts_set_auto_save_preference",
     // Writing help: each window only for its own draft (compose_assist.rs).
     "compose_assist_state",
     "compose_assist_grant_consent",
@@ -446,14 +451,6 @@ const BOTH: &[&str] = &[
 
 /// Commands only a composer window may call.
 const COMPOSER_ONLY: &[&str] = &["composer_close", "composer_cancel_close"];
-
-/// Commands a standalone attachment preview window may call.
-const ATTACHMENT_PREVIEW_ONLY: &[&str] = &[
-    "attachments_read",
-    "attachments_save",
-    "attachments_open",
-    "attachments_reveal",
-];
 
 /// Commands that name a draft; a composer may only name its own.
 const DRAFT_SCOPED: &[&str] = &[
@@ -477,7 +474,6 @@ pub(crate) fn command_allowed(kind: WindowKind, command: &str) -> bool {
     match kind {
         WindowKind::Main => MAIN_ONLY.contains(&command) || BOTH.contains(&command),
         WindowKind::Composer(_) => COMPOSER_ONLY.contains(&command) || BOTH.contains(&command),
-        WindowKind::AttachmentPreview => ATTACHMENT_PREVIEW_ONLY.contains(&command),
     }
 }
 
@@ -639,23 +635,6 @@ mod tests {
     fn window_kinds_map_to_core_callers() {
         assert_eq!(WindowKind::Main.caller(), Caller::MainWindow);
         assert_eq!(WindowKind::Composer(id()).caller(), Caller::Composer);
-        assert_eq!(WindowKind::AttachmentPreview.caller(), Caller::MainWindow);
-        assert_eq!(
-            WindowKind::parse(ATTACHMENT_PREVIEW_LABEL),
-            Some(WindowKind::AttachmentPreview)
-        );
-        assert!(command_allowed(
-            WindowKind::AttachmentPreview,
-            "attachments_read"
-        ));
-        assert!(command_allowed(
-            WindowKind::AttachmentPreview,
-            "attachments_save"
-        ));
-        assert!(!command_allowed(
-            WindowKind::AttachmentPreview,
-            "emails_list"
-        ));
     }
 
     #[test]
@@ -770,13 +749,25 @@ mod tests {
             ("folders_empty", true, false),
             ("folders_role_overrides_get", true, false),
             ("folders_role_overrides_set", true, false),
+            ("folders_preferences_set", true, false),
+            ("folders_offline_status", true, false),
+            ("folders_offline_estimate", true, false),
+            ("folders_offline_download", true, false),
+            ("folders_offline_clear", true, false),
+            ("folders_offline_clear_all", true, false),
+            ("folders_offline_storage", true, false),
+            ("folders_export_mbox", true, false),
+            ("folders_backup_to_local", true, false),
+            ("folders_transfer_cancel", true, false),
+            ("folders_pinned_reorder", true, false),
+            ("folders_reorder", true, false),
+            ("folders_order_reset", true, false),
             ("folders_create_local", true, false),
             ("folders_rename_local", true, false),
             ("folders_delete_local", true, false),
             ("local_import", true, false),
             ("local_import_undo", true, false),
             ("local_export_message", true, false),
-            ("local_export_messages", true, false),
             ("local_export_folder", true, false),
             ("emails_list", true, false),
             ("emails_save_to_local", true, false),
@@ -785,11 +776,13 @@ mod tests {
             ("emails_get_conversation", true, false),
             ("emails_fetch_body", true, false),
             ("emails_request_previews", true, false),
+            ("emails_warm_body_session", true, false),
             ("emails_prepare_body", true, false),
             ("emails_image_status", true, false),
             ("emails_retry_images", true, false),
             ("emails_release_body", true, false),
             ("emails_body_delivered", true, false),
+            ("emails_body_subresource_status", true, false),
             ("emails_body_links", true, false),
             ("links_request", true, false),
             ("links_open", true, false),
@@ -798,11 +791,10 @@ mod tests {
             ("links_kind", true, false),
             ("attachments_save", true, false),
             ("attachments_reveal", true, false),
-            ("attachments_preview_image", true, false),
             ("attachments_open", true, false),
-            ("attachments_read", true, false),
-            ("attachments_preview_window_open", true, false),
+            ("attachments_preview_image", true, false),
             ("emails_preview_body_image", true, false),
+            ("emails_hydrate_body_image", true, false),
             ("emails_copy_body_image", true, false),
             ("emails_save_body_image", true, false),
             ("emails_copy_body_image_url", true, false),
@@ -874,6 +866,7 @@ mod tests {
             ("emails_unsnooze", true, false),
             ("emails_undo_snooze", true, false),
             ("emails_acknowledge_snooze", true, false),
+            ("emails_set_reply_dismissed", true, false),
             ("emails_set_flags", true, false),
             ("emails_set_tags", true, false),
             ("emails_mark_scope_read", true, false),
@@ -883,22 +876,12 @@ mod tests {
             ("tags_update", true, false),
             ("tags_delete", true, false),
             ("tags_reorder", true, false),
-            ("local_rules_list", true, false),
-            ("local_rules_create", true, false),
-            ("local_rules_update", true, false),
-            ("local_rules_delete", true, false),
-            ("local_rules_set_enabled", true, false),
-            ("local_rules_reorder", true, false),
-            ("local_rules_apply_history", true, false),
-            ("planner_list", true, false),
-            ("planner_create", true, false),
-            ("planner_update", true, false),
-            ("planner_delete", true, false),
-            ("local_ab_list", true, true),
-            ("local_ab_create", true, false),
-            ("local_ab_update", true, false),
-            ("local_ab_delete", true, false),
-            ("local_ab_upsert", true, false),
+            ("rules_list", true, false),
+            ("rules_upsert", true, false),
+            ("rules_delete", true, false),
+            ("rules_reorder", true, false),
+            ("rules_preview", true, false),
+            ("rules_run", true, false),
             ("contacts_list", true, true),
             ("contacts_upsert", true, false),
             ("contacts_delete", true, false),
@@ -911,6 +894,16 @@ mod tests {
             ("contacts_import_vcard", true, false),
             ("contacts_export_vcard", true, false),
             ("contacts_save_vcard_file", true, false),
+            ("contacts_merge", true, false),
+            ("contacts_import_csv", true, false),
+            ("contacts_export_csv", true, false),
+            ("contacts_save_csv_file", true, false),
+            ("contacts_list_stats", true, false),
+            ("contacts_list_attachments", true, false),
+            ("contacts_list_org_peers", true, false),
+            ("contacts_email_context", true, false),
+            ("contacts_extract_signature", true, false),
+            ("contacts_ai_extract_signature", true, false),
             ("contacts_set_auto_save_preference", true, true),
             ("contacts_list_aggregations", true, false),
             ("contacts_set_aggregation", true, false),
@@ -930,7 +923,7 @@ mod tests {
             ("network_set_proxy_password", true, false),
             ("network_remove_proxy_password", true, false),
             ("network_test_route", true, false),
-            ("settings_list_system_fonts", true, false),
+            ("settings_list_system_fonts", true, true),
             ("settings_pick_download_directory", true, false),
             ("settings_clear_download_directory", true, false),
             ("mcp_get_status", true, false),
@@ -1035,6 +1028,8 @@ mod tests {
             ("updater_restart", true, false),
             ("links_open_external", true, true),
             ("diagnostics_report_ui_failure", true, true),
+            ("diagnostics_overview", true, false),
+            ("diagnostics_export", true, false),
             ("e2ee_sync_status", true, false),
             ("e2ee_sync_save_config", true, false),
             ("e2ee_sync_test_connection", true, false),

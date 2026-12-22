@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
 import { toast } from '@/components/ui/toast'
+import { transport } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { announcementKey, announcements, shouldAnnounce } from './announce'
 import { restartBlockedText } from './details'
@@ -58,8 +59,10 @@ export function UpdaterProvider({ client, children, noticesDisabled = false }: {
       }
     }
     // 本地定制：应用入口传入 noticesDisabled 后，任何更新状态都不再弹窗提示。
-    const notices = noticesDisabled ? [] : announcements(previous, next, manualAnswer || suppressNotice)
-    for (const notice of notices) {
+    // The self-hosted Web edition only marks the title-bar icon; it never
+    // interrupts with an automatic toast or opens the modal by itself.
+    const quiet = noticesDisabled || transport === 'http'
+    for (const notice of announcements(previous, next, manualAnswer || suppressNotice || quiet)) {
       const show = shouldAnnounce(notice, announced.current, openRef.current)
       announced.current.add(announcementKey(notice))
       if (!show) continue

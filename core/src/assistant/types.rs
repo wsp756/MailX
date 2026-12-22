@@ -47,6 +47,11 @@ pub enum RunKind {
         #[serde(default)]
         #[ts(optional)]
         day_starts: Option<Vec<String>>,
+        /// Optional profile/account scope. Omitted or null includes all
+        /// assistant-visible accounts.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        account_ids: Option<Vec<String>>,
         /// Skip the cached answer and ask the model again (the refresh
         /// button); the new answer replaces the cached one.
         #[serde(default)]
@@ -54,6 +59,26 @@ pub enum RunKind {
         /// What today is on the user's calendar, when it is something: the
         /// interface works it out the same way as for the preset line. A closed
         /// list, never free text, so it cannot carry anything into the prompt.
+        #[serde(default)]
+        #[ts(optional)]
+        occasion: Option<Occasion>,
+    },
+    /// On-demand structured 3–5 bullet briefing on the Now page with inline
+    /// `mailx://email/<id>` citations; uses only local overview metadata (never
+    /// bodies, attachments, verification codes, or excluded accounts).
+    NowBriefing {
+        since: Option<String>,
+        #[serde(default)]
+        #[ts(optional)]
+        day_starts: Option<Vec<String>>,
+        /// Optional profile/account scope. Omitted or null includes all
+        /// assistant-visible accounts.
+        #[serde(default)]
+        #[ts(optional = nullable)]
+        account_ids: Option<Vec<String>>,
+        /// Skip the cached briefing and ask the model again.
+        #[serde(default)]
+        fresh: bool,
         #[serde(default)]
         #[ts(optional)]
         occasion: Option<Occasion>,
@@ -90,6 +115,11 @@ pub enum RunKind {
         #[serde(default)]
         #[ts(optional)]
         edit: Option<u32>,
+        /// Client's IANA time zone (e.g. `Asia/Shanghai`), used so relative
+        /// date queries map to the user's local calendar day.
+        #[serde(default)]
+        #[ts(optional)]
+        time_zone: Option<String>,
     },
     /// A summary of one email for the reader (`docs/architecture/ai-chat-ui.md`
     /// section 5.2). The core reads the email itself, within the assistant's
@@ -280,6 +310,7 @@ pub enum Occasion {
 #[serde(rename_all = "camelCase")]
 pub enum RunKindTag {
     NowSummary,
+    NowBriefing,
     Chat,
     EmailSummary,
     ComposeAssist,
@@ -446,6 +477,9 @@ pub struct RunSnapshot {
     /// lack tool calling (it can only answer from the conversation) and for
     /// Now summaries; `true` for every other chat.
     pub tools_available: bool,
+    /// `true` once earlier conversation context was automatically condensed
+    /// during this run to stay within the model's context window.
+    pub compacted: bool,
     pub error: Option<ErrorCode>,
     pub finished_reason: Option<FinishedReason>,
     /// When the run ended (`completed`, `failed` or `canceled`), RFC 3339 UTC
@@ -485,10 +519,6 @@ pub enum ConfirmAction {
     AiDraft,
     /// Changing a draft the user (or MCP) created.
     UserDraft,
-    /// Creating, editing or deleting a local event or to-do.
-    Planner,
-    /// Creating, editing or running a local mail rule.
-    Rules,
 }
 
 /// Why a send deserves a second look.
@@ -531,11 +561,6 @@ pub enum OrganizeChange {
         remove: Vec<String>,
     },
     Refresh,
-    /// A local contacts/tags/appearance write; `label` is read from the
-    /// caller's arguments by the core, never from mail content.
-    LocalWrite {
-        label: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
@@ -558,42 +583,6 @@ pub enum ConfirmDraftChange {
     AttachmentRemoved {
         file_name: String,
     },
-}
-
-/// What the assistant is about to do to the local planner.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum PlannerChange {
-    Create {
-        kind: crate::mail::PlannerKind,
-        title: String,
-        when: Option<String>,
-    },
-    Update {
-        title: String,
-        done: Option<bool>,
-    },
-    Delete {
-        title: String,
-    },
-}
-
-/// What the assistant is about to do to local mail rules.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
-#[serde(
-    tag = "type",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum RulesChange {
-    Create { name: String },
-    Update { name: String },
-    Delete { name: String },
-    ApplyHistory { account_id: String },
 }
 
 /// The facts a confirmation card shows. Built by the core from current data;
@@ -641,12 +630,6 @@ pub enum ConfirmationDetails {
         subject: String,
         origin: DraftOrigin,
         change: ConfirmDraftChange,
-    },
-    Planner {
-        change: PlannerChange,
-    },
-    Rules {
-        change: RulesChange,
     },
 }
 
@@ -713,6 +696,9 @@ pub enum AssistantEventKind {
         call_id: String,
         request: Box<ConfirmationRequest>,
     },
+    /// Earlier conversation turns or tool outputs were automatically condensed
+    /// during this run to fit within the model's context window.
+    Compacted,
     Finished {
         reason: FinishedReason,
     },
@@ -829,6 +815,9 @@ pub enum ChatTurn {
         finished_reason: Option<FinishedReason>,
         /// Set when `state` is `failed`.
         error: Option<ErrorCode>,
+        /// `true` when earlier context was automatically condensed on this turn.
+        #[serde(default)]
+        compacted: bool,
         at: String,
     },
 }

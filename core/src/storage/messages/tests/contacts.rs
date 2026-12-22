@@ -1,6 +1,7 @@
 //! Sender filter, sender grouping and the aggregation rules.
 
 use super::*;
+use crate::{ContactEmailInput, MergeContactsInput, UpsertContactGroupInput, UpsertContactInput};
 
 const T: &str = "2026-10-18T09:00:00.000Z";
 
@@ -115,6 +116,7 @@ fn grouping_collapses_a_sender_into_its_newest_message_with_counts() {
     assert_eq!(
         items[1].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "news@example.test".into(),
             sender_name: None,
             display_name: Some("news@example.test".into()),
@@ -809,6 +811,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         items[2].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("Alice".into()),
             display_name: Some("Alice".into()),
@@ -854,6 +857,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         two_groups[0].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: Some("dependabot[bot]".into()),
             display_name: Some("Dependabot".into()),
@@ -887,6 +891,7 @@ fn shared_address_sub_sender_grouping_and_address_wide_replacement() {
     assert_eq!(
         merged[0].sender_group,
         Some(SenderGroup {
+            subject: None,
             address: "notifications@github.com".into(),
             sender_name: None,
             display_name: Some("notifications@github.com".into()),
@@ -1328,4 +1333,509 @@ fn readonly_address_book_rejects_creating_contact_group() {
         })
         .unwrap_err();
     assert_eq!(missing.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn merge_contacts_unions_emails_groups_and_csv_roundtrip() {
+    let mut f = setup();
+    let g1 = f
+        .service
+        .upsert_contact_group(UpsertContactGroupInput {
+            id: None,
+            name: "核心客户".into(),
+            member_contact_ids: None,
+        })
+        .unwrap()
+        .0;
+    let g2 = f
+        .service
+        .upsert_contact_group(UpsertContactGroupInput {
+            id: None,
+            name: "项目组".into(),
+            member_contact_ids: None,
+        })
+        .unwrap()
+        .0;
+
+    let c1 = f
+        .service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "Alice".into(),
+            emails: vec![ContactEmailInput {
+                address: "alice@acme.io".into(),
+                label: "Work".into(),
+                is_primary: true,
+            }],
+            company: "Acme Corp".into(),
+            title: String::new(),
+            phone: String::new(),
+            notes: "Note A".into(),
+            is_starred: false,
+            group_ids: vec![g1.id.clone()],
+        })
+        .unwrap();
+    let c2 = f
+        .service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "Alice Chen".into(),
+            emails: vec![ContactEmailInput {
+                address: "alice.personal@gmail.com".into(),
+                label: "Personal".into(),
+                is_primary: true,
+            }],
+            company: String::new(),
+            title: "Staff Engineer".into(),
+            phone: "+1-415-555-0199".into(),
+            notes: "Note B".into(),
+            is_starred: true,
+            group_ids: vec![g2.id.clone()],
+        })
+        .unwrap();
+
+    let (merged, deleted) = f
+        .service
+        .merge_contacts(MergeContactsInput {
+            target_id: c1.id.clone(),
+            source_ids: vec![c2.id.clone()],
+            display_name: "Alice Chen".into(),
+            primary_address: Some("alice.personal@gmail.com".into()),
+            company: "Acme Corp".into(),
+            title: "Staff Engineer".into(),
+            phone: "+1-415-555-0199".into(),
+            notes: "Note A\n\nNote B".into(),
+            is_starred: true,
+        })
+        .unwrap();
+
+    assert_eq!(deleted, vec![c2.id.clone()]);
+    assert_eq!(merged.id, c1.id);
+    assert_eq!(merged.emails.len(), 2);
+    assert_eq!(merged.emails[0].address, "alice.personal@gmail.com");
+    assert!(merged.emails[0].is_primary);
+    assert_eq!(merged.group_ids.len(), 2);
+    assert_eq!(f.service.list_contacts().unwrap().len(), 1);
+
+    // Export CSV and re-import without duplicating.
+    let exported = f.service.export_contacts_csv(None).unwrap();
+    assert_eq!(exported.count, 1);
+    assert!(exported.csv_text.starts_with('\u{feff}'));
+    let (res, _, _) = f.service.import_contacts_csv(&exported.csv_text).unwrap();
+    assert_eq!(res.imported, 0);
+    assert_eq!(res.updated, 1);
+    assert_eq!(f.service.list_contacts().unwrap().len(), 1);
+}
+
+#[test]
+fn email_context_attachments_org_peers_and_offline_signature() {
+    let mut f = setup();
+    let folders = f
+        .service
+        .sync_folders(&f.account.id, &f.account.mailbox_source_id)
+        .unwrap();
+    let sent_id = folders
+        .iter()
+        .find(|(_, name)| name == "Sent")
+        .unwrap()
+        .0
+        .clone();
+    let sent = SyncTarget {
+        account_id: f.account.id.clone(),
+        mailbox_source_id: f.account.mailbox_source_id.clone(),
+        folder_id: sent_id,
+        uid_validity: 10,
+    };
+    f.service
+        .ensure_generation(&sent, "2026-09-18")
+        .unwrap()
+        .unwrap();
+
+    // Seed saved contacts on same corporate domain `@acme.io`
+    let alice = f
+        .service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "Alice".into(),
+            emails: vec![ContactEmailInput {
+                address: "alice@acme.io".into(),
+                label: "Work".into(),
+                is_primary: true,
+            }],
+            company: "Acme Corp".into(),
+            title: String::new(),
+            phone: String::new(),
+            notes: "Prefers Wednesday meetings".into(),
+            is_starred: true,
+            group_ids: vec![],
+        })
+        .unwrap();
+    let _bob = f
+        .service
+        .upsert_contact(UpsertContactInput {
+            id: None,
+            display_name: "Bob".into(),
+            emails: vec![ContactEmailInput {
+                address: "bob@acme.io".into(),
+                label: "Work".into(),
+                is_primary: true,
+            }],
+            company: "Acme Corp".into(),
+            title: "PM".into(),
+            phone: String::new(),
+            notes: String::new(),
+            is_starred: false,
+            group_ids: vec![],
+        })
+        .unwrap();
+
+    // Anchor message (Alice -> me, Cc Bob) in conv-1
+    let anchor_rec = MessageRecord {
+        subject: "Q4 Launch Plan".into(),
+        from_name: Some("Alice".into()),
+        from_address: "alice@acme.io".into(),
+        to_addresses: vec![MailAddress {
+            name: None,
+            address: f.account.email_address.clone(),
+        }],
+        cc_addresses: vec![MailAddress {
+            name: Some("Bob".into()),
+            address: "bob@acme.io".into(),
+        }],
+        received_at: "2026-12-20T10:00:00.000Z".into(),
+        has_attachment: true,
+        message_id_header: Some("<launch-1@acme.io>".into()),
+        ..record(101)
+    };
+    // Same thread reply (must be excluded from context lists!)
+    let same_thread_rec = MessageRecord {
+        subject: "Re: Q4 Launch Plan".into(),
+        from_name: Some("Alice".into()),
+        from_address: "alice@acme.io".into(),
+        to_addresses: vec![MailAddress {
+            name: None,
+            address: f.account.email_address.clone(),
+        }],
+        cc_addresses: vec![MailAddress {
+            name: Some("Bob".into()),
+            address: "bob@acme.io".into(),
+        }],
+        received_at: "2026-12-20T11:00:00.000Z".into(),
+        in_reply_to: Some("<launch-1@acme.io>".into()),
+        ..record(102)
+    };
+    // Separate co-recipient discussion (Bob -> me, Cc Alice)
+    let co_rec = MessageRecord {
+        subject: "Budget Signoff".into(),
+        from_name: Some("Bob".into()),
+        from_address: "bob@acme.io".into(),
+        to_addresses: vec![MailAddress {
+            name: None,
+            address: f.account.email_address.clone(),
+        }],
+        cc_addresses: vec![MailAddress {
+            name: Some("Alice".into()),
+            address: "alice@acme.io".into(),
+        }],
+        received_at: "2026-12-19T09:00:00.000Z".into(),
+        ..record(103)
+    };
+    // Separate inbound from Alice with cached body signature + attachment part
+    let other_from_alice_rec = MessageRecord {
+        subject: "Contract Draft".into(),
+        from_name: Some("Alice".into()),
+        from_address: "alice@acme.io".into(),
+        to_addresses: vec![MailAddress {
+            name: None,
+            address: f.account.email_address.clone(),
+        }],
+        cc_addresses: vec![],
+        received_at: "2026-12-18T08:00:00.000Z".into(),
+        has_attachment: true,
+        ..record(104)
+    };
+    put(
+        &mut f,
+        &[anchor_rec, same_thread_rec, co_rec, other_from_alice_rec],
+    );
+
+    // Separate outbound to Alice
+    let sent_to_alice_rec = MessageRecord {
+        subject: "Follow up".into(),
+        from_address: f.account.email_address.clone(),
+        to_addresses: vec![MailAddress {
+            name: Some("Alice".into()),
+            address: "alice@acme.io".into(),
+        }],
+        cc_addresses: vec![],
+        received_at: "2026-12-17T08:00:00.000Z".into(),
+        ..record(201)
+    };
+    f.service
+        .store_message_batch(&sent, &[sent_to_alice_rec], 201)
+        .unwrap()
+        .unwrap();
+
+    let id_for_uid = |uid: i64| -> String {
+        f.db.query_row("SELECT id FROM messages WHERE uid = ?1", [uid], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let anchor_id = id_for_uid(101);
+    let co_id = id_for_uid(103);
+    let other_from_alice = id_for_uid(104);
+    let sent_to_alice = id_for_uid(201);
+
+    // Cache body + attachment part on `other_from_alice`
+    f.db.execute(
+        "UPDATE messages SET body_state = 'ready' WHERE id = ?1",
+        [&other_from_alice],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_bodies(message_id, raw_sha256, raw_size, plain_text, sanitized_html, sanitizer_version, links, remote_images_blocked, truncated, fetched_at)
+         VALUES (?1, 'sha', 100, ?2, NULL, 1, '[]', 0, 0, '2026-12-18T08:01:00.000Z')",
+        rusqlite::params![
+            &other_from_alice,
+            "Please review.\n\nBest regards,\nAlice\nDirector of Engineering | Acme Technologies\nMobile: +1 415-555-0142"
+        ],
+    )
+    .unwrap();
+    f.db.execute(
+        "INSERT INTO message_parts(message_id, part_index, content_id, filename, mime_type, size, is_inline)
+         VALUES (?1, 1, NULL, 'contract.pdf', 'application/pdf', 20480, 0),
+                (?1, 2, 'logo@cid', 'logo.png', 'image/png', 1024, 1)",
+        [&other_from_alice],
+    )
+    .unwrap();
+
+    // 1. Offline signature extraction
+    let sig = f
+        .service
+        .extract_contact_signature_offline(&["alice@acme.io".into()])
+        .unwrap();
+    assert_eq!(sig.title.as_deref(), Some("Director of Engineering"));
+    assert_eq!(sig.company.as_deref(), Some("Acme Technologies"));
+    assert_eq!(sig.phone.as_deref(), Some("+1 415-555-0142"));
+
+    // 2. Correspondent attachments (excludes inline part, counts uncached anchor_id)
+    let att_page = f
+        .service
+        .list_correspondent_attachments(&["alice@acme.io".into()], None, Some(20))
+        .unwrap();
+    assert_eq!(att_page.items.len(), 1);
+    assert_eq!(
+        att_page.items[0].attachment.id,
+        format!("{other_from_alice}:1")
+    );
+    assert_eq!(att_page.items[0].attachment.filename, "contract.pdf");
+    assert_eq!(att_page.uncached_message_count, 1);
+
+    // 3. Organization peers
+    let peers = f
+        .service
+        .list_organization_peers(
+            &["alice@acme.io".into()],
+            Some("Acme Corp"),
+            None,
+            Some(&alice.id),
+            Some(8),
+        )
+        .unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0].display_name, "Bob");
+
+    // 4. Anchor-email Context Snapshot (#379)
+    let ctx = f
+        .service
+        .email_context_snapshot(&anchor_id, None, None)
+        .unwrap();
+    assert_eq!(ctx.anchor_email_id, anchor_id);
+    assert_eq!(ctx.focus_address.as_deref(), Some("alice@acme.io"));
+    assert!(
+        ctx.participants
+            .iter()
+            .any(|p| p.display_name == "Alice" && p.notes.contains("Wednesday"))
+    );
+    assert_eq!(ctx.co_recipient_emails.len(), 1);
+    assert_eq!(ctx.co_recipient_emails[0].id, co_id);
+    assert_eq!(ctx.from_correspondent.len(), 1);
+    assert_eq!(ctx.from_correspondent[0].id, other_from_alice);
+    assert_eq!(ctx.to_correspondent.len(), 1);
+    assert_eq!(ctx.to_correspondent[0].id, sent_to_alice);
+    assert_eq!(ctx.shared_attachments.len(), 1);
+    assert_eq!(ctx.same_org_peers.len(), 1);
+}
+
+#[test]
+fn subject_rules_keep_singletons_selectable_and_scope_the_detail() {
+    let mut f = setup();
+    let address = "notify@example.test";
+    let mut records = vec![];
+    for (index, title) in [
+        "Sale", " Sale ", "sale", "", " ", "Sale", "Re: Sale", "Sale",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut msg = from(
+            index as u32 + 1,
+            if index == 5 {
+                "other@example.test"
+            } else {
+                address
+            },
+            T,
+            index == 1,
+        );
+        msg.subject = title.to_string();
+        msg.from_name = Some(if index == 7 { "Bob" } else { "Alice" }.into());
+        msg.to_addresses[0].address = format!("alias{index}@example.test");
+        records.push(msg);
+    }
+    put(&mut f, &records);
+    f.service
+        .set_contact_aggregation_scoped_with_mode(
+            address,
+            Some("Alice"),
+            true,
+            Some("Shop"),
+            Some(true),
+        )
+        .unwrap();
+    let mut query = EmailListQuery {
+        limit: Some(1),
+        ..grouped()
+    };
+    let mut items = vec![];
+    loop {
+        let page = f.service.list_emails(&query).unwrap();
+        items.extend(page.items);
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(items.len(), 7);
+    let groups: Vec<_> = items
+        .iter()
+        .filter_map(|i| i.sender_group.as_ref())
+        .collect();
+    assert_eq!(groups.len(), 1);
+    let group = groups[0];
+    assert_eq!(group.subject.as_deref(), Some("Sale"));
+    assert_eq!(group.display_name.as_deref(), Some("Shop"));
+    assert_eq!((group.total, group.unread), (2, 1));
+    let singles: Vec<_> = items
+        .iter()
+        .filter(|i| i.sender_group.is_none())
+        .map(|i| i.id.clone())
+        .collect();
+    for unread_only in [false, true] {
+        let selection = f
+            .service
+            .select_emails(&EmailListQuery {
+                unread: unread_only.then_some(true),
+                select_unread_only: Some(unread_only),
+                ..grouped()
+            })
+            .unwrap();
+        assert_eq!(
+            selection
+                .items
+                .into_iter()
+                .map(|i| i.id)
+                .collect::<Vec<_>>(),
+            singles
+        );
+    }
+    let query = EmailListQuery {
+        from_address: Some(address.into()),
+        from_sender_name: Some("Alice".into()),
+        exact_subject: Some(" Sale ".into()),
+        ..grouped()
+    };
+    let mut ids = uids(&f, &rows(&f, &query));
+    ids.sort();
+    assert_eq!(ids, vec![1, 2]);
+    assert_eq!(f.service.select_emails(&query).unwrap().items.len(), 2);
+    let prior = f
+        .service
+        .set_contact_aggregation_scoped_with_mode(address, Some("Alice"), true, None, Some(false))
+        .unwrap();
+    assert!(prior[0].group_by_subject);
+    assert_eq!(rows(&f, &grouped()).len(), 3);
+}
+
+#[test]
+fn invalid_subjects_stay_individual_and_cannot_widen_the_query() {
+    let mut f = setup();
+    let address = "sender@example.test";
+    let mut records = vec![];
+    for bad in [" ", "\u{a0}", "a\rb", &"x".repeat(999)] {
+        for _ in 0..2 {
+            let mut msg = from(records.len() as u32 + 1, address, T, false);
+            msg.subject = bad.into();
+            records.push(msg);
+        }
+        let query = EmailListQuery {
+            from_address: Some(address.into()),
+            exact_subject: Some(bad.into()),
+            ..grouped()
+        };
+        assert_eq!(
+            f.service
+                .select_emails(&query)
+                .unwrap_err()
+                .field
+                .as_deref(),
+            Some("exactSubject")
+        );
+    }
+    put(&mut f, &records);
+    f.service
+        .set_contact_aggregation_scoped_with_mode(address, None, true, None, Some(true))
+        .unwrap();
+    assert_eq!(rows(&f, &grouped()).len(), records.len());
+    assert!(
+        f.service
+            .list_emails(&EmailListQuery {
+                exact_subject: Some("Sale".into()),
+                ..grouped()
+            })
+            .is_err()
+    );
+}
+
+#[test]
+fn subject_window_seeks_the_sender_index_instead_of_scanning_it() {
+    let f = setup();
+    let mut args = Vec::new();
+    let groups = sender_groups(
+        &grouped(),
+        &ScopeFilter::empty(),
+        "",
+        "m.received_at",
+        &mut args,
+    )
+    .unwrap();
+    let sql = format!("EXPLAIN QUERY PLAN WITH {groups} SELECT * FROM g");
+    let plan =
+        f.db.prepare(&sql)
+            .unwrap()
+            .query_map(params_from_iter(args), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+    assert!(
+        plan.iter().any(
+            |line| line.contains("SEARCH m USING") && line.contains("messages_by_sender_scope")
+        ),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|line| line.starts_with("SCAN m ")),
+        "{plan:?}"
+    );
 }

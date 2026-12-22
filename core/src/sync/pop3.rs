@@ -19,11 +19,7 @@ use std::{
 };
 
 use chrono::Utc;
-use tokio::{
-    sync::{Notify, watch},
-    task::JoinHandle,
-    time::sleep,
-};
+use tokio::{sync::Notify, task::JoinHandle, time::sleep};
 use uuid::Uuid;
 
 use crate::{
@@ -38,8 +34,11 @@ use crate::{
     sync::headers::MessageRecord,
 };
 
-/// Wait between rounds while the app is in front, until the user chooses one.
+/// Wait between rounds while the app is in front.
 const ACTIVE_INTERVAL: Duration = Duration::from_secs(60);
+/// Wait between rounds in the background. POP3 has no IDLE and every round
+/// logs in again, so it polls less often than IMAP.
+const BACKGROUND_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Retry delay after a transient failure.
 const MAX_BACKOFF: Duration = Duration::from_secs(5 * 60);
 /// Tombstones older than this are dropped from the ledger.
@@ -58,8 +57,7 @@ pub(crate) struct Pop3Manager {
     events: Events,
     retired: Mutex<HashSet<String>>,
     workers: Mutex<HashMap<String, Worker>>,
-    activity: watch::Sender<crate::sync::cadence::Activity>,
-    poll_interval: watch::Sender<Duration>,
+    activity: tokio::sync::watch::Sender<crate::sync::cadence::Activity>,
 }
 
 impl Pop3Manager {
@@ -74,29 +72,7 @@ impl Pop3Manager {
             events,
             retired: Mutex::new(HashSet::new()),
             workers: Mutex::new(HashMap::new()),
-            activity: watch::channel(crate::sync::cadence::Activity::default()).0,
-            poll_interval: watch::channel(ACTIVE_INTERVAL).0,
-        }
-    }
-
-    /// Sets the interval for every POP3 worker and restarts live workers so a
-    /// change takes effect without waiting out the old sleep.
-    pub(crate) fn set_poll_interval_seconds(&self, seconds: u32) {
-        const MIN: u32 = crate::settings::POP3_POLL_INTERVAL_MIN_SECONDS;
-        const MAX: u32 = crate::settings::POP3_POLL_INTERVAL_MAX_SECONDS;
-        let interval = Duration::from_secs(u64::from(seconds.clamp(MIN, MAX)));
-        if self.poll_interval.send(interval).is_err() {
-            return;
-        }
-        let account_ids: Vec<String> = self
-            .workers
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .cloned()
-            .collect();
-        for account_id in account_ids {
-            self.restart(&account_id);
+            activity: tokio::sync::watch::channel(crate::sync::cadence::Activity::default()).0,
         }
     }
 
@@ -132,7 +108,6 @@ impl Pop3Manager {
             account_id.to_owned(),
             wake.clone(),
             self.activity.subscribe(),
-            self.poll_interval.subscribe(),
             self.events.clone(),
         ));
         workers.insert(account_id.to_owned(), Worker { task, wake });
@@ -217,20 +192,22 @@ async fn run(
     service: Arc<Mutex<AccountService>>,
     account_id: String,
     wake: Arc<Notify>,
-    mut activity: watch::Receiver<crate::sync::cadence::Activity>,
-    mut poll_interval: watch::Receiver<Duration>,
+    mut activity: tokio::sync::watch::Receiver<crate::sync::cadence::Activity>,
     events: Events,
 ) {
     let mut failures = 0u32;
     loop {
-        let interval = *poll_interval.borrow_and_update();
         let outcome = round(&service, &account_id, &events).await;
         let wait = match outcome {
             Round::Synced => {
                 failures = 0;
-                // The user's interval is the same in front and in the
-                // background; POP3 has no push path, so both need fresh mail.
-                let cadence = interval;
+                let cadence = if *activity.borrow_and_update()
+                    == crate::sync::cadence::Activity::Background
+                {
+                    BACKGROUND_INTERVAL
+                } else {
+                    ACTIVE_INTERVAL
+                };
                 // A user deletion is due in seconds; it must not wait out a
                 // full polling interval. The next round executes it offline
                 // before it reaches for the server.
@@ -254,11 +231,6 @@ async fn run(
                 if changed.is_ok()
                     && *activity.borrow_and_update() == crate::sync::cadence::Activity::Active
                 {
-                    continue;
-                }
-            }
-            changed = poll_interval.changed() => {
-                if changed.is_ok() {
                     continue;
                 }
             }
@@ -457,8 +429,32 @@ async fn sync_maildrop(
         reconciled
     };
 
-    let (arrivals, stored_ids) =
+    let (mut arrivals, stored_ids) =
         fetch(service, account_id, &state, &mut session, uidl_kind, fresh).await?;
+
+    let mut rule_tags_changed = false;
+    let mut rule_account_ids: Vec<String> = Vec::new();
+    if state.policy.initial_sync_completed && !stored_ids.is_empty() {
+        let rule_effects = {
+            let mut service = lock_service(service);
+            let effects =
+                service.apply_incoming_rules_to_message_ids(account_id, &stored_ids, Utc::now());
+            if !effects.wake_accounts.is_empty() {
+                let _ = service.execute_local_deletions(account_id, Utc::now());
+            }
+            if !effects.suppress_notification_ids.is_empty() {
+                arrivals.retain(|item| !effects.suppress_notification_ids.contains(&item.email_id));
+            }
+            if effects.affected.changed_count > 0 {
+                for item in &mut arrivals {
+                    item.in_main_list = service.is_message_in_main_list(&item.email_id);
+                }
+            }
+            effects
+        };
+        rule_tags_changed = rule_effects.tags_changed;
+        rule_account_ids = rule_effects.affected.account_ids;
+    }
 
     // Only after this round's new mail is durably stored: `deleteAfterFetch`
     // may reach the messages just fetched, and nothing may be deleted that
@@ -498,12 +494,22 @@ async fn sync_maildrop(
     if state_changed_count > 0 && (!settling_history || quit.is_err()) {
         let mut sampled_ids = stored_ids;
         sampled_ids.truncate(500);
+        let mut account_ids = vec![account_id.to_owned()];
+        for extra in rule_account_ids {
+            if !account_ids.contains(&extra) {
+                account_ids.push(extra);
+            }
+        }
         events.emit(&CoreEvent::MailStateChanged(
             crate::events::MailStateChanged {
-                account_ids: vec![account_id.to_owned()],
+                account_ids,
                 email_ids: sampled_ids,
                 source: crate::events::MailChangeSource::User,
-                kind: crate::events::MailStateChangeKind::Flags,
+                kind: if rule_tags_changed {
+                    crate::events::MailStateChangeKind::Tags
+                } else {
+                    crate::events::MailStateChangeKind::Flags
+                },
                 changed_count: state_changed_count,
                 undo_token: None,
             },
@@ -785,7 +791,7 @@ async fn fetch(
             continue;
         }
 
-        let raw = match session.retr(candidate.number).await {
+        let raw = match session.retr(candidate.number, candidate.size).await {
             Ok(raw) => raw,
             // The server refused this one message: leave it for the next round
             // rather than stopping the mailbox.
@@ -812,7 +818,7 @@ async fn fetch(
                     Err(_) => Prepared::Failed(BodyFailureCode::Storage),
                 },
                 Err(render::RenderError::TooLarge) => Prepared::Failed(BodyFailureCode::TooLarge),
-                Err(_) => Prepared::Failed(BodyFailureCode::Protocol),
+                Err(_) => Prepared::Failed(BodyFailureCode::Parse),
             })
             .await
             .map_err(|_| Pop3Error::Io)?

@@ -97,6 +97,8 @@ import { readyVerificationCode, type VerificationCodes } from './use-verificatio
 import { VerificationCodeBar } from './verification-code-bar'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, ReaderStatusBand } from './reader-card-parts'
+import { useSettings } from '@/features/settings/settings-queries'
+import { ResponseMarker } from './response-marker'
 
 /** Reading this close to the top with newest-on-top means new mail may move the view. */
 const NEW_MAIL_TOP_OFFSET = 120
@@ -180,6 +182,7 @@ export type ConversationViewProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
 }
 
 export function ConversationView({
@@ -240,10 +243,15 @@ export function ConversationView({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onCreateRule,
 }: ConversationViewProps) {
   useTranslation()
   useCloseOnEscape(!hidden && !hideToolbar, onClose)
   const report = reportFailureTo(client)
+  // Read the quick-reply preference once per conversation: every expanded card
+  // needs it, and each card subscribing on its own would duplicate the query.
+  const settings = useSettings(client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
   const { dark: bodyDark } = useBodyEnvironment(client)
   const { messages } = page
   const displayed = useMemo(() => displayOrder(messages, threadOrder), [messages, threadOrder])
@@ -643,6 +651,7 @@ export function ConversationView({
           tagBusy={tagBusy}
           onToggleTag={onToggleTag}
           onCreateAndApplyTag={onCreateAndApplyTag}
+          onCreateRule={onCreateRule}
           translation={translation}
           aiSummary={aiSummary}
           actionItems={actionItems ?? undefined}
@@ -765,6 +774,7 @@ export function ConversationView({
                     mine={mine}
                     isActive={isActive}
                     isLastExpanded={isLastExpanded}
+                    showQuickReplyBar={showQuickReplyBar}
                     activeBody={isActive ? activeBody : null}
                     identity={identity}
                     providerId={providerId}
@@ -804,6 +814,7 @@ export function ConversationView({
                     onToggleTag={onToggleTag}
                     onOpenTagPicker={tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(message) : undefined}
                     onSelectTag={onSelectTag}
+                    onCreateRule={onCreateRule}
                     onActivate={() => onActivate(message)}
                     onCollapse={() => collapseCard(message)}
                     onFlag={onFlag}
@@ -921,6 +932,9 @@ function CollapsedRow({
       <SenderAvatar sender={resolvedSender} accountId={message.accountId} size="default" />
       <span className={cn('w-28 shrink-0 truncate', !message.isRead && 'font-medium')}>{name}</span>
       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{preview}</span>
+      {!mine && !message.localOnly && (message.isReplied || message.isForwarded) && (
+        <ResponseMarker isReplied={message.isReplied} isForwarded={message.isForwarded} size="list" />
+      )}
       {message.hasAttachment && <HugeiconsIcon icon={Attachment01Icon} aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
       <time
         dateTime={message.receivedAt}
@@ -941,6 +955,7 @@ function ExpandedCard({
   mine,
   isActive,
   isLastExpanded,
+  showQuickReplyBar,
   activeBody,
   identity,
   providerId,
@@ -986,11 +1001,13 @@ function ExpandedCard({
   onToggleTag,
   onOpenTagPicker,
   onSelectTag,
+  onCreateRule,
 }: {
   message: EmailSummary
   mine: boolean
   isActive: boolean
   isLastExpanded: boolean
+  showQuickReplyBar: boolean
   activeBody: ActiveCardBody | null
   attachmentDisplay?: AttachmentDisplay
   attachmentPosition?: AttachmentPosition
@@ -1038,6 +1055,7 @@ function ExpandedCard({
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onOpenTagPicker?: () => void
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
 }) {
   useTranslation()
   const report = reportFailureTo(client)
@@ -1125,6 +1143,7 @@ function ExpandedCard({
     tags,
     onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
     onOpenTagPicker,
+    onCreateRule,
     onDelete,
     onRemoveLocal: onRequestRemoveLocal,
     translation: isActive ? translation : undefined,
@@ -1147,6 +1166,7 @@ function ExpandedCard({
     tags,
     onToggleTag,
     onOpenTagPicker,
+    onCreateRule,
     onDelete,
     onRequestRemoveLocal,
     isActive,
@@ -1265,6 +1285,7 @@ function ExpandedCard({
         }}
         setImageDetailsSlot={setImageDetailsSlot}
         hideAttachmentButton={attachmentPosition === 'top'}
+        compactResponse
         trailingActions={(
           <>
             <IconButton
@@ -1429,12 +1450,14 @@ function ExpandedCard({
         <AttachmentList mode={attachmentDisplay} position="bottom" client={client} emailId={summary.id} attachments={email.attachments} />
       )}
 
-      <CardQuickReplyBar
-        variant={isLastExpanded ? 'pills' : 'icons'}
-        recipientCount={recipientCount}
-        onRespond={onRespond}
-        editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
-      />
+      {showQuickReplyBar && (
+        <CardQuickReplyBar
+          variant={isLastExpanded ? 'pills' : 'icons'}
+          recipientCount={recipientCount}
+          onRespond={onRespond}
+          editAsNew={isSentLikeEmail(summary, folders, isOwnSender)}
+        />
+      )}
     </article>
   )
 }

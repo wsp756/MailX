@@ -61,7 +61,7 @@ use std::sync::{Arc, Mutex};
 
 use mailx_core::{
     NewMail, NotificationAction, NotificationSettings, NotificationSound, OutboxChanged,
-    OutboxState, PlannerReminderDue, SnoozeDue, SupportedLocale,
+    OutboxState, SnoozeDue, SupportedLocale,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
@@ -128,41 +128,6 @@ impl AccountNotifications {
         drop(removed);
         true
     }
-}
-
-/// Number of sender/subject lines kept in a folded new-mail digest.
-const DIGEST_LINES: usize = 2;
-
-/// A folded new-mail summary: the account as title, at most two
-/// "sender: subject" lines, then a "and N more" line. Used when arrivals that
-/// came in separately are coalesced into one native notification.
-pub(crate) fn new_mail_digest(mail: &NewMail, locale: SupportedLocale) -> (String, String) {
-    let title = mail.account_name.clone();
-    if mail.messages.is_empty() {
-        return (title, locale.new_mail(mail.count));
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for message in mail.messages.iter().take(DIGEST_LINES) {
-        let sender = message
-            .from
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .unwrap_or(&message.from.address);
-        let subject = message.subject.trim();
-        let subject = if subject.is_empty() {
-            locale.no_subject()
-        } else {
-            subject.to_owned()
-        };
-        lines.push(format!("{sender}: {subject}"));
-    }
-    let hidden = mail.count.saturating_sub(DIGEST_LINES as u32);
-    if hidden > 0 {
-        lines.push(locale.more_messages(hidden));
-    }
-    (title, lines.join("\n"))
 }
 
 /// Everything needed to show one notification, decided without side effects.
@@ -328,31 +293,6 @@ pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountN
         };
         let account_id = shown.account_id.clone();
         accounts.deliver(&account_id, || Some(shown), |shown| show(&app, shown));
-    });
-}
-
-/// A planner alarm fired. It has no email target: clicking it just brings
-/// MailX forward so the user can see the event or to-do.
-pub(crate) fn planner_reminder(app: &AppHandle, due: PlannerReminderDue) {
-    let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(state) = app.try_state::<crate::state::DesktopState>() else {
-            return;
-        };
-        let Some((settings, locale)) = state.notification_settings() else {
-            return;
-        };
-        if !settings.enabled || (window_in_front(&app) && !settings.when_focused) {
-            return;
-        }
-        let (system_sound, own_sound) = sounds_for(settings.sound);
-        let title = locale.planner_reminder_title();
-        let body = locale.planner_reminder_body(due.kind.as_str() == "event", &due.title);
-        if present(&app, title, body, system_sound, None)
-            && let Some(sound) = own_sound
-        {
-            sounds::play(sound);
-        }
     });
 }
 

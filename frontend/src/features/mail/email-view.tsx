@@ -63,6 +63,7 @@ import type { VerificationCodes } from './use-verification-codes'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import { useBodyEnvironment } from './use-body-environment'
 import { CardQuickReplyBar, MessageCardHeader, MessageCardSurface, ReaderStatusBand } from './reader-card-parts'
+import { useSettings } from '@/features/settings/settings-queries'
 
 export function RemoveLocalCopyDialog({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (open: boolean) => void; onConfirm: () => void }) {
   return (
@@ -158,6 +159,9 @@ export type EmailViewProps = {
   onToggleTag?: (email: EmailSummary, tagId: string, attach: boolean) => Promise<void>
   onCreateAndApplyTag?: (email: EmailSummary, name: string, color: string) => Promise<void>
   onSelectTag?: (tagId: string) => void
+  onCreateRule?: (email: EmailSummary) => void
+  /** Switches from Single view to Conversation view when the message belongs to a multi-message thread. */
+  onViewConversation?: () => void
 }
 
 /** Runs the dates and to-dos hook on its own, so a failure there only takes that add-on away. */
@@ -219,6 +223,8 @@ export function EmailView({
   onToggleTag,
   onCreateAndApplyTag,
   onSelectTag,
+  onCreateRule,
+  onViewConversation,
 }: EmailViewProps) {
   useTranslation()
   const [confirmingRemoveTarget, setConfirmingRemoveTarget] = useState<EmailSummary | null>(null)
@@ -272,6 +278,7 @@ export function EmailView({
       tags,
       onToggleTag: onToggleTag ? (target, tagId, attach) => { void onToggleTag(target, tagId, attach) } : undefined,
       onOpenTagPicker: tags && onToggleTag && onCreateAndApplyTag ? () => setTagDialogTarget(displaySummary) : undefined,
+      onCreateRule,
       onDelete,
       onRemoveLocal: onRemoveLocal ? () => setConfirmingRemoveTarget(displaySummary) : undefined,
       translation,
@@ -293,6 +300,7 @@ export function EmailView({
     tags,
     onToggleTag,
     onCreateAndApplyTag,
+    onCreateRule,
     onDelete,
     onRemoveLocal,
     translation,
@@ -349,6 +357,7 @@ export function EmailView({
             tagBusy={tagBusy}
             onToggleTag={onToggleTag}
             onSelectTag={onSelectTag}
+            onViewConversation={onViewConversation}
           />
         </BodyMenuActionsContext.Provider>
       )
@@ -406,6 +415,7 @@ export function EmailView({
             tagBusy={tagBusy}
             onToggleTag={onToggleTag}
             onCreateAndApplyTag={onCreateAndApplyTag}
+            onCreateRule={onCreateRule}
             translation={translation}
             aiSummary={aiSummary}
             actionItems={externalActionItems !== undefined ? (externalActionItems ?? undefined) : (actionItems ?? undefined)}
@@ -503,6 +513,7 @@ type CardContentProps = Pick<
   | 'tagBusy'
   | 'onToggleTag'
   | 'onSelectTag'
+  | 'onViewConversation'
 > & {
   summary: EmailSummary
   email: EmailDetail | null
@@ -536,7 +547,14 @@ function EmailCardContent({
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const [imageDetailsSlot, setImageDetailsSlot] = useState<HTMLSpanElement | null>(null)
   const report = reportFailureTo(props.client)
+  const settings = useSettings(props.client)
+  const showQuickReplyBar = settings.data?.settings.mail.quickReplyBar ?? true
   const senderBlocked = isSenderBlockedSafe(summary, props.addressActions)
+  // A skeleton that showed while the message was being read hands over to the
+  // body, which then shows its own at once instead of a blank gap first.
+  const detailSkeletonShown = useDelayedFlag(!email && loading, 150, 0)
+  const [skeletonShownFor, setSkeletonShownFor] = useState<string | null>(null)
+  if (detailSkeletonShown && skeletonShownFor !== summary.id) setSkeletonShownFor(summary.id)
   const attachments = email?.attachments ?? []
   const recipientCount = email ? email.to.length + email.cc.length : summary.to.total
   // Decrypts in memory when the message is OpenPGP-encrypted; ordinary mail never asks.
@@ -618,6 +636,7 @@ function EmailCardContent({
               attachmentsOverride={decrypted ? toOpenPgpAttachmentSummaries(decrypted) : undefined}
               saveOneAttachment={decrypted ? (attachment, options) => props.client.saveOpenPgpAttachment(summary.id, Number(attachment.id), options) : undefined}
               hideAttachmentButton={props.attachmentPosition === 'top'}
+              onViewConversation={props.onViewConversation}
             />
 
             {props.attachmentPosition === 'top' && !decrypted && attachments.some((attachment) => !attachment.isInline) && (
@@ -669,6 +688,7 @@ function EmailCardContent({
                       senderBlocked={senderBlocked}
                       forceLight={forceLight}
                       onMailto={props.onMailto}
+                      skeletonShown={skeletonShownFor === summary.id}
                     />
                   )
                   // A failing panel falls back to the original, still-encrypted body.
@@ -697,12 +717,14 @@ function EmailCardContent({
               <AttachmentList key={summary.id} mode={props.attachmentDisplay} position="bottom" client={props.client} emailId={summary.id} attachments={attachments} />
             )}
 
-            <CardQuickReplyBar
-              variant="pills"
-              recipientCount={recipientCount}
-              onRespond={onRespond}
-              editAsNew={editAsNew}
-            />
+            {showQuickReplyBar && (
+              <CardQuickReplyBar
+                variant="pills"
+                recipientCount={recipientCount}
+                onRespond={onRespond}
+                editAsNew={editAsNew}
+              />
+            )}
           </MessageCardSurface>
         </article>
       </div>
@@ -722,6 +744,7 @@ function Body({
   senderBlocked = false,
   forceLight = false,
   onMailto,
+  skeletonShown = false,
 }: {
   email: EmailDetail
   providerId?: string | null
@@ -734,6 +757,8 @@ function Body({
   senderBlocked?: boolean
   forceLight?: boolean
   onMailto?: (mailtoUrl: string) => void
+  /** A skeleton already showed for this message while it was being read. */
+  skeletonShown?: boolean
 }) {
   useTranslation()
   const { body, summary, bodyFailure } = email
@@ -781,7 +806,7 @@ function Body({
           forceBlockRemoteImages={senderBlocked}
           forceLight={forceLight}
           autoHeight
-          immediateSkeleton={skeletonHandoffId === summary.id}
+          immediateSkeleton={skeletonHandoffId === summary.id || skeletonShown}
           onDocumentActions={actionItems?.setL1Items}
           onActionItemClick={actionItems?.openItem}
           onMailto={onMailto}

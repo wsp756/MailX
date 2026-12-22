@@ -167,7 +167,7 @@ fn github_cli_hostname(api_url: &str) -> String {
 
 pub struct CloudSyncManager {
     data_dir: PathBuf,
-    service: Arc<Mutex<AccountService>>,
+    service: std::sync::Weak<Mutex<AccountService>>,
     settings: Arc<RwLock<Arc<SettingsStore>>>,
     secrets: Arc<dyn SecretStore>,
     events: Events,
@@ -182,7 +182,7 @@ pub struct CloudSyncManager {
 impl CloudSyncManager {
     pub(crate) fn new(
         data_dir: &Path,
-        service: Arc<Mutex<AccountService>>,
+        service: &Arc<Mutex<AccountService>>,
         settings: Arc<RwLock<Arc<SettingsStore>>>,
         secrets: Arc<dyn SecretStore>,
         events: Events,
@@ -191,7 +191,7 @@ impl CloudSyncManager {
     ) -> Arc<Self> {
         let manager = Arc::new(Self {
             data_dir: data_dir.to_owned(),
-            service,
+            service: Arc::downgrade(service),
             settings,
             secrets,
             events,
@@ -246,10 +246,19 @@ impl CloudSyncManager {
         self.settings.read().expect("settings lock").clone()
     }
 
+    fn upgrade_service(&self) -> Result<Arc<Mutex<AccountService>>, AppError> {
+        self.service
+            .upgrade()
+            .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))
+    }
+
     pub(crate) fn notify_local_dirty(&self, kind: &str, record_id: &str, deleted: bool) {
         let now_ms = now_utc_ms();
         let auto_sync_ready = {
-            let svc = lock_service(&self.service);
+            let Some(service) = self.service.upgrade() else {
+                return;
+            };
+            let svc = lock_service(&service);
             let state = svc.storage().load_e2ee_sync_state().ok().flatten();
             let Some(st) = state else {
                 return;
@@ -319,7 +328,10 @@ impl CloudSyncManager {
 
     pub(crate) async fn flush_on_exit(&self, budget: Duration) {
         let should_flush = {
-            let svc = lock_service(&self.service);
+            let Some(service) = self.service.upgrade() else {
+                return;
+            };
+            let svc = lock_service(&service);
             let ready = svc
                 .storage()
                 .load_e2ee_sync_state()
@@ -1100,7 +1112,8 @@ impl CloudSyncManager {
 
     pub fn status(&self) -> Result<E2eeSyncStatus, AppError> {
         let (state_row, pending_changes, needing_oauth, needing_security) = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let st = svc.storage().load_e2ee_sync_state()?;
             let dirty = if st.is_some() {
                 svc.storage().count_e2ee_dirty_records()?
@@ -1222,7 +1235,8 @@ impl CloudSyncManager {
     pub fn save_config(&self, input: E2eeSyncConfigInput) -> Result<E2eeSyncStatus, AppError> {
         input.route.validate("e2eeSync.route")?;
         let previous = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
 
@@ -1290,7 +1304,8 @@ impl CloudSyncManager {
         self.config_epoch.fetch_add(1, Ordering::SeqCst);
 
         {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let mut row = svc.storage().ensure_e2ee_sync_state()?;
             row.config = StoredSyncConfig {
                 backend: next_backend,
@@ -1349,7 +1364,8 @@ impl CloudSyncManager {
     ) -> Result<E2eeConnectionTestResult, AppError> {
         input.route.validate("e2eeSync.route")?;
         let previous = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let (backend, secret_update) =
@@ -1537,7 +1553,8 @@ impl CloudSyncManager {
 
         let _guard = self.sync_lock.lock().await;
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -1576,7 +1593,8 @@ impl CloudSyncManager {
 
                 if let Some(old_vid) = state_row.vault_id.as_deref() {
                     let _ = self.secrets.delete(&dek_secret_key(old_vid));
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     svc.storage().reset_e2ee_vault_tracking()?;
                 }
 
@@ -1588,7 +1606,8 @@ impl CloudSyncManager {
                     &SecretValue::new(dek.to_secret_string().to_string()),
                 )?;
                 {
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     let mut row = svc.storage().ensure_e2ee_sync_state()?;
                     row.vault_id = Some(vault_id);
                     svc.storage().save_e2ee_sync_state(&row)?;
@@ -1634,7 +1653,8 @@ impl CloudSyncManager {
                 );
 
                 let has_local_accounts = {
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     !svc.storage().export_synced_accounts()?.is_empty()
                 };
 
@@ -1642,7 +1662,8 @@ impl CloudSyncManager {
                 // return a Dry-Run preview so the user can choose Merge / PreferRemote / PreferLocal.
                 if !already_bound_same_vault && has_local_accounts && req.confirm_merge.is_none() {
                     let preview = {
-                        let svc = lock_service(&self.service);
+                        let service = self.upgrade_service()?;
+                        let svc = lock_service(&service);
                         preview_remote_document(&svc, &doc, &dek, stale_warning)?
                     };
                     return Ok(E2eeSetupOrUnlockOutcome::NeedsMergeConfirmation { preview });
@@ -1651,7 +1672,8 @@ impl CloudSyncManager {
                 // Write local safety snapshot before first merge using the unlocked vault's
                 // existing key slots (zero redundant Argon2id KDF cost).
                 if !already_bound_same_vault && has_local_accounts {
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     let settings = self.settings_store();
                     let _ = write_local_safety_snapshot_with_vault_slots(
                         &svc,
@@ -1669,7 +1691,8 @@ impl CloudSyncManager {
                     &SecretValue::new(dek.to_secret_string().to_string()),
                 )?;
                 {
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     let mut row = svc.storage().ensure_e2ee_sync_state()?;
                     if !already_bound_same_vault {
                         if let Some(old_vid) = row.vault_id.take() {
@@ -1706,7 +1729,8 @@ impl CloudSyncManager {
         key_slots: Vec<crypto::KeySlot>,
     ) -> Result<(), AppError> {
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -1723,7 +1747,8 @@ impl CloudSyncManager {
         let settings = self.settings_store();
         let no_aliases = BTreeMap::new();
         let collected = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             collect_local_records(
                 &svc,
                 &settings,
@@ -1871,7 +1896,8 @@ impl CloudSyncManager {
             .map_err(|_| AppError::new(ErrorCode::SyncRecoveryKeyInvalid))?;
 
         let (already_bound, bound_elsewhere, has_local_accounts) = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let vault_id = svc.storage().ensure_e2ee_sync_state()?.vault_id;
             let bound = vault_id.as_deref() == Some(doc.vault_id.as_str());
             (
@@ -1894,7 +1920,8 @@ impl CloudSyncManager {
             &SecretValue::new(dek.to_secret_string().to_string()),
         )?;
         if !already_bound {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let mut row = svc.storage().ensure_e2ee_sync_state()?;
             row.config.account_id_aliases.clear();
             row.config.profiles_projection = None;
@@ -1923,7 +1950,8 @@ impl CloudSyncManager {
         &self,
     ) -> Result<(Box<dyn SyncTransport>, transport::RemoteDocument), AppError> {
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -1958,7 +1986,8 @@ impl CloudSyncManager {
         new_passphrase: &str,
     ) -> Result<(RepackedDocument, transport::PutOutcome), AppError> {
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let new_slot = wrap_dek_with_passphrase(
@@ -2023,7 +2052,8 @@ impl CloudSyncManager {
         repacked: RepackedDocument,
         put_outcome: transport::PutOutcome,
     ) -> Result<(), AppError> {
-        let svc = lock_service(&self.service);
+        let service = self.upgrade_service()?;
+        let svc = lock_service(&service);
         let mut row = svc.storage().ensure_e2ee_sync_state()?;
         if let Some(etag) = put_outcome.etag {
             row.last_remote_etag = Some(etag);
@@ -2043,7 +2073,8 @@ impl CloudSyncManager {
     pub fn lock(&self) -> Result<E2eeSyncStatus, AppError> {
         self.config_epoch.fetch_add(1, Ordering::SeqCst);
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         if let Some(vid) = state_row.vault_id.as_deref() {
@@ -2057,7 +2088,8 @@ impl CloudSyncManager {
     pub fn disconnect(&self) -> Result<E2eeSyncStatus, AppError> {
         self.config_epoch.fetch_add(1, Ordering::SeqCst);
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         if let Some(vid) = state_row.vault_id.as_deref() {
@@ -2067,7 +2099,8 @@ impl CloudSyncManager {
         let _ = self.secrets.delete(SYNC_ROUTE_PROXY_PASSWORD_SECRET);
 
         {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let mut row = svc.storage().ensure_e2ee_sync_state()?;
             row.vault_id = None;
             row.config.backend = None;
@@ -2115,7 +2148,8 @@ impl CloudSyncManager {
         }
         let _guard = self.sync_lock.lock().await;
         let mut state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -2154,7 +2188,8 @@ impl CloudSyncManager {
 
             let settings = self.settings_store();
             {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 let _ = write_local_safety_snapshot_with_vault_slots(
                     &svc,
                     &settings,
@@ -2213,7 +2248,8 @@ impl CloudSyncManager {
                 }
             }
 
-            let mut svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let mut svc = lock_service(&service);
             let report = apply_remote_winners(
                 &mut svc,
                 &settings,
@@ -2366,10 +2402,10 @@ impl CloudSyncManager {
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
-                for contact in svc.storage().export_synced_contacts()? {
-                    let key = format!("{}:{}", record_kinds::CONTACT, contact.id);
+                for mail_rule in svc.storage().export_synced_mail_rules()? {
+                    let key = format!("{}:{}", record_kinds::MAIL_RULE, mail_rule.id);
                     if !is_live_in_remote(&key) {
-                        svc.storage().delete_synced_contact(&contact.id)?;
+                        svc.storage().delete_synced_mail_rule(&mail_rule.id)?;
                         svc.storage().delete_e2ee_sync_record(&key)?;
                     }
                 }
@@ -2446,7 +2482,8 @@ impl CloudSyncManager {
     pub async fn clear_remote_secrets(&self) -> Result<E2eeSyncStatus, AppError> {
         let _guard = self.sync_lock.lock().await;
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -2535,7 +2572,8 @@ impl CloudSyncManager {
                 .put_document(bytes, condition)
                 .await
                 .map_err(|e| e.to_app_error())?;
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let mut row = svc.storage().ensure_e2ee_sync_state()?;
             row.config.categories.secrets = false;
             row.last_hlc = clock.encode();
@@ -2566,7 +2604,8 @@ impl CloudSyncManager {
         } else {
             // Even when no live remote secrets existed, still turn off local
             // `categories.secrets` and clear any queued secret dirty flags.
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             let mut row = svc.storage().ensure_e2ee_sync_state()?;
             row.config.categories.secrets = false;
             svc.storage().save_e2ee_sync_state(&row)?;
@@ -2590,7 +2629,10 @@ impl CloudSyncManager {
 
     async fn run_scheduled_sync(&self, kind: SyncRunKind) -> SyncRunOutcome {
         let ready = {
-            let svc = lock_service(&self.service);
+            let Some(service) = self.service.upgrade() else {
+                return SyncRunOutcome::Skipped;
+            };
+            let svc = lock_service(&service);
             svc.storage()
                 .load_e2ee_sync_state()
                 .ok()
@@ -2647,7 +2689,8 @@ impl CloudSyncManager {
     ) -> Result<(), AppError> {
         let epoch_start = self.config_epoch.load(Ordering::SeqCst);
         let state_row = {
-            let svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let svc = lock_service(&service);
             svc.storage().ensure_e2ee_sync_state()?
         };
         let backend = state_row
@@ -2668,7 +2711,8 @@ impl CloudSyncManager {
         // Lightweight probe fast-path: if no local dirty changes and remote ETag/updated_at unchanged, skip download!
         if !force_pull {
             let dirty = {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 svc.storage().count_e2ee_dirty_records()?
             };
             if dirty == 0 {
@@ -2751,7 +2795,8 @@ impl CloudSyncManager {
                 return Err(AppError::new(ErrorCode::SyncLocked));
             }
             let mut state_row = {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 svc.storage().ensure_e2ee_sync_state()?
             };
             let remote_raw = transport
@@ -2786,7 +2831,8 @@ impl CloudSyncManager {
                 .as_ref()
                 .and_then(|doc| doc.records.get(record_kinds::PROFILES_KEY));
             let (mut collected, local_passthrough) = {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 let c = collect_local_records(
                     &svc,
                     &settings,
@@ -2950,7 +2996,8 @@ impl CloudSyncManager {
             let mut applied_keys = std::collections::HashSet::new();
             let mut recollect_needed = false;
             if !merge_out.remote_winners.is_empty() {
-                let mut svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let mut svc = lock_service(&service);
                 let report = apply_remote_winners(
                     &mut svc,
                     &settings,
@@ -2976,7 +3023,8 @@ impl CloudSyncManager {
             // superseded duplicate ID, re-collect and re-merge against the remote
             // document so the pushed snapshot carries the merged fields and tombstones.
             if recollect_needed {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 collected = collect_local_records(
                     &svc,
                     &settings,
@@ -3017,7 +3065,8 @@ impl CloudSyncManager {
 
             // Save passthrough records for forward compatibility.
             {
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 svc.storage()
                     .replace_e2ee_passthrough(&merge_out.passthrough_records)?;
             }
@@ -3033,7 +3082,8 @@ impl CloudSyncManager {
                     .filter(|slots| !slots.is_empty())
                 else {
                     let _ = self.secrets.delete(&dek_secret_key(vault_id));
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     let mut row = svc.storage().ensure_e2ee_sync_state()?;
                     row.vault_id = None;
                     row.config.profiles_projection = None;
@@ -3116,7 +3166,8 @@ impl CloudSyncManager {
                     return Err(AppError::new(ErrorCode::SyncLocked));
                 }
                 // No push needed; update local watermarks & clear dirty flags.
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 let mut row = svc.storage().ensure_e2ee_sync_state()?;
                 row.last_hlc = next_hlc.encode();
                 row.last_synced_hlc = Some(next_hlc.encode());
@@ -3164,7 +3215,10 @@ impl CloudSyncManager {
         dek: &VaultDek,
         vault_id: &str,
     ) {
-        let svc = lock_service(&self.service);
+        let Some(service) = self.service.upgrade() else {
+            return;
+        };
+        let svc = lock_service(&service);
         let Ok(local_accounts) = svc.storage().export_synced_accounts() else {
             return;
         };
@@ -3289,7 +3343,8 @@ impl CloudSyncManager {
         if transport.supports_external_blobs() {
             for (blob_id, raw) in blobs {
                 let already_present = {
-                    let svc = lock_service(&self.service);
+                    let service = self.upgrade_service()?;
+                    let svc = lock_service(&service);
                     svc.storage()
                         .is_e2ee_blob_remote_present(blob_id)
                         .unwrap_or(false)
@@ -3303,7 +3358,8 @@ impl CloudSyncManager {
                     .put_blob(blob_id, encrypted)
                     .await
                     .map_err(|e| e.to_app_error())?;
-                let svc = lock_service(&self.service);
+                let service = self.upgrade_service()?;
+                let svc = lock_service(&service);
                 let _ = svc
                     .storage()
                     .mark_e2ee_blob_remote_present(blob_id, blob_id);
@@ -3343,7 +3399,8 @@ impl CloudSyncManager {
         skipped_attachments_count: u32,
         remote_meta: StoredRemoteMeta,
     ) -> Result<(), AppError> {
-        let svc = lock_service(&self.service);
+        let service = self.upgrade_service()?;
+        let svc = lock_service(&service);
         let mut row = svc.storage().ensure_e2ee_sync_state()?;
         row.last_hlc = next_hlc.encode();
         row.last_synced_hlc = Some(next_hlc.encode());
@@ -3415,7 +3472,8 @@ impl CloudSyncManager {
         passphrase: &SecretValue,
         include_secrets: bool,
     ) -> Result<Vec<u8>, AppError> {
-        let svc = lock_service(&self.service);
+        let service = self.upgrade_service()?;
+        let svc = lock_service(&service);
         let settings = self.settings_store();
         export_backup_bytes(
             &svc,
@@ -3435,7 +3493,8 @@ impl CloudSyncManager {
         recovery_key: Option<&SecretValue>,
     ) -> Result<model::E2eeMergePreview, AppError> {
         let (unlock, _) = backup_unlock(passphrase, recovery_key)?;
-        let svc = lock_service(&self.service);
+        let service = self.upgrade_service()?;
+        let svc = lock_service(&service);
         preview_backup_bytes(&svc, bytes, unlock)
     }
 
@@ -3449,7 +3508,8 @@ impl CloudSyncManager {
         let (unlock, snapshot_passphrase) = backup_unlock(passphrase, recovery_key)?;
         let settings = self.settings_store();
         let (outcome, settings_rev, affected) = {
-            let mut svc = lock_service(&self.service);
+            let service = self.upgrade_service()?;
+            let mut svc = lock_service(&service);
             import_backup_bytes(
                 &mut svc,
                 &settings,
@@ -3974,79 +4034,6 @@ mod integration_tests {
             }
             other => panic!("unexpected auth summary: {other:?}"),
         }
-    }
-
-    #[test]
-    fn backup_roundtrip_restores_address_book_contacts_and_groups() {
-        let src_dir = TempDir::new().unwrap();
-        let src_secrets = Arc::new(MemorySecrets::default());
-        let mut src_svc = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
-        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
-        let account = src_svc
-            .create(make_imap_account_request(
-                "contacts@example.test",
-                TlsMode::Implicit,
-            ))
-            .unwrap();
-        let contact = src_svc
-            .create_mail_contact(&crate::mail::CreateMailContactRequest {
-                account_id: account.id.clone(),
-                fields: crate::mail::MailContactFields {
-                    name: "Alice Contact".into(),
-                    email: "alice@example.test".into(),
-                    phone: "12345".into(),
-                    address: "Shanghai".into(),
-                    group_name: "Friends".into(),
-                    group_names: vec!["Friends".into(), "Work".into()],
-                    company: "Example".into(),
-                    department: "R&D".into(),
-                    position: "Engineer".into(),
-                    role: "Reviewer".into(),
-                    notes: "Met at conference".into(),
-                },
-            })
-            .unwrap();
-
-        let backup = export_backup_bytes(
-            &src_svc,
-            &src_settings,
-            &*src_secrets,
-            "contacts-pass",
-            false,
-            E2eeDocumentSource::ManualBackup,
-            Some(KdfParams::generate_fast_for_test().unwrap()),
-        )
-        .unwrap();
-
-        let dst_dir = TempDir::new().unwrap();
-        let dst_secrets = Arc::new(MemorySecrets::default());
-        let mut dst_svc = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
-        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
-        let preview =
-            preview_backup_bytes(&dst_svc, &backup, VaultUnlock::Passphrase("contacts-pass"))
-                .unwrap();
-        assert_eq!(preview.remote_contact_count, 1);
-
-        let (outcome, _, _) = import_backup_bytes(
-            &mut dst_svc,
-            &dst_settings,
-            &*dst_secrets,
-            dst_dir.path(),
-            &backup,
-            VaultUnlock::Passphrase("contacts-pass"),
-            "contacts-pass",
-            E2eeMergeStrategy::Merge,
-        )
-        .unwrap();
-        assert!(outcome.applied_records >= 3);
-
-        let restored = dst_svc.list_mail_contacts(&account.id).unwrap();
-        assert_eq!(restored.len(), 1);
-        assert_eq!(restored[0].id, contact.id);
-        assert_eq!(restored[0].name, "Alice Contact");
-        assert_eq!(restored[0].email, "alice@example.test");
-        assert_eq!(restored[0].group_names, vec!["Friends", "Work"]);
-        assert_eq!(restored[0].notes, "Met at conference");
     }
 
     #[test]
@@ -5109,7 +5096,8 @@ mod integration_tests {
             );
             {
                 let sync_mgr = core.e2ee_sync();
-                let svc = lock_service(&sync_mgr.service);
+                let service = sync_mgr.service.upgrade().unwrap();
+                let svc = lock_service(&service);
                 svc.storage()
                     .mark_e2ee_blob_remote_present("blob-1", "blob-1")
                     .unwrap();
@@ -5150,7 +5138,8 @@ mod integration_tests {
             );
             {
                 let sync_mgr = core.e2ee_sync();
-                let svc = lock_service(&sync_mgr.service);
+                let service = sync_mgr.service.upgrade().unwrap();
+                let svc = lock_service(&service);
                 assert!(!svc.storage().is_e2ee_blob_remote_present("blob-1").unwrap());
                 assert!(svc.storage().list_e2ee_sync_records().unwrap().is_empty());
             }
@@ -5176,7 +5165,8 @@ mod integration_tests {
                 .unwrap();
             {
                 let sync_mgr = core.e2ee_sync();
-                let svc = lock_service(&sync_mgr.service);
+                let service = sync_mgr.service.upgrade().unwrap();
+                let svc = lock_service(&service);
                 svc.storage()
                     .mark_e2ee_blob_remote_present("blob-2", "blob-2")
                     .unwrap();
@@ -5213,7 +5203,8 @@ mod integration_tests {
             assert_eq!(switched.phase, E2eeSyncPhase::Locked);
             {
                 let sync_mgr = core.e2ee_sync();
-                let svc = lock_service(&sync_mgr.service);
+                let service = sync_mgr.service.upgrade().unwrap();
+                let svc = lock_service(&service);
                 assert!(!svc.storage().is_e2ee_blob_remote_present("blob-2").unwrap());
                 assert!(svc.storage().list_e2ee_sync_records().unwrap().is_empty());
             }
@@ -5866,140 +5857,6 @@ mod integration_tests {
             .unwrap();
         let seen = requested_hosts.lock().unwrap().clone();
         assert_eq!(seen, vec!["github.com".to_owned()]);
-    }
-
-    #[test]
-    fn planner_items_roundtrip_through_cloud_sync_including_tombstones() {
-        use crate::mail::{CreatePlannerItemRequest, PlannerKind};
-
-        let src_dir = TempDir::new().unwrap();
-        let src_secrets = Arc::new(MemorySecrets::default());
-        let mut src = AccountService::open(src_dir.path(), src_secrets.clone()).unwrap();
-        let src_settings = SettingsStore::open(src_dir.path()).unwrap();
-        let account = src
-            .create(make_imap_account_request(
-                "planner-sync@example.test",
-                TlsMode::Implicit,
-            ))
-            .unwrap();
-        let item = src
-            .storage_mut()
-            .create_planner_item(&CreatePlannerItemRequest {
-                kind: PlannerKind::Task,
-                title: "同步待办".into(),
-                start_at: Some("2026-12-22T09:00:00Z".into()),
-                end_at: None,
-                all_day: false,
-                remind_at: None,
-                location: None,
-                url: None,
-                notes: Some("来自云端同步".into()),
-                matched_text: Some("please schedule a demo".into()),
-                email_id: Some("mail-1".into()),
-                account_id: Some(account.id.clone()),
-            })
-            .unwrap();
-
-        let dek = VaultDek::generate().unwrap();
-        let vault_id = "planner-sync-vault";
-        let categories = crate::e2ee_sync::model::E2eeSyncCategories {
-            accounts: true,
-            secrets: false,
-            compose_assets: false,
-            organize: true,
-            preferences: false,
-            network_routes: false,
-        };
-        // Both sides hand over local -> vault aliases; apply builds the reverse map.
-        let collect_aliases = BTreeMap::from([(account.id.clone(), "vault-account-1".to_owned())]);
-        let collected = collect_local_records(
-            &src,
-            &src_settings,
-            &*src_secrets,
-            &dek,
-            vault_id,
-            &categories,
-            &collect_aliases,
-            now_utc_ms(),
-            ProfileTransfer::Cloud(None),
-        )
-        .unwrap();
-        let key = format!("{}:{}", record_kinds::PLANNER_ITEM, item.id);
-        let record = collected
-            .records
-            .get(&key)
-            .expect("planner item must be collected")
-            .clone();
-        assert_eq!(record.kind, record_kinds::PLANNER_ITEM);
-
-        let dst_dir = TempDir::new().unwrap();
-        let dst_secrets = Arc::new(MemorySecrets::default());
-        let mut dst = AccountService::open(dst_dir.path(), dst_secrets.clone()).unwrap();
-        let dst_settings = SettingsStore::open(dst_dir.path()).unwrap();
-        let dst_account = dst
-            .create(make_imap_account_request(
-                "other-device@example.test",
-                TlsMode::Implicit,
-            ))
-            .unwrap();
-        let apply_aliases =
-            BTreeMap::from([(dst_account.id.clone(), "vault-account-1".to_owned())]);
-        apply_remote_winners(
-            &mut dst,
-            &dst_settings,
-            &*dst_secrets,
-            &dek,
-            vault_id,
-            &[(key.clone(), record)],
-            &BTreeMap::new(),
-            &categories,
-            &apply_aliases,
-            ProfileTransfer::Cloud(None),
-        )
-        .unwrap();
-        let applied = dst.storage().list_planner_items().unwrap();
-        assert_eq!(applied.len(), 1);
-        assert_eq!(applied[0].title, "同步待办");
-        assert_eq!(applied[0].email_id.as_deref(), Some("mail-1"));
-        assert_eq!(
-            applied[0].account_id.as_deref(),
-            Some(dst_account.id.as_str())
-        );
-
-        // A local deletion marks the record dirty and publishes a tombstone
-        // that removes the item on the other device.
-        src.storage_mut().delete_planner_item(&item.id).unwrap();
-        src.storage()
-            .mark_e2ee_record_dirty(record_kinds::PLANNER_ITEM, &item.id, true, now_utc_ms())
-            .unwrap();
-        let after_delete = collect_local_records(
-            &src,
-            &src_settings,
-            &*src_secrets,
-            &dek,
-            vault_id,
-            &categories,
-            &collect_aliases,
-            now_utc_ms(),
-            ProfileTransfer::Cloud(None),
-        )
-        .unwrap();
-        let tombstone = after_delete.records.get(&key).expect("tombstone").clone();
-        assert!(tombstone.deleted);
-        apply_remote_winners(
-            &mut dst,
-            &dst_settings,
-            &*dst_secrets,
-            &dek,
-            vault_id,
-            &[(key, tombstone)],
-            &BTreeMap::new(),
-            &categories,
-            &apply_aliases,
-            ProfileTransfer::Cloud(None),
-        )
-        .unwrap();
-        assert!(dst.storage().list_planner_items().unwrap().is_empty());
     }
 
     #[test]

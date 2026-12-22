@@ -172,7 +172,7 @@ impl AccountService {
         scope: &OverviewScope<'_>,
         after: &str,
         limit: u32,
-    ) -> Result<Vec<(EmailSummary, Vec<String>)>, AppError> {
+    ) -> Result<Vec<(EmailSummary, Vec<crate::mail::AttachmentSummary>)>, AppError> {
         self.storage.overview_attachments(scope, after, limit)
     }
 
@@ -259,6 +259,44 @@ impl AccountService {
 
     pub(crate) fn overview_own_addresses(&self) -> Result<Vec<String>, AppError> {
         self.storage.overview_own_addresses()
+    }
+
+    pub(crate) fn overview_snoozes(
+        &self,
+        scope: &OverviewScope<'_>,
+        today_end: &str,
+        limit: u32,
+    ) -> Result<crate::storage::messages::SnoozeOverviewRows, AppError> {
+        self.storage.overview_snoozes(scope, today_end, limit)
+    }
+
+    pub(crate) fn overview_action_items(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        today_start_dt: chrono::DateTime<chrono::Utc>,
+        today_end_dt: chrono::DateTime<chrono::Utc>,
+        upcoming_end_dt: chrono::DateTime<chrono::Utc>,
+        limit: usize,
+    ) -> Result<Vec<(EmailSummary, crate::mail::action_items::DetectedActionItem)>, AppError> {
+        self.storage.overview_action_items(
+            scope,
+            since_14d,
+            today_start_dt,
+            today_end_dt,
+            upcoming_end_dt,
+            limit,
+        )
+    }
+
+    pub(crate) fn overview_awaiting_replies(
+        &self,
+        scope: &OverviewScope<'_>,
+        since_14d: &str,
+        limit: u32,
+    ) -> Result<Vec<(EmailSummary, Option<String>)>, AppError> {
+        self.storage
+            .overview_awaiting_replies(scope, since_14d, limit)
     }
 
     /// The first [`MAX_SELECTION`] messages `list_emails` would show for the
@@ -603,6 +641,17 @@ fn validate_query(query: &EmailListQuery) -> Result<ValidatedEmailQuery, AppErro
         "fromSenderName",
     )?
     .map(|(_, key)| key);
+    if let Some(subject) = &mut query.exact_subject {
+        let trimmed = subject.trim_matches(' ');
+        if query.from_address.is_none()
+            || trimmed.trim().is_empty()
+            || trimmed.chars().count() > 998
+            || trimmed.chars().any(char::is_control)
+        {
+            return Err(AppError::validation("exactSubject"));
+        }
+        *subject = trimmed.to_owned();
+    }
     if query.from_sender_name.is_some() && query.from_address.is_none() {
         return Err(AppError::validation("fromSenderName"));
     }
@@ -720,6 +769,98 @@ impl AccountService {
         self.storage.reorder_mail_tags(tag_ids)
     }
 
+    pub fn list_mail_rules(&self) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        self.storage.list_mail_rules()
+    }
+
+    pub fn upsert_mail_rule(
+        &mut self,
+        request: &crate::mail::UpsertMailRuleRequest,
+    ) -> Result<crate::mail::MailRule, AppError> {
+        self.storage.upsert_mail_rule(request)
+    }
+
+    pub fn delete_mail_rule(&mut self, rule_id: &str) -> Result<bool, AppError> {
+        self.storage.delete_mail_rule(rule_id)
+    }
+
+    pub fn reorder_mail_rules(
+        &mut self,
+        rule_ids: &[String],
+    ) -> Result<Vec<crate::mail::MailRule>, AppError> {
+        self.storage.reorder_mail_rules(rule_ids)
+    }
+
+    pub fn preview_mail_rule(
+        &self,
+        request: &crate::mail::RunMailRuleRequest,
+    ) -> Result<crate::mail::MailRulePreview, AppError> {
+        self.storage.preview_mail_rule(request)
+    }
+
+    pub(crate) fn run_mail_rule(
+        &mut self,
+        request: &crate::mail::RunMailRuleRequest,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<
+        (
+            crate::mail::MailRuleRunOutcome,
+            crate::storage::rules::IncomingRuleEffects,
+        ),
+        AppError,
+    > {
+        self.storage.run_mail_rule(request, now)
+    }
+
+    pub(crate) fn apply_incoming_rules_to_uids(
+        &mut self,
+        target: &crate::storage::messages::SyncTarget,
+        uids: &[u32],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        match self.storage.apply_incoming_rules_to_uids(target, uids, now) {
+            Ok(effects) => effects,
+            Err(err) => {
+                if let Some(sink) = self.storage.diagnostics.get() {
+                    sink(
+                        crate::diagnostics::DiagnosticEvent::MailRuleExecutionFailure {
+                            code: err.code,
+                        },
+                    );
+                }
+                crate::storage::rules::IncomingRuleEffects::default()
+            }
+        }
+    }
+
+    pub(crate) fn apply_incoming_rules_to_message_ids(
+        &mut self,
+        account_id: &str,
+        message_ids: &[String],
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        match self
+            .storage
+            .apply_incoming_rules_to_message_ids(account_id, message_ids, now)
+        {
+            Ok(effects) => effects,
+            Err(err) => {
+                if let Some(sink) = self.storage.diagnostics.get() {
+                    sink(
+                        crate::diagnostics::DiagnosticEvent::MailRuleExecutionFailure {
+                            code: err.code,
+                        },
+                    );
+                }
+                crate::storage::rules::IncomingRuleEffects::default()
+            }
+        }
+    }
+
+    pub(crate) fn is_message_in_main_list(&self, message_id: &str) -> bool {
+        self.storage.is_message_in_main_list(message_id)
+    }
+
     pub(crate) fn set_email_tags(
         &mut self,
         request: &crate::mail::SetEmailTagsRequest,
@@ -794,6 +935,13 @@ impl AccountService {
 
     pub(crate) fn mark_folder_flaggable(&mut self, folder_id: &str) -> Result<(), AppError> {
         self.storage.mark_folder_flaggable(folder_id)
+    }
+
+    pub(crate) fn mark_flag_changes_local(
+        &mut self,
+        changes: &[crate::storage::PendingChange],
+    ) -> Result<usize, AppError> {
+        self.storage.mark_changes_local(changes)
     }
 
     pub(crate) fn is_message_sender_blocked(&self, message_id: &str) -> Result<bool, AppError> {

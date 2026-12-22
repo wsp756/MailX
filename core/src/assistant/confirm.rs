@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use super::types::{
     ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
-    ConfirmationRequest, OrganizeChange, PlannerChange, RulesChange,
+    ConfirmationRequest, OrganizeChange,
 };
-use crate::{AppError, DraftOrigin, ErrorCode, MailxCore, mail::PlannerKind, tools::Grant};
+use crate::{AppError, DraftOrigin, ErrorCode, MailxCore, tools::Grant};
 
 /// Characters of the body shown on a send confirmation.
 pub(crate) const BODY_PREVIEW_CHARS: usize = 300;
@@ -84,27 +84,9 @@ pub(crate) fn build(
             let item = scoped_outbox(core, grant, arguments)?;
             (ConfirmAction::CancelSend, outbox_details(item, false))
         }
-        "mail_flags"
-        | "mail_archive"
-        | "mail_tags"
-        | "accounts_refresh_sync"
-        | "contacts_create"
-        | "contacts_update"
-        | "contacts_delete"
-        | "tags_create"
-        | "tags_update"
-        | "tags_delete"
-        | "appearance_set" => (
+        "mail_flags" | "mail_archive" | "mail_tags" | "accounts_refresh_sync" => (
             ConfirmAction::Organize,
             organize_details(core, grant, tool, arguments)?,
-        ),
-        "planner_create" | "planner_update" | "planner_delete" => (
-            ConfirmAction::Planner,
-            planner_details(core, grant, tool, arguments)?,
-        ),
-        "rules_create" | "rules_update" | "rules_delete" | "rules_apply_history" => (
-            ConfirmAction::Rules,
-            rules_details(core, grant, tool, arguments)?,
         ),
         "draft_create" => (
             ConfirmAction::AiDraft,
@@ -184,119 +166,6 @@ pub(crate) fn build(
         tool: tool.to_owned(),
         details,
     })
-}
-
-/// Planner confirmations show the item title and change read from local data,
-/// never the model's description of what it intended to do.
-fn planner_details(
-    core: &MailxCore,
-    grant: &Grant,
-    tool: &str,
-    arguments: &Value,
-) -> Result<ConfirmationDetails, AppError> {
-    let change = match tool {
-        "planner_create" => {
-            let kind = match str_arg(arguments, "kind") {
-                Some("event") => PlannerKind::Event,
-                Some("task") => PlannerKind::Task,
-                _ => return Err(AppError::validation("kind")),
-            };
-            let title = clip(
-                str_arg(arguments, "title").unwrap_or_default(),
-                MAX_SUBJECT_CHARS,
-            );
-            if title.trim().is_empty() {
-                return Err(AppError::validation("title"));
-            }
-            let when = str_arg(arguments, "startAt").map(|value| clip(value, 40));
-            PlannerChange::Create { kind, title, when }
-        }
-        "planner_update" | "planner_delete" => {
-            let id = str_arg(arguments, "id").ok_or_else(|| AppError::validation("id"))?;
-            let item = core
-                .list_planner_items()?
-                .into_iter()
-                .find(|item| item.id == id)
-                .ok_or_else(not_found)?;
-            if let Some(account_id) = &item.account_id {
-                if !grant.accounts.permits(account_id) {
-                    return Err(not_found());
-                }
-            }
-            let title = clip(&item.title, MAX_SUBJECT_CHARS);
-            if tool == "planner_delete" {
-                PlannerChange::Delete { title }
-            } else {
-                PlannerChange::Update {
-                    title,
-                    done: arguments.get("done").and_then(Value::as_bool),
-                }
-            }
-        }
-        _ => return Err(AppError::validation("tool")),
-    };
-    Ok(ConfirmationDetails::Planner { change })
-}
-
-/// Rule facts come from the local store; the model's arguments only name ids.
-fn rules_details(
-    core: &MailxCore,
-    grant: &Grant,
-    tool: &str,
-    arguments: &Value,
-) -> Result<ConfirmationDetails, AppError> {
-    let change = match tool {
-        "rules_create" => {
-            let name = clip(
-                str_arg(arguments, "name").unwrap_or_default(),
-                MAX_SUBJECT_CHARS,
-            );
-            if name.trim().is_empty() {
-                return Err(AppError::validation("name"));
-            }
-            let account_id =
-                str_arg(arguments, "accountId").ok_or_else(|| AppError::validation("accountId"))?;
-            if !grant.accounts.permits(account_id) {
-                return Err(not_found());
-            }
-            RulesChange::Create { name }
-        }
-        "rules_update" | "rules_delete" => {
-            let id = str_arg(arguments, "id").ok_or_else(|| AppError::validation("id"))?;
-            let accounts = core.account_identities()?;
-            let mut found = None;
-            for account in &accounts {
-                if let Ok(rules) = core.list_mail_rules(&account.id) {
-                    if let Some(rule) = rules.into_iter().find(|rule| rule.id == id) {
-                        found = Some(rule);
-                        break;
-                    }
-                }
-            }
-            let rule = found.ok_or_else(not_found)?;
-            if !grant.accounts.permits(&rule.account_id) {
-                return Err(not_found());
-            }
-            let name = clip(&rule.name, MAX_SUBJECT_CHARS);
-            if tool == "rules_delete" {
-                RulesChange::Delete { name }
-            } else {
-                RulesChange::Update { name }
-            }
-        }
-        "rules_apply_history" => {
-            let account_id =
-                str_arg(arguments, "accountId").ok_or_else(|| AppError::validation("accountId"))?;
-            if !grant.accounts.permits(account_id) {
-                return Err(not_found());
-            }
-            RulesChange::ApplyHistory {
-                account_id: account_id.to_owned(),
-            }
-        }
-        _ => return Err(AppError::validation("tool")),
-    };
-    Ok(ConfirmationDetails::Rules { change })
 }
 
 /// The name the file will carry: `fileName`, else the path's last part.
@@ -399,23 +268,7 @@ fn organize_details(
     tool: &str,
     arguments: &Value,
 ) -> Result<ConfirmationDetails, AppError> {
-    let local_write = |fallback: &str| {
-        let raw = arguments
-            .get("name")
-            .or_else(|| arguments.get("themePalette"))
-            .or_else(|| arguments.get("theme"))
-            .or_else(|| arguments.get("id"))
-            .and_then(Value::as_str)
-            .unwrap_or(fallback);
-        OrganizeChange::LocalWrite {
-            label: clip(raw, crate::MAX_TAG_NAME_CHARS),
-        }
-    };
     let change = match tool {
-        // Local contact/tag/appearance writes: confirmation shows the target's
-        // name from the tool arguments, never from mail content.
-        "contacts_create" | "contacts_update" | "contacts_delete" | "tags_create"
-        | "tags_update" | "tags_delete" | "appearance_set" => local_write(tool),
         // One tool now covers both directions.
         "mail_archive" => match arguments
             .get("archive")
@@ -456,18 +309,7 @@ fn organize_details(
     };
     let mut count = 0u32;
     let mut subjects = Vec::new();
-    let no_email_ids = matches!(
-        tool,
-        "accounts_refresh_sync"
-            | "contacts_create"
-            | "contacts_update"
-            | "contacts_delete"
-            | "tags_create"
-            | "tags_update"
-            | "tags_delete"
-            | "appearance_set"
-    );
-    if !no_email_ids {
+    if tool != "accounts_refresh_sync" {
         let ids = arguments
             .get("emailIds")
             .and_then(Value::as_array)
@@ -491,55 +333,4 @@ fn organize_details(
         count,
         subjects,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        MailxCore,
-        secrets::test_support::MemorySecrets,
-        tools::{AccountScope, Grant},
-    };
-    use serde_json::json;
-    use std::sync::Arc;
-    use tempfile::TempDir;
-
-    fn core() -> (TempDir, MailxCore) {
-        let dir = TempDir::new().unwrap();
-        let core = MailxCore::open(
-            dir.path(),
-            Arc::new(MemorySecrets::default()),
-            tokio::runtime::Handle::current(),
-            Arc::new(|_: &crate::CoreEvent| {}),
-        )
-        .unwrap();
-        (dir, core)
-    }
-
-    #[tokio::test]
-    async fn local_write_tools_build_a_confirmation_from_arguments() {
-        let (_dir, core) = core();
-        let grant = Grant::new(AccountScope::All, Grant::mcp_default().actions);
-        let cases = [
-            ("contacts_create", json!({ "name": "Alice" }), "Alice"),
-            ("contacts_delete", json!({ "id": "contact-1" }), "contact-1"),
-            ("tags_create", json!({ "name": "重要" }), "重要"),
-            ("tags_delete", json!({ "id": "tag-1" }), "tag-1"),
-            ("appearance_set", json!({ "themePalette": "nord" }), "nord"),
-        ];
-        for (tool, args, label) in cases {
-            let request = build(&core, &grant, tool, &args, &HashSet::new()).unwrap();
-            assert_eq!(request.action, ConfirmAction::Organize);
-            match request.details {
-                ConfirmationDetails::Organize { change, .. } => match change {
-                    OrganizeChange::LocalWrite { label: shown } => {
-                        assert_eq!(shown, label, "{tool}")
-                    }
-                    other => panic!("{tool}: unexpected change {other:?}"),
-                },
-                other => panic!("{tool}: unexpected details {other:?}"),
-            }
-        }
-    }
 }

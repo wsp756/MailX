@@ -1388,7 +1388,7 @@ async fn localized_image_labels_follow_creation_language_and_replay_unchanged() 
 
 #[tokio::test]
 async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layout() {
-    let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2 align='right' style='color:red'>Heading</h2><h6>Small</h6><p style='text-align:center'><span style='color:red'><mark style='background-color:yellow'><strong>Bold</strong></mark></span> <a href='https://example.com'>Website</a></p><table><tr><td>Cell A</td><td>Cell B</td></tr></table><p><img src='https://example.com/image.png' alt='chart'></p><script>evil()</script>".to_vec();
+    let raw = b"Content-Type: text/html; charset=utf-8\r\n\r\n<h2 align='right' style='color:red'>Heading</h2><h6>Small</h6><p style='text-align:center'><span style='color:red'><mark style='background-color:yellow'><strong>Bold</strong></mark></span> <a href='https://example.com'>Website</a></p><table><tr><td>Cell A</td><td>Cell B</td></tr></table><table role='presentation'><tr><td>Layout X</td><td>Layout Y</td></tr></table><p><img src='https://example.com/image.png' alt='chart'></p><script>evil()</script>".to_vec();
     let f = fixture(&[raw]);
     let reply = f.derive(0, DraftKind::Reply).unwrap();
     assert!(reply.body_html.starts_with("<p></p>"));
@@ -1396,11 +1396,16 @@ async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layou
     assert!(reply.body_html.contains("<h2>Heading</h2><h3>Small</h3>"));
     assert!(reply.body_html.contains("<strong>Bold</strong>"));
     assert!(reply.body_html.contains("href=\"https://example.com"));
+    assert!(reply.body_html.contains(
+        "<table><tbody><tr><td><p>Cell A</p></td><td><p>Cell B</p></td></tr></tbody></table>"
+    ));
+    assert!(reply.body_html.contains("<p>Layout X</p><p>Layout Y</p>"));
     assert!(reply.body_text.contains("Website <https://example.com"));
-    assert!(reply.body_text.contains("Cell A") && reply.body_text.contains("Cell B"));
+    assert!(reply.body_text.contains("Cell A Cell B"));
+    assert!(reply.body_text.contains("Layout X") && reply.body_text.contains("Layout Y"));
     assert!(reply.body_text.contains("[图片：chart]"));
     for forbidden in [
-        "<table", "<img", "<h6", "data-", "style=", "align=", "<span", "<mark", "<script", "evil()",
+        "role=", "<img", "<h6", "data-", "style=", "align=", "<span", "<mark", "<script", "evil()",
     ] {
         assert!(!reply.body_html.contains(forbidden), "{forbidden}");
     }
@@ -1409,6 +1414,9 @@ async fn replies_and_forwards_reuse_cached_html_with_safe_links_and_simple_layou
     assert!(!forward.body_html.contains("<blockquote>"));
     assert!(forward.body_html.contains("<strong>Bold</strong>"));
     assert!(forward.body_html.contains("<h2>Heading</h2><h3>Small</h3>"));
+    assert!(forward.body_html.contains(
+        "<table><tbody><tr><td><p>Cell A</p></td><td><p>Cell B</p></td></tr></tbody></table>"
+    ));
 }
 
 fn add(f: &Fixture, draft: &Draft, file_name: &str, bytes: &[u8]) -> Result<Draft, AppError> {
@@ -4100,6 +4108,7 @@ async fn edit_as_new_skips_default_template_but_uses_the_current_signature() {
             staged_images: vec![],
             kept_attachments: None,
             staged_attachments: vec![],
+            ..Default::default()
         })
         .unwrap();
     let template_id = templates.templates[0].id.clone();
@@ -4164,6 +4173,7 @@ async fn edit_as_new_restores_mailx_rich_text_as_editor_attributes() {
         <h2 style=\"margin:0;font-size:18px;font-weight:bold;text-align:center\">Heading</h2>\
         <p style=\"margin:0;text-align:right\"><span style=\"color:#dc2626\"><mark style=\"background-color:#fef08a;color:inherit\">Warm</mark></span></p>\
         <p style=\"margin:0 0 0 2em;text-indent:2em\"><span style=\"font-family:'Songti SC','SimSun','Noto Serif CJK SC',Georgia,serif;font-size:18px\">Big serif</span></p>\
+        <p style=\"margin:0\"><span style=\"font-family:'FangSong_GB2312',sans-serif\">Official text</span></p>\
         <ol start=\"3\"><li><p style=\"margin:0\"><a href=\"https://example.com/\">Link</a></p></li></ol>\
         <p style=\"margin:0\"><img src=\"https://tracker.example/x.png\" alt=\"chart\"></p>\
         </div>";
@@ -4176,6 +4186,7 @@ async fn edit_as_new_restores_mailx_rich_text_as_editor_attributes() {
         "<span data-color=\"red\"><mark data-highlight=\"yellow\">Warm</mark></span>",
         "<p data-indent=\"1\" data-first-indent=\"1\">",
         "<span data-font=\"serif\" data-size=\"18\">Big serif</span>",
+        "<span data-font=\"family:FangSong_GB2312\">Official text</span>",
         "<ol start=\"3\">",
         "href=\"https://example.com/\"",
         "chart",

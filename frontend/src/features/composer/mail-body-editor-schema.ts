@@ -3,27 +3,18 @@ import { generateHTML, mergeAttributes, Node, type EditorOptions } from '@tiptap
 import HardBreak from '@tiptap/extension-hard-break'
 import Link from '@tiptap/extension-link'
 import { Markdown } from '@tiptap/markdown'
-import { marked } from 'marked'
 import { DOMParser, Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
-import { TableKit } from '@tiptap/extension-table'
+import { createCjkMarked } from '@/lib/cjk-markdown'
 import { InlineImageNode, type InlineImageController } from './inline-image'
 import {
-  isMailColor,
-  isMailFirstIndent,
-  isMailFont,
-  isMailFontSize,
-  isMailHighlight,
-  isMailTextAlign,
-  MAIL_FIRST_INDENT,
-  mailColorFromCss,
-  mailFontFromCss,
-  mailFontSizeFromCss,
-  parseMailIndent,
-  type MailFontSize,
+  formatMailColwidth, isMailCellBg, isMailFirstIndent, isMailTextAlign,
+  MAIL_CELL_BG_HEX, MAIL_FIRST_INDENT, MAIL_MAX_COLSPAN, MAIL_MAX_ROWSPAN,
+  parseMailColwidth, parseMailIndent, parseMailSpan,
 } from './mail-body-format'
-import { MailBlockIndent, MailCodeBlock, MailFormatPainter, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { MailBlockIndent, MailCodeBlock, MailListIndent, MailTextAlignment, MailTextColor, MailTextFont, MailTextHighlight, MailTextSize } from './mail-body-format-extensions'
+import { MAIL_INNER_BLOCK_CONTENT, MAIL_TABLE_EXTENSIONS } from './mail-table'
 import { FilledVariableMark, LinkedVariableMark, TemplateVariableNode, type VariableHost } from './template-variable-node'
 import { cleanFallback, isTemplateVariable } from './template-variables'
 
@@ -49,7 +40,7 @@ const MailHardBreak = HardBreak.extend({
 export const SignatureBlock = Node.create({
   name: 'signatureBlock',
   group: 'block',
-  content: 'block+',
+  content: MAIL_INNER_BLOCK_CONTENT,
   defining: true,
   isolating: false,
   addAttributes() {
@@ -228,152 +219,244 @@ const MailLink = Link.extend({
   shouldAutoLink: allowedMailLink,
 })
 
-function cssDeclarations(style: string): Record<string, string> {
-  const result: Record<string, string> = {}
-  for (const declaration of style.split(';')) {
-    const [name, ...rest] = declaration.split(':')
-    if (!name || rest.length === 0) continue
-    result[name.trim().toLowerCase()] = rest.join(':').trim()
+function cssDeclaration(style: string | null, property: string): string | null {
+  if (!style) return null
+  for (const part of style.split(';')) {
+    const colon = part.indexOf(':')
+    if (colon < 0) continue
+    if (part.slice(0, colon).trim().toLowerCase() === property) {
+      return part.slice(colon + 1).replace(/\s*!\s*important\s*$/i, '').trim()
+    }
   }
-  return result
+  return null
 }
 
-const LEGACY_FONT_SIZES: Record<string, MailFontSize> = {
-  '1': '12', '2': '14', '3': '16', '4': '18', '5': '20', '6': '24', '7': '28',
+function normalizeHexColor(value: string | null): string | null {
+  if (!value) return null
+  const trimmed = value.trim().toLowerCase()
+  if (/^#[0-9a-f]{6}$/.test(trimmed)) return trimmed
+  if (/^#[0-9a-f]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`
+  }
+  const rgb = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(trimmed)
+  if (rgb) {
+    const channels = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+    if (channels.every((c) => c >= 0 && c <= 255)) {
+      return `#${channels.map((c) => c.toString(16).padStart(2, '0')).join('')}`
+    }
+  }
+  return null
 }
 
-function wrapChildren(element: Element, tag: 'span' | 'mark', attributes: Record<string, string>) {
-  if (!element.firstChild) return
-  const wrapper = document.createElement(tag)
-  for (const [key, value] of Object.entries(attributes)) wrapper.setAttribute(key, value)
-  while (element.firstChild) wrapper.appendChild(element.firstChild)
-  element.appendChild(wrapper)
+function normalizeAlign(value: string | null): 'center' | 'right' | null {
+  if (!value) return null
+  const lower = value.trim().toLowerCase()
+  return lower === 'center' || lower === 'right' ? lower : null
+}
+
+function unwrapElement(element: Element) {
+  element.replaceWith(...Array.from(element.childNodes))
+}
+
+function wrapChildrenWith(element: Element, tagName: string) {
+  const wrapper = document.createElement(tagName)
+  wrapper.append(...Array.from(element.childNodes))
+  element.append(wrapper)
+}
+
+function isClipboardLayoutTable(table: Element): boolean {
+  const role = table.getAttribute('role')?.trim().toLowerCase()
+  if (role === 'presentation' || role === 'none') return true
+  if (table.querySelector('table')) return true
+  const cells = Array.from(table.querySelectorAll('td, th')).filter((cell) => cell.closest('table') === table)
+  if (cells.length === 0) return true
+  const hasTh = cells.some((cell) => cell.tagName === 'TH') || Boolean(table.querySelector('thead'))
+  // A 1x1 borderless wrapper table is a layout box, whereas Excel/Sheets/Numbers
+  // multi-cell selections frequently carry border="0" and must be preserved.
+  if (cells.length === 1 && !hasTh && table.getAttribute('border')?.trim() === '0') return true
+  return false
 }
 
 /**
- * Converts common old-webmail formatting (font/center tags and inline CSS)
- * into the editor's fixed data attributes before the generic sanitizer runs.
+ * Spreadsheets (Excel, WPS, Numbers) place both an HTML `<table>` and a PNG preview image
+ * on the clipboard. Prefer HTML paste whenever the clipboard carries a table or structured
+ * non-image content so spreadsheets paste as editable tables rather than screenshots.
  */
-function prepareLegacySourceFormatting(root: DocumentFragment) {
-  for (const font of Array.from(root.querySelectorAll('font'))) {
-    const span = document.createElement('span')
-    const color = mailColorFromCss(font.getAttribute('color'))
-    const face = mailFontFromCss(font.getAttribute('face'))
-    const size = LEGACY_FONT_SIZES[font.getAttribute('size') ?? ''] ?? mailFontSizeFromCss(`${font.getAttribute('size') ?? ''}px`)
-    if (color) span.setAttribute('data-color', color)
-    if (face) span.setAttribute('data-font', face)
-    if (size) span.setAttribute('data-size', size)
-    while (font.firstChild) span.appendChild(font.firstChild)
-    font.replaceWith(span)
-  }
-  for (const center of Array.from(root.querySelectorAll('center'))) {
-    const div = document.createElement('div')
-    div.setAttribute('data-align', 'center')
-    while (center.firstChild) div.appendChild(center.firstChild)
-    center.replaceWith(div)
-  }
-  for (const element of Array.from(root.querySelectorAll('*'))) {
-    if (element.tagName === 'SCRIPT' || element.tagName === 'STYLE') continue
-    const css = cssDeclarations(element.getAttribute('style') ?? '')
-    const alignment = css['text-align']?.trim().toLowerCase()
-    if (alignment === 'center' || alignment === 'right') element.setAttribute('data-align', alignment)
-    const color = mailColorFromCss(css.color ?? element.getAttribute('color'))
-    const font = mailFontFromCss(css['font-family'] ?? element.getAttribute('face'))
-    const size = mailFontSizeFromCss(css['font-size'])
-    if (color || font || size) {
-      wrapChildren(element, 'span', {
-        ...(color ? { 'data-color': color } : {}),
-        ...(font ? { 'data-font': font } : {}),
-        ...(size ? { 'data-size': size } : {}),
-      })
-    }
-    const background = css['background-color']
-    if (background && !/transparent|rgba\(0,\s*0,\s*0,\s*0\)/i.test(background)) {
-      const highlight = mailColorFromCss(background)
-      if (highlight && isMailHighlight(highlight)) {
-        wrapChildren(element, 'mark', { 'data-highlight': highlight })
-      }
-    }
-  }
+export function shouldPreferHtmlPaste(clipboardData: DataTransfer | null): boolean {
+  const html = clipboardData?.getData('text/html')?.trim()
+  if (!html) return false
+  const template = document.createElement('template')
+  template.innerHTML = html
+  if (template.content.querySelector('table')) return true
+  // Pure image copies (browser "Copy Image", screenshots) wrap only an <img> with no text.
+  template.content.querySelectorAll('script,style,meta,link,img,title,noscript').forEach((el) => el.remove())
+  return Boolean(template.content.textContent?.trim())
 }
 
 /**
  * Clipboard HTML is never mounted. Remove active content and all incidental
- * attributes before ProseMirror parses it into the small editing schema. In
- * particular, pasted CSS must not become formatting via a mark's style rule.
+ * attributes before ProseMirror parses it into the small editing schema. Common
+ * table structures and inline formatting from emails / spreadsheets are normalized
+ * into MailX's controlled elements and `data-*` attributes; `style` never survives.
  * The core independently sanitizes every save; this is the editing boundary.
  */
-export function filterClipboardHtml(html: string, preserveSourceFormatting = false): string {
+export function filterClipboardHtml(html: string): string {
   // A template's inert document never loads image/iframe resources while we
   // inspect them; DOMParser.parseFromString can fetch those before filtering.
   const template = document.createElement('template')
   template.innerHTML = html
-  if (preserveSourceFormatting) prepareLegacySourceFormatting(template.content)
-  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,template,noscript,img,video,audio,source,link,meta').forEach((element) => element.remove())
-  for (const element of template.content.querySelectorAll('*')) {
-    const href = element.tagName === 'A' ? element.getAttribute('href') : null
-    const start = element.tagName === 'OL' ? element.getAttribute('start') : null
-    const alignment = /^(P|H[1-3])$/.test(element.tagName) ? element.getAttribute('data-align') : null
-    const indent = /^(P|H[1-3])$/.test(element.tagName) && !element.closest('li') ? parseMailIndent(element.getAttribute('data-indent')) : null
-    const firstIndent = element.tagName === 'P' && !element.closest('li') ? element.getAttribute('data-first-indent') : null
+  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,template,noscript,img,video,audio,source,link,meta,colgroup,col').forEach((element) => element.remove())
+
+  // Unwrap layout tables outer-first so an inner data table inside a marketing wrapper survives.
+  for (const table of Array.from(template.content.querySelectorAll('table'))) {
+    if (!isClipboardLayoutTable(table)) continue
+    for (const part of Array.from(table.querySelectorAll('thead,tbody,tfoot,tr,td,th')).filter((el) => el.closest('table') === table)) {
+      if ((part.tagName === 'TD' || part.tagName === 'TH') && !part.querySelector('p,div,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,pre,table')) {
+        const p = document.createElement('p')
+        p.append(...Array.from(part.childNodes))
+        part.replaceWith(p)
+      } else {
+        unwrapElement(part)
+      }
+    }
+    unwrapElement(table)
+  }
+
+  // Convert table captions into a bold lead paragraph and promote `<thead><td>` to `<th>`.
+  for (const caption of Array.from(template.content.querySelectorAll('caption'))) {
+    const table = caption.closest('table')
+    if (table && caption.textContent?.trim()) {
+      const p = document.createElement('p')
+      const strong = document.createElement('strong')
+      strong.append(...Array.from(caption.childNodes))
+      p.append(strong)
+      table.before(p)
+    }
+    caption.remove()
+  }
+  for (const cell of Array.from(template.content.querySelectorAll('thead td'))) {
+    const th = document.createElement('th')
+    for (const attr of Array.from(cell.attributes)) th.setAttribute(attr.name, attr.value)
+    th.append(...Array.from(cell.childNodes))
+    cell.replaceWith(th)
+  }
+
+  // Downgrade h4-h6 to h3 to keep heading semantics from pasted documents and emails.
+  for (const heading of Array.from(template.content.querySelectorAll('h4,h5,h6'))) {
+    const h3 = document.createElement('h3')
+    for (const attr of Array.from(heading.attributes)) h3.setAttribute(attr.name, attr.value)
+    h3.append(...Array.from(heading.childNodes))
+    heading.replaceWith(h3)
+  }
+
+  const CELL_BLOCKS = 'p,h1,h2,h3,ul,ol,blockquote,pre,hr,div'
+  for (const element of Array.from(template.content.querySelectorAll('*'))) {
+    const tag = element.tagName
+    const style = element.getAttribute('style')
+    const href = tag === 'A' ? element.getAttribute('href') : null
+    const start = tag === 'OL' ? element.getAttribute('start') : null
+    const alignment = /^(P|H[1-3])$/.test(tag)
+      ? (element.hasAttribute('data-align')
+        ? normalizeAlign(element.getAttribute('data-align'))
+        : (element.closest('table')
+          ? normalizeAlign(element.getAttribute('align')) ?? normalizeAlign(cssDeclaration(style, 'text-align'))
+          : null))
+      : null
+    const indent = /^(P|H[1-3])$/.test(tag) && !element.closest('li') ? parseMailIndent(element.getAttribute('data-indent')) : null
+    const firstIndent = tag === 'P' && !element.closest('li') ? element.getAttribute('data-first-indent') : null
+
+    // Table cell metadata: colspan/rowspan, controlled background, colwidth, and cell alignment.
+    const isCell = tag === 'TD' || tag === 'TH'
+    const colspan = isCell ? parseMailSpan(element.getAttribute('colspan'), MAIL_MAX_COLSPAN) : 1
+    const rowspan = isCell ? parseMailSpan(element.getAttribute('rowspan'), MAIL_MAX_ROWSPAN) : 1
+    const rawBg = isCell ? element.getAttribute('data-bg') : null
+    const styleBgHex = isCell
+      ? normalizeHexColor(cssDeclaration(style, 'background-color')) ?? normalizeHexColor(element.getAttribute('bgcolor'))
+      : null
+    const cellBg = isMailCellBg(rawBg) ? rawBg : (styleBgHex ? MAIL_CELL_BG_HEX[styleBgHex] ?? null : null)
+    const colwidth = isCell ? formatMailColwidth(parseMailColwidth(element.getAttribute('data-colwidth'), colspan)) : null
+    const cellAlign = isCell
+      ? normalizeAlign(element.getAttribute('data-align'))
+        ?? normalizeAlign(element.getAttribute('align'))
+        ?? normalizeAlign(cssDeclaration(style, 'text-align'))
+      : null
+
+    // Inline style normalization from historical emails / spreadsheets / docs.
+    if (style && (tag === 'TD' || tag === 'SPAN' || tag === 'FONT' || tag === 'B' || tag === 'STRONG' || tag === 'I' || tag === 'EM' || tag === 'U' || tag === 'S')) {
+      const weight = cssDeclaration(style, 'font-weight')?.toLowerCase() ?? ''
+      if (weight === 'bold' || weight === 'bolder' || (/^\d+$/.test(weight) && Number(weight) >= 600)) {
+        if (tag !== 'B' && tag !== 'STRONG') wrapChildrenWith(element, 'strong')
+      }
+      const fontStyle = cssDeclaration(style, 'font-style')?.toLowerCase() ?? ''
+      if (fontStyle === 'italic' || fontStyle === 'oblique') {
+        if (tag !== 'I' && tag !== 'EM') wrapChildrenWith(element, 'em')
+      }
+      const deco = cssDeclaration(style, 'text-decoration')?.toLowerCase() ?? ''
+      if (deco.includes('underline') && tag !== 'U') wrapChildrenWith(element, 'u')
+      if (deco.includes('line-through') && tag !== 'S') wrapChildrenWith(element, 's')
+    }
+
     // A copied variable chip stays a chip (only the fixed keys); anything else in a span is just text. A filled
     // value stays tied to its variable only while the text is still the recorded one.
-    const variable = element.tagName === 'SPAN' ? element.getAttribute('data-mailx-var') : null
+    const variable = tag === 'SPAN' ? element.getAttribute('data-mailx-var') : null
     const recorded = variable ? element.getAttribute('data-mailx-value') : null
     const value = recorded !== null && recorded === (element.textContent ?? '') ? recorded : null
     const fallback = variable ? element.getAttribute('data-fallback') : null
-    const sourceColor = preserveSourceFormatting ? element.getAttribute('data-color') : null
-    const sourceFont = preserveSourceFormatting ? element.getAttribute('data-font') : null
-    const sourceSize = preserveSourceFormatting ? element.getAttribute('data-size') : null
-    const sourceHighlight = preserveSourceFormatting ? element.getAttribute('data-highlight') : null
+
     for (const attribute of Array.from(element.attributes)) element.removeAttribute(attribute.name)
     if (href && allowedMailLink(href.trim())) element.setAttribute('href', href.trim())
     if (start && /^-?\d+$/.test(start) && Number.isSafeInteger(Number(start))) element.setAttribute('start', String(Number(start)))
     if (isMailTextAlign(alignment)) element.setAttribute('data-align', alignment)
     if (indent !== null) element.setAttribute('data-indent', String(indent))
     if (isMailFirstIndent(firstIndent)) element.setAttribute('data-first-indent', MAIL_FIRST_INDENT)
+    if (isCell) {
+      if (colspan > 1) element.setAttribute('colspan', String(colspan))
+      if (rowspan > 1) element.setAttribute('rowspan', String(rowspan))
+      if (colwidth) element.setAttribute('data-colwidth', colwidth)
+      if (cellBg) element.setAttribute('data-bg', cellBg)
+      if (cellAlign) {
+        // Push cell alignment down onto child paragraphs/headings so Tiptap preserves it cleanly.
+        const blocks = Array.from(element.children).filter((child) => child.matches(CELL_BLOCKS))
+        if (blocks.length > 0) {
+          for (const block of blocks) {
+            if (
+              /^(P|H[1-3])$/.test(block.tagName)
+              && !block.hasAttribute('data-align')
+              && !block.hasAttribute('align')
+              && !cssDeclaration(block.getAttribute('style'), 'text-align')
+            ) {
+              block.setAttribute('data-align', cellAlign)
+            }
+          }
+        } else {
+          const p = document.createElement('p')
+          p.setAttribute('data-align', cellAlign)
+          p.append(...Array.from(element.childNodes))
+          element.append(p)
+        }
+      }
+    }
     if (isTemplateVariable(variable)) {
       element.setAttribute('data-mailx-var', variable)
       if (value !== null) element.setAttribute('data-mailx-value', value)
       const cleaned = cleanFallback(fallback ?? '')
       if (cleaned) element.setAttribute('data-fallback', cleaned)
     }
-    if (sourceColor && isMailColor(sourceColor)) element.setAttribute('data-color', sourceColor)
-    if (sourceFont && isMailFont(sourceFont)) element.setAttribute('data-font', sourceFont)
-    if (sourceSize && isMailFontSize(sourceSize)) element.setAttribute('data-size', sourceSize)
-    if (sourceHighlight && isMailHighlight(sourceHighlight)) element.setAttribute('data-highlight', sourceHighlight)
-    // Other palette/font/size names in pasted HTML are discarded. Formatting
-    // marks only return through core-owned saved content, source mode, or our commands.
   }
   return template.innerHTML
 }
 
-/** Converts Markdown source into the same mail-safe subset the rest of the editor uses. */
-export function markdownToMailHtml(markdown: string): string {
-  const rendered = String(marked.parse(markdown, { async: false, gfm: true, breaks: true }))
-    .replace(/<h[456]\b/gi, '<h3')
-    .replace(/<\/h[456]>/gi, '</h3>')
-    .replace(/<input\b[^>]*\bchecked\b[^>]*>/gi, '☑ ')
-    .replace(/<input\b[^>]*>/gi, '☐ ')
-  return filterClipboardHtml(rendered)
-}
-
-/** HTML source follows the same boundary as pasted HTML: active content is removed. */
-export function htmlToMailHtml(html: string): string {
-  return filterClipboardHtml(html)
-}
-
-/**
- * Returning from HTML source converts common legacy formatting to the editor's
- * fixed marks, while keeping the same active-content boundary as pasted HTML.
- */
-export function htmlSourceToMailHtml(html: string): string {
-  return filterClipboardHtml(html, true)
-}
-
 // The official extension supplies parsing/serialization, but no clipboard
-// plugin. This bridge uses its parser and the same mail paste boundary as HTML.
+// plugin. This bridge uses its parser (with a per-editor CJK-friendly Marked
+// instance so fullwidth/CJK-adjacent bold & strikethrough parse cleanly) and
+// the same mail paste boundary as HTML.
 const MailMarkdown = Markdown.extend({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      marked: createCjkMarked(),
+    }
+  },
   addProseMirrorPlugins() {
     const editor = this.editor
     return [new Plugin({
@@ -398,8 +481,17 @@ const MailMarkdown = Markdown.extend({
   },
 })
 
+export type MailEditorSchemaOptions = {
+  /** Enable data tables (composer and templates); disabled for visual signatures. */
+  tables?: boolean
+}
+
 /** `variables` sets how template variable chips behave here; without it they show but do nothing. */
-export function mailEditorOptions(images: InlineImageController | null = null, variables: VariableHost | null = null): Partial<EditorOptions> {
+export function mailEditorOptions(
+  images: InlineImageController | null = null,
+  variables: VariableHost | null = null,
+  { tables = true }: MailEditorSchemaOptions = {},
+): Partial<EditorOptions> {
   return {
     injectCSS: false,
     // Saved mail uses pre-wrap, so indentation, repeated spaces and tabs are
@@ -422,10 +514,8 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       MailHardBreak,
       MailCodeBlock,
       MailListIndent,
+      ...(tables ? MAIL_TABLE_EXTENSIONS : []),
       MailLink,
-      TableKit.configure({
-        table: { resizable: false, HTMLAttributes: { border: '1', cellpadding: '6', cellspacing: '0' } },
-      }),
       // Before SignatureBlock: the source rule must win for its own blocks.
       SourceSignatureBlock.configure({ controller: images }),
       SignatureBlock,
@@ -438,7 +528,6 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
       MailTextHighlight,
       MailTextFont,
       MailTextSize,
-      MailFormatPainter,
       TemplateVariableNode.configure({ host: variables }),
       FilledVariableMark,
       LinkedVariableMark,
@@ -449,7 +538,7 @@ export function mailEditorOptions(images: InlineImageController | null = null, v
     enablePasteRules: false,
     editorProps: {
       attributes: { role: 'textbox', 'aria-label': t('composer:field.body'), 'aria-multiline': 'true', class: 'mail-body-content' },
-      transformPastedHTML: (html) => filterClipboardHtml(html),
+      transformPastedHTML: filterClipboardHtml,
     },
   }
 }

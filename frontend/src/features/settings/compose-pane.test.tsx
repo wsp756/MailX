@@ -9,7 +9,7 @@ describe('compose account choices', () => {
     const first = exampleAccount()
     const second = exampleAccount({ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', displayName: '个人', emailAddress: 'home@example.com' })
     const client = testClient([first, second])
-    await client.updateSettings({ compose: { defaultAccountId: first.id, undoSendSeconds: 0, openMode: 'window', ccPinned: false, bccPinned: false }, layout: { accountOrder: [second.id, first.id] } })
+    await client.updateSettings({ compose: { defaultAccountId: first.id, undoSendSeconds: 0, openMode: 'window' }, layout: { accountOrder: [second.id, first.id] } })
     client.updateSettings.mockClear()
     render(<ComposePane client={client} />)
     const sender = await screen.findByRole('combobox', { name: '默认发件账号' })
@@ -20,6 +20,16 @@ describe('compose account choices', () => {
     expect(options[1]).toHaveTextContent(second.emailAddress)
     expect(options[2]).toHaveTextContent(first.emailAddress)
     expect(client.updateSettings).not.toHaveBeenCalled()
+  })
+
+  it('lets the sender and recipient rows stay expanded while writing', async () => {
+    const client = testClient([exampleAccount()])
+    render(<ComposePane client={client} />)
+    const toggle = await screen.findByRole('switch', { name: '编辑正文时收起发件人与收件人' })
+    expect(toggle).toBeChecked()
+    await userEvent.click(toggle)
+    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ collapseHeader: false }) }))
+    expect(toggle).not.toBeChecked()
   })
 
   it('offers where the composer opens and saves the choice', async () => {
@@ -34,19 +44,5 @@ describe('compose account choices', () => {
     await userEvent.click(within(mode).getByRole('radio', { name: '阅读区内' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ openMode: 'inline' }) }))
     expect(within(mode).getByRole('radio', { name: '阅读区内' })).toBeChecked()
-  })
-
-  it('saves the Cc and Bcc row layouts independently', async () => {
-    const client = testClient([exampleAccount()])
-    render(<ComposePane client={client} />)
-    const ccPinning = await screen.findByRole('radiogroup', { name: '抄送显示方式' })
-    const bccPinning = await screen.findByRole('radiogroup', { name: '密送显示方式' })
-    expect(within(ccPinning).getByRole('radio', { name: '取消固定' })).toBeChecked()
-    expect(within(bccPinning).getByRole('radio', { name: '取消固定' })).toBeChecked()
-    await userEvent.click(within(ccPinning).getByRole('radio', { name: '固定' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ ccPinned: true }) }))
-    expect(within(bccPinning).getByRole('radio', { name: '取消固定' })).toBeChecked()
-    await userEvent.click(within(bccPinning).getByRole('radio', { name: '固定' }))
-    await waitFor(() => expect(client.updateSettings).toHaveBeenCalledWith({ compose: expect.objectContaining({ bccPinned: true }) }))
   })
 })

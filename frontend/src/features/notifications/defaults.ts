@@ -32,7 +32,6 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   trayFlash: false,
   priorityOnly: false,
   scope: 'all',
-  toastDurationSeconds: 10,
   actions: DEFAULT_NOTIFICATION_ACTIONS,
 }
 

@@ -8,6 +8,7 @@ import type {
   ActionItemStatus,
   AiCatalog,
   AiConsent,
+  AiContactSignatureResult,
   AiModel,
   AiModelRef,
   AiProviderIcon,
@@ -33,8 +34,12 @@ import type {
   Contact,
   ContactAggregation,
   ContactGroup,
+  ContactInteractionStats,
   ContactSenderPreview,
   ContactSuggestion,
+  CorrespondentAttachmentsPage,
+  CsvExportResult,
+  CsvImportResult,
   ConversationDetail,
   ConversationList,
   ConversationPage,
@@ -61,7 +66,7 @@ import type {
   E2eeSyncChanged,
   E2eeSyncConfigInput,
   E2eeSyncStatus,
-  PlannerChanged,
+  EmailContextSnapshot,
   EmailDeletion,
   EmailDetail,
   EmailListQuery,
@@ -70,6 +75,7 @@ import type {
   EmailPreviews,
   EmailSelection,
   EwsSettingsDiscovery,
+  ExtractedContactProfile,
   FlagBatchOutcome,
   FlagWriteBack,
   Folder,
@@ -89,21 +95,13 @@ import type {
   MailCategory,
   MailOverview,
   MailOverviewQuery,
-  NewMail,
   MailStateChanged,
   MailTag,
   MailRule,
-  PlannerItem,
-  CreatePlannerItemRequest,
-  UpdatePlannerItemRequest,
-  MailContact,
-  CreateMailContactRequest,
-  UpdateMailContactRequest,
-  ApplyRulesOutcome,
-  CreateMailRuleRequest,
-  UpdateMailRuleRequest,
-  ReorderMailRulesRequest,
-  ApplyRulesToHistoryRequest,
+  MailRulePreview,
+  MailRuleRunOutcome,
+  UpsertMailRuleRequest,
+  RunMailRuleRequest,
   OfflineDownload,
   OfflineStorageSummary,
   MarkReadScope,
@@ -163,6 +161,8 @@ import type {
   UpdateProfileRequest,
   UpsertContactGroupInput,
   UpsertContactInput,
+  MergeContactsInput,
+  OrganizationPeer,
   VcardExportResult,
   VcardImportResult,
   VerificationCodeCopyOutcome,
@@ -216,7 +216,6 @@ export function clientFailureCode(error: unknown): ClientFailure['code'] {
 /** Host events (`mailx://...`) that the clients subscribe to. */
 export const HOST_EVENTS = {
   backfill: 'mailx://backfill',
-  newMail: 'mailx://new-mail',
   outbox: 'mailx://outbox',
   sentCopies: 'mailx://sent-copies',
   drafts: 'mailx://drafts',
@@ -250,7 +249,6 @@ export const HOST_EVENTS = {
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
-  plannerChanged: 'mailx://planner-changed',
 } as const
 
 /** Transport abstraction shared by Desktop (Tauri IPC), Web (HTTP/SSE), and future Mobile (FFI). */
@@ -420,8 +418,6 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     onSyncState: (listener: (state: AccountSyncState) => void) =>
       subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener),
-    onNewMail: (listener: (mail: NewMail) => void) =>
-      subscribe<NewMail>(HOST_EVENTS.newMail, listener),
 
     // --- Emails & Flags ---
     listEmails: (query: EmailListQuery) => call<EmailPage>('emails_list', { query }),
@@ -431,6 +427,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     fetchBody: (emailId: string, options?: { force?: boolean }) =>
       call<EmailDetail>('emails_fetch_body', options?.force ? { emailId, force: true } : { emailId }),
     requestPreviews: (emailIds: string[]) => call<void>('emails_request_previews', { emailIds }),
+    warmBodySession: (emailId: string) => call<void>('emails_warm_body_session', { emailId }),
     onEmailPreviews: (listener: (previews: EmailPreviews) => void) =>
       subscribe<EmailPreviews>(HOST_EVENTS.emailPreviews, listener),
     setFlag: (emailId: string, flag: 'read' | 'starred', wanted: boolean) =>
@@ -462,6 +459,7 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       call<SnoozeOutcome>('emails_unsnooze', { emailIds, partial }),
     undoSnooze: (undoToken: string) => call<void>('emails_undo_snooze', { undoToken }),
     acknowledgeSnooze: (emailIds: string[]) => call<void>('emails_acknowledge_snooze', { emailIds }),
+    setReplyDismissed: (emailIds: string[], dismissed: boolean) => call<void>('emails_set_reply_dismissed', { emailIds, dismissed }),
     setFlags: (emailIds: string[], flag: 'read' | 'starred', wanted: boolean) =>
       call<FlagBatchOutcome>('emails_set_flags', { emailIds, flag, wanted }),
     setEmailTags: (request: SetEmailTagsRequest, partial = false) =>
@@ -473,28 +471,12 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
-    listPlannerItems: () => call<PlannerItem[]>('planner_list'),
-    createPlannerItem: (request: CreatePlannerItemRequest) => call<PlannerItem>('planner_create', { request }),
-    updatePlannerItem: (request: UpdatePlannerItemRequest) => call<PlannerItem>('planner_update', { request }),
-    deletePlannerItem: (id: string) => call<void>('planner_delete', { id }),
-    listMailRules: (accountId: string) => call<MailRule[]>('local_rules_list', { accountId }),
-    createMailRule: (request: CreateMailRuleRequest) => call<MailRule>('local_rules_create', { request }),
-    updateMailRule: (request: UpdateMailRuleRequest) => call<MailRule>('local_rules_update', { request }),
-    deleteMailRule: (id: string) => call<void>('local_rules_delete', { id }),
-    setMailRuleEnabled: (id: string, enabled: boolean) =>
-      call<void>('local_rules_set_enabled', { request: { id, enabled } }),
-    reorderMailRules: (request: ReorderMailRulesRequest) => call<MailRule[]>('local_rules_reorder', { request }),
-    applyRulesToHistory: (request: ApplyRulesToHistoryRequest) =>
-      call<ApplyRulesOutcome>('local_rules_apply_history', { request }),
-    listMailContacts: (accountId: string) =>
-      call<MailContact[]>('local_ab_list', { accountId }),
-    createMailContact: (request: CreateMailContactRequest) =>
-      call<MailContact>('local_ab_create', { request }),
-    updateMailContact: (request: UpdateMailContactRequest) =>
-      call<MailContact>('local_ab_update', { request }),
-    deleteMailContact: (id: string) => call<void>('local_ab_delete', { id }),
-    upsertMailContact: (request: CreateMailContactRequest) =>
-      call<MailContact>('local_ab_upsert', { request }),
+    listMailRules: () => call<MailRule[]>('rules_list'),
+    upsertMailRule: (request: UpsertMailRuleRequest) => call<MailRule>('rules_upsert', { request }),
+    deleteMailRule: (id: string) => call<boolean>('rules_delete', { id }),
+    reorderMailRules: (ruleIds: string[]) => call<MailRule[]>('rules_reorder', { request: { ruleIds } }),
+    previewMailRule: (request: RunMailRuleRequest) => call<MailRulePreview>('rules_preview', { request }),
+    runMailRule: (request: RunMailRuleRequest) => call<MailRuleRunOutcome>('rules_run', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),
@@ -532,6 +514,58 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
         'contacts_export_vcard',
         contactIds === undefined ? {} : { contactIds },
       ),
+    mergeContacts: (request: MergeContactsInput) =>
+      call<Contact>('contacts_merge', { request }),
+    importContactsCsv: (csvText: string) =>
+      call<CsvImportResult>('contacts_import_csv', { csvText }),
+    exportContactsCsv: (contactIds?: string[]) =>
+      call<CsvExportResult>(
+        'contacts_export_csv',
+        contactIds === undefined ? {} : { contactIds },
+      ),
+    listContactStats: (accountIds?: string[] | null) =>
+      call<ContactInteractionStats[]>(
+        'contacts_list_stats',
+        accountIds ? { accountIds } : {},
+      ),
+    listCorrespondentAttachments: (options: {
+      addresses: string[]
+      accountIds?: string[] | null
+      limit?: number
+    }) =>
+      call<CorrespondentAttachmentsPage>('contacts_list_attachments', {
+        addresses: options.addresses,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    listOrganizationPeers: (options: {
+      addresses: string[]
+      company?: string | null
+      accountIds?: string[] | null
+      excludeContactId?: string | null
+      limit?: number
+    }) =>
+      call<OrganizationPeer[]>('contacts_list_org_peers', {
+        addresses: options.addresses,
+        ...(options.company ? { company: options.company } : {}),
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.excludeContactId ? { excludeContactId: options.excludeContactId } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      }),
+    getEmailContext: (options: {
+      emailId: string
+      accountIds?: string[] | null
+      focusAddress?: string | null
+    }) =>
+      call<EmailContextSnapshot>('contacts_email_context', {
+        emailId: options.emailId,
+        ...(options.accountIds ? { accountIds: options.accountIds } : {}),
+        ...(options.focusAddress ? { focusAddress: options.focusAddress } : {}),
+      }),
+    extractContactSignature: (addresses: string[]) =>
+      call<ExtractedContactProfile>('contacts_extract_signature', { addresses }),
+    extractContactSignatureAi: (addresses: string[]) =>
+      call<AiContactSignatureResult>('contacts_ai_extract_signature', { addresses }),
     setContactAutoSavePreference: (options: {
       autoSaveContacts?: boolean
       autoSaveContactsPromptDismissed?: boolean
@@ -562,13 +596,14 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     setContactAggregation: (
       address: string,
       aggregated: boolean,
-      options?: { senderName?: string | null; customName?: string | null },
+      options?: { senderName?: string | null; customName?: string | null; groupBySubject?: boolean },
     ) =>
       call<SavedContactAggregation[]>('contacts_set_aggregation', {
         address,
         aggregated,
         ...(options?.senderName != null ? { senderName: options.senderName } : {}),
         ...(options?.customName != null ? { customName: options.customName } : {}),
+        ...(options?.groupBySubject !== undefined ? { groupBySubject: options.groupBySubject } : {}),
       }),
     renameContactAggregation: (
       address: string,
@@ -813,8 +848,6 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     e2eeSyncClearRemoteSecrets: () => call<E2eeSyncStatus>('e2ee_sync_clear_remote_secrets'),
     onE2eeSync: (listener: (changed: E2eeSyncChanged) => void) =>
       subscribe<E2eeSyncChanged>(HOST_EVENTS.e2eeSync, listener),
-    onPlannerChanged: (listener: (changed: PlannerChanged) => void) =>
-      subscribe<PlannerChanged>(HOST_EVENTS.plannerChanged, listener),
   }
 }
 

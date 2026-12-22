@@ -30,71 +30,6 @@ fn file_text(directory: &TempDir, name: &str) -> String {
 }
 
 #[test]
-fn pop3_poll_interval_defaults_validates_persists_and_repairs() {
-    let directory = TempDir::new().unwrap();
-    let store = SettingsStore::open(directory.path()).unwrap();
-    assert_eq!(
-        store
-            .get()
-            .unwrap()
-            .settings
-            .mail
-            .pop3_poll_interval_seconds,
-        60
-    );
-
-    let invalid = MailSettings {
-        pop3_poll_interval_seconds: 0,
-        ..MailSettings::default()
-    };
-    assert!(
-        store
-            .patch(SettingsPatch {
-                mail: Some(invalid),
-                ..SettingsPatch::default()
-            })
-            .is_err()
-    );
-
-    let chosen = MailSettings {
-        pop3_poll_interval_seconds: 30,
-        ..MailSettings::default()
-    };
-    store
-        .patch(SettingsPatch {
-            mail: Some(chosen),
-            ..SettingsPatch::default()
-        })
-        .unwrap();
-    let reloaded = SettingsStore::open(directory.path()).unwrap();
-    assert_eq!(
-        reloaded
-            .get()
-            .unwrap()
-            .settings
-            .mail
-            .pop3_poll_interval_seconds,
-        30
-    );
-
-    fs::write(
-        &directory.path().join(SETTINGS_FILE_NAME),
-        r#"{"version":1,"settings":{"mail":{"pop3PollIntervalSeconds":"bad"}}}"#,
-    )
-    .unwrap();
-    let repaired = SettingsStore::open(directory.path()).unwrap();
-    assert_eq!(
-        repaired
-            .get()
-            .unwrap()
-            .settings
-            .mail
-            .pop3_poll_interval_seconds,
-        60
-    );
-}
-
-#[test]
 fn missing_file_yields_defaults_without_creating_anything() {
     let directory = TempDir::new().unwrap();
     let store = SettingsStore::open(directory.path()).unwrap();
@@ -886,12 +821,11 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
         serde_json::json!({
             "settings": {
                 "ai": { "connections": [], "defaultModel": null, "translationModel": null, "route": { "kind": "inherit" } },
-                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
+                "general": { "language": "system", "autoUpdate": true, "updateSource": "github", "closeBehavior": "ask", "releaseUiInBackground": false, "showMenuBarIcon": true, "showMenuBarUnreadCount": false, "hideDockInBackground": false, "silentStart": false, "singleKeyShortcuts": true, "startupView": "now", "downloadDirectory": null, "askDownloadLocation": true },
                 "network": { "route": { "kind": "system" } },
-                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
+                "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
-                    "themePalette": "default",
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",
@@ -911,7 +845,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "weekStartsOn": "monday"
                 },
                 "security": { "remoteImages": "ask", "senderAvatars": false, "trustedImageSenders": [], "trustedImageDomains": [] },
-                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "accountOrder": [] },
+                "layout": { "navWidth": 256, "navCollapsed": false, "listWidth": 420, "readerCollapsed": false, "readingMode": "split", "assistantWidth": 380, "contactsListWidth": 320, "contextInspectorOpen": false, "accountOrder": [] },
                 "notifications": {
                     "enabled": true,
                     "showPreview": true,
@@ -927,7 +861,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "ccPinned": false, "bccPinned": false, "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -1018,6 +952,55 @@ fn older_settings_default_to_ask_and_section_patches_preserve_other_settings() {
     );
     assert_eq!(restored.settings.appearance.interface_font_size, 18);
     assert_eq!(restored.settings.appearance.mail_font_size, 16);
+}
+
+#[test]
+fn contacts_layout_fields_validate_patch_and_clamp_on_load() {
+    let directory = TempDir::new().unwrap();
+    let store = SettingsStore::open(directory.path()).unwrap();
+
+    // Out-of-range contacts_list_width is rejected on explicit patch.
+    let err = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(100),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Validation);
+
+    // Valid patch updates both contacts_list_width and context_inspector_open while preserving other fields.
+    let updated = store
+        .patch(SettingsPatch {
+            layout: Some(LayoutSettingsPatch {
+                contacts_list_width: Some(420),
+                context_inspector_open: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(updated.settings.layout.contacts_list_width, 420);
+    assert!(updated.settings.layout.context_inspector_open);
+    assert_eq!(updated.settings.layout.list_width, 420);
+
+    // Corrupted on-disk value is clamped cleanly to [CONTACTS_LIST_WIDTH_MIN, CONTACTS_LIST_WIDTH_MAX].
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"layout":{"contactsListWidth":9999,"contextInspectorOpen":true}}}"#,
+    )
+    .unwrap();
+    let sanitized = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap();
+    assert_eq!(
+        sanitized.settings.layout.contacts_list_width,
+        CONTACTS_LIST_WIDTH_MAX
+    );
+    assert!(sanitized.settings.layout.context_inspector_open);
 }
 
 #[test]
@@ -1958,10 +1941,9 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             default_account_id: String::new(),
             undo_send_seconds: 0,
             open_mode: ComposeOpenMode::Window,
-            cc_pinned: false,
-            bcc_pinned: false,
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
+            collapse_header: true,
         }
     );
     fs::write(
@@ -1974,13 +1956,13 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
         store.get().unwrap().settings.compose,
         ComposeSettings::default()
     );
+    assert!(store.get().unwrap().settings.compose.collapse_header);
 
     let compose = ComposeSettings {
         default_account_id: "  account-1 ".into(),
         undo_send_seconds: 20,
         open_mode: ComposeOpenMode::Inline,
-        cc_pinned: true,
-        bcc_pinned: true,
+        collapse_header: false,
         ..ComposeSettings::default()
     };
     let saved = store
@@ -1992,6 +1974,7 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(saved.settings.compose.default_account_id, "account-1");
     assert_eq!(saved.settings.compose.undo_send_seconds, 20);
     assert_eq!(saved.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!saved.settings.compose.collapse_header);
     assert_eq!(saved.settings.appearance.theme, ThemeMode::Dark);
 
     store
@@ -2007,11 +1990,11 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
     assert_eq!(reloaded.settings.compose.undo_send_seconds, 20);
     assert_eq!(reloaded.settings.compose.default_account_id, "account-1");
     assert_eq!(reloaded.settings.compose.open_mode, ComposeOpenMode::Inline);
+    assert!(!reloaded.settings.compose.collapse_header);
     let persisted: serde_json::Value =
         serde_json::from_str(&file_text(&directory, SETTINGS_FILE_NAME)).unwrap();
     assert_eq!(persisted["settings"]["compose"]["openMode"], "inline");
-    assert_eq!(persisted["settings"]["compose"]["ccPinned"], true);
-    assert_eq!(persisted["settings"]["compose"]["bccPinned"], true);
+    assert_eq!(persisted["settings"]["compose"]["collapseHeader"], false);
 
     let floating = ComposeSettings {
         default_account_id: "account-1".into(),
@@ -2099,6 +2082,24 @@ fn hand_edited_invalid_compose_values_fall_back_to_defaults() {
         .settings
         .compose;
     assert_eq!(compose.undo_send_seconds, 0);
+    assert_eq!(compose.default_account_id, "keep-me");
+}
+
+#[test]
+fn hand_edited_non_boolean_collapse_header_falls_back_to_the_default() {
+    let directory = TempDir::new().unwrap();
+    fs::write(
+        directory.path().join(SETTINGS_FILE_NAME),
+        r#"{"version":1,"settings":{"compose":{"defaultAccountId":"keep-me","collapseHeader":"no"}}}"#,
+    )
+    .unwrap();
+    let compose = SettingsStore::open(directory.path())
+        .unwrap()
+        .get()
+        .unwrap()
+        .settings
+        .compose;
+    assert!(compose.collapse_header);
     assert_eq!(compose.default_account_id, "keep-me");
 }
 
@@ -2358,18 +2359,17 @@ fn saved_background_preferences_recover_independently() {
             GeneralSettings {
                 language: language.into(),
                 auto_update,
-                ignored_update_version: None,
                 update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
                 show_menu_bar_icon,
+                show_menu_bar_unread_count: false,
                 hide_dock_in_background: false,
                 silent_start: false,
                 single_key_shortcuts: true,
                 startup_view: StartupView::Now,
                 download_directory: None,
                 ask_download_location: true,
-                attachment_system_open_defaults: std::collections::BTreeMap::new(),
             },
             "{general}"
         );
@@ -2380,18 +2380,17 @@ fn saved_background_preferences_recover_independently() {
         general: GeneralSettings {
             language: "invalid".into(),
             auto_update: false,
-            ignored_update_version: None,
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,
             show_menu_bar_icon: true,
+            show_menu_bar_unread_count: false,
             hide_dock_in_background: false,
             silent_start: true,
             single_key_shortcuts: true,
             startup_view: StartupView::Now,
             download_directory: None,
             ask_download_location: true,
-            attachment_system_open_defaults: std::collections::BTreeMap::new(),
         },
         ..Default::default()
     }
@@ -2401,8 +2400,52 @@ fn saved_background_preferences_recover_independently() {
     assert_eq!(settings.general.close_behavior, CloseBehavior::Quit);
     assert!(settings.general.release_ui_in_background);
     assert!(settings.general.show_menu_bar_icon);
+    assert!(!settings.general.show_menu_bar_unread_count);
     assert!(settings.general.silent_start);
     assert_eq!(settings.general.startup_view, StartupView::Now);
+}
+
+#[test]
+fn menu_bar_unread_count_defaults_recovers_persists_and_stays_local_on_sync() {
+    let directory = TempDir::new().unwrap();
+    for general in [
+        serde_json::json!({"language": "en"}),
+        serde_json::json!({"language": "en", "showMenuBarUnreadCount": "yes"}),
+        serde_json::json!({"language": "en", "showMenuBarUnreadCount": 1}),
+    ] {
+        let value = serde_json::json!({"version": 1, "settings": {"general": general}});
+        fs::write(directory.path().join(SETTINGS_FILE_NAME), value.to_string()).unwrap();
+        let snapshot = SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap();
+        assert!(!snapshot.settings.general.show_menu_bar_unread_count);
+        assert_eq!(snapshot.settings.general.language, "en");
+        assert!(!snapshot.recovered);
+    }
+
+    let store = SettingsStore::open(directory.path()).unwrap();
+    let mut updated = store.get().unwrap().settings;
+    updated.general.show_menu_bar_unread_count = true;
+    store.update(updated).unwrap();
+    assert!(
+        SettingsStore::open(directory.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .settings
+            .general
+            .show_menu_bar_unread_count
+    );
+
+    let synced = store
+        .apply_synced_settings(false, |settings| {
+            settings.general.show_menu_bar_unread_count = false;
+            settings.general.language = "zh-CN".into();
+        })
+        .unwrap();
+    assert!(synced.settings.general.show_menu_bar_unread_count);
+    assert_eq!(synced.settings.general.language, "zh-CN");
 }
 
 #[test]
@@ -4479,31 +4522,6 @@ fn security_trusted_image_sources_normalize_sanitize_and_detect_restrictions() {
         vec!["ok@example.com"]
     );
     assert!(repaired.settings.security.trusted_image_domains.is_empty());
-}
-
-#[test]
-fn compose_cc_and_bcc_pinning_default_off_and_persist_independently() {
-    let directory = TempDir::new().unwrap();
-    let store = SettingsStore::open(directory.path()).unwrap();
-    let initial = store.get().unwrap().settings.compose;
-    assert!(!initial.cc_pinned);
-    assert!(!initial.bcc_pinned);
-
-    let mut settings = store.get().unwrap().settings;
-    settings.compose.cc_pinned = true;
-    store.update(settings).unwrap();
-
-    let reloaded = store.get().unwrap().settings.compose;
-    assert!(reloaded.cc_pinned);
-    assert!(!reloaded.bcc_pinned);
-
-    let mut settings = store.get().unwrap().settings;
-    settings.compose.bcc_pinned = true;
-    store.update(settings).unwrap();
-
-    let reloaded = store.get().unwrap().settings.compose;
-    assert!(reloaded.cc_pinned);
-    assert!(reloaded.bcc_pinned);
 }
 
 #[test]

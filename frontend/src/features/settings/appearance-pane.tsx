@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, Forward01Icon, MailReply01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
@@ -14,11 +14,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThemePalette, WeekStartsOn } from '@/generated/accounts'
+import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, WeekStartsOn } from '@/generated/accounts'
 import {
   ACCENT_PRESETS,
   DEFAULT_MAIL_FONTS,
-  THEME_PALETTES,
   INTERFACE_FONT_SIZE_DEFAULT,
   INTERFACE_FONT_SIZE_MAX,
   INTERFACE_FONT_SIZE_MIN,
@@ -107,7 +106,6 @@ export function AppearancePane({ client }: { client: MailxClient }) {
 
       <SettingsGroup title={t('settings:color')}>
         <ThemeChoice value={appearance.theme} onChange={(theme) => change({ theme })} />
-        <PaletteChoice value={appearance.themePalette} onChange={(themePalette) => change({ themePalette })} />
         <SettingsRow label={t('settings:accent')}>
           <AccentChoice value={appearance.accentColor} onChange={(accentColor) => change({ accentColor })} />
         </SettingsRow>
@@ -119,7 +117,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailTheme) => change({ mailTheme })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['theme', 'themePalette', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['theme', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:mailList')}>
@@ -270,75 +268,6 @@ function ThemeChoice({ value, onChange }: { value: ThemeMode; onChange: (theme: 
             </span>
           </Radio.Root>
         ))}
-      </RadioGroup>
-    </div>
-  )
-}
-
-/** Representative light-mode colors for each Anser-style palette swatch. */
-const PALETTE_SWATCHES: Record<ThemePalette, { canvas: string; sidebar: string; accent: string }> = {
-  default: { canvas: '#ffffff', sidebar: '#f5f5f5', accent: '#525252' },
-  pine: { canvas: '#ffffff', sidebar: '#f5f7f6', accent: '#315f50' },
-  github: { canvas: '#ffffff', sidebar: '#f6f8fa', accent: '#0969da' },
-  vscode: { canvas: '#ffffff', sidebar: '#f8f8f8', accent: '#005fb8' },
-  dracula: { canvas: '#fffbeb', sidebar: '#f2e9d2', accent: '#644ac9' },
-  catppuccin: { canvas: '#eff1f5', sidebar: '#e6e9ef', accent: '#8839ef' },
-  solarized: { canvas: '#fdf6e3', sidebar: '#eee8d5', accent: '#006c75' },
-  nord: { canvas: '#eceff4', sidebar: '#e5e9f0', accent: '#426580' },
-  tokyo: { canvas: '#e1e2e7', sidebar: '#d5d6db', accent: '#2959aa' },
-  blue: { canvas: '#fcfdff', sidebar: '#edf3fa', accent: '#285b90' },
-  sand: { canvas: '#fffdf8', sidebar: '#f6eee0', accent: '#814b31' },
-}
-
-const PALETTE_LABEL_KEYS: Record<ThemePalette, 'settings:paletteDefault' | 'settings:palettePine' | 'settings:paletteGithub' | 'settings:paletteVscode' | 'settings:paletteDracula' | 'settings:paletteCatppuccin' | 'settings:paletteSolarized' | 'settings:paletteNord' | 'settings:paletteTokyo' | 'settings:paletteBlue' | 'settings:paletteSand'> = {
-  default: 'settings:paletteDefault',
-  pine: 'settings:palettePine',
-  github: 'settings:paletteGithub',
-  vscode: 'settings:paletteVscode',
-  dracula: 'settings:paletteDracula',
-  catppuccin: 'settings:paletteCatppuccin',
-  solarized: 'settings:paletteSolarized',
-  nord: 'settings:paletteNord',
-  tokyo: 'settings:paletteTokyo',
-  blue: 'settings:paletteBlue',
-  sand: 'settings:paletteSand',
-}
-
-function PaletteChoice({ value, onChange }: { value: ThemePalette; onChange: (palette: ThemePalette) => void }) {
-  useTranslation()
-  const labelId = useId()
-  return (
-    <div role="group" aria-labelledby={labelId} className="flex flex-col gap-2.5">
-      <div>
-        <p id={labelId} className="text-sm font-medium">{t('settings:themePalette')}</p>
-        <p className="text-xs text-muted-foreground">{t('settings:themePaletteDescription')}</p>
-      </div>
-      <RadioGroup
-        aria-label={t('settings:themePalette')}
-        value={value}
-        onValueChange={(palette) => onChange(palette as ThemePalette)}
-        className="grid grid-cols-2 gap-2.5 sm:grid-cols-5"
-      >
-        {THEME_PALETTES.map((palette) => {
-          const swatch = PALETTE_SWATCHES[palette]
-          return (
-            <Radio.Root
-              key={palette}
-              value={palette}
-              className="group/palette flex min-w-0 flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
-            >
-              <div aria-hidden="true" className="flex h-9 w-full overflow-hidden rounded-md ring-1 ring-foreground/10">
-                <div className="w-1/4 shrink-0" style={{ backgroundColor: swatch.sidebar }} />
-                <div className="flex flex-1 items-center justify-center" style={{ backgroundColor: swatch.canvas }}>
-                  <span className="h-1.5 w-2/3 rounded-full" style={{ backgroundColor: swatch.accent }} />
-                </div>
-              </div>
-              <span className="truncate px-0.5 text-xs font-medium text-muted-foreground group-data-checked/palette:text-foreground">
-                {t(PALETTE_LABEL_KEYS[palette])}
-              </span>
-            </Radio.Root>
-          )
-        })}
       </RadioGroup>
     </div>
   )
@@ -514,6 +443,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
   const rows = [
     {
       unread: true,
+      replied: false,
+      forwarded: false,
       initial: t('settings:previewSample1Sender').slice(0, 1),
       avatarBg: 'hsl(214 55% 46%)',
       mailboxColor: '#2563eb',
@@ -525,6 +456,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
     },
     {
       unread: false,
+      replied: true,
+      forwarded: false,
       initial: t('settings:previewSample2Sender').slice(0, 1),
       avatarBg: 'hsl(158 45% 40%)',
       mailboxColor: '#16a34a',
@@ -536,6 +469,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
     },
     {
       unread: false,
+      replied: false,
+      forwarded: true,
       initial: t('settings:previewSample3Sender').slice(0, 1),
       avatarBg: 'hsl(262 45% 48%)',
       mailboxColor: '#7c3aed',
@@ -565,8 +500,19 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
               {mailboxLabel === 'bar' && (
                 <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
               )}
-              <span className="flex w-2 shrink-0 justify-center">
+              <span className="relative flex h-2 w-3 shrink-0 items-center justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
+                {(row.replied || row.forwarded) && (
+                  <HugeiconsIcon
+                    icon={row.replied ? MailReply01Icon : Forward01Icon}
+                    className={cn(
+                      'absolute top-[calc(100%+3px)] left-1/2 size-2.5 -translate-x-1/2',
+                      row.replied
+                        ? 'text-violet-600/75 dark:text-violet-400/75'
+                        : 'text-orange-600/75 dark:text-orange-400/75',
+                    )}
+                  />
+                )}
               </span>
               <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}

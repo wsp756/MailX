@@ -53,6 +53,16 @@ pub enum BodyFetchOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BodyFetchStage {
+    Plan,
+    Connect,
+    Fetch,
+    Render,
+    Store,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DiagnosticBackend {
     Imap,
     Exchange,
@@ -170,6 +180,29 @@ pub enum DiagnosticEvent {
     StartupFailure {
         code: crate::ErrorCode,
     },
+    /// Pending schema migrations began upgrading an existing user database
+    /// (`from_version > 0`). Emitted before opening the migration transaction
+    /// so an interrupted or slow upgrade still leaves its version range in the log.
+    MigrationStarted {
+        from_version: u32,
+        to_version: u32,
+    },
+    /// Pending schema migrations committed cleanly on an existing database.
+    MigrationFinished {
+        from_version: u32,
+        to_version: u32,
+        elapsed_ms: u64,
+    },
+    /// A schema migration step failed and rolled back the pending upgrade batch
+    /// (including fresh database initialization when `from_version == 0`).
+    /// `failed_version` names the step whose execution failed, or `to_version`
+    /// if committing the batch failed.
+    MigrationFailed {
+        from_version: u32,
+        to_version: u32,
+        failed_version: u32,
+        elapsed_ms: u64,
+    },
     /// The main window's WebView was created. `elapsed_ms` counts from the
     /// moment the host asked for the window, so a large value means WebView2
     /// itself was slow rather than the page.
@@ -280,6 +313,20 @@ pub enum DiagnosticEvent {
     VerificationCodeCopyFailure {
         code: crate::ErrorCode,
     },
+    /// Automatic incoming mail rule evaluation failed and was skipped so sync
+    /// and basic reading continue unaffected. No rule names, senders or subjects.
+    MailRuleExecutionFailure {
+        code: crate::ErrorCode,
+    },
+    /// A remote image in the reader could not be loaded. Only the fixed reason
+    /// code, presentation role and allowlisted response media type — never a
+    /// URL, raw response header, sender or mail text.
+    RemoteImageFailure {
+        code: crate::net::images::ImageFetchError,
+        role: crate::mail::render::RemoteImageRole,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_type: Option<crate::net::images::RemoteImageContentType>,
+    },
     /// An optional inbox download failed; records only the fixed reason code.
     InboxPrefetchFailure {
         code: crate::mail::BodyFailureCode,
@@ -302,9 +349,12 @@ pub enum DiagnosticEvent {
     /// On-demand or background message body fetch / rebuild metrics. No message text or ids.
     BodyFetch {
         account: u64,
+        message: u64,
         backend: DiagnosticBackend,
         mode: BodyFetchMode,
         outcome: BodyFetchOutcome,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage: Option<BodyFetchStage>,
         elapsed_ms: u64,
         queue_wait_ms: u64,
         connect_ms: u64,
@@ -329,6 +379,12 @@ pub enum DiagnosticEvent {
         stage: OAuthDiagnosticStage,
         code: crate::ErrorCode,
     },
+    /// Windows WebView2 runtime lacks `ICoreWebView2_22` (subframe custom
+    /// protocol subresource filtering); only the numeric major version is logged.
+    LegacyWebViewRuntime {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        major_version: Option<u32>,
+    },
 }
 
 /// Interface areas that report their own render failures. Names only, so a
@@ -346,6 +402,8 @@ pub enum UiArea {
     ProviderHelp,
     Assistant,
     ContactCard,
+    /// The email context & participants side inspector in the reader.
+    ContextInspector,
     E2eeSync,
     /// The OpenPGP decryption panel in the reader.
     OpenPgp,
@@ -437,11 +495,55 @@ mod tests {
             serde_json::json!({"event": "window_build_failed", "code": "internal"})
         );
         assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationStarted {
+                from_version: 74,
+                to_version: 77,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_started",
+                "from_version": 74,
+                "to_version": 77,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationFinished {
+                from_version: 74,
+                to_version: 77,
+                elapsed_ms: 42,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_finished",
+                "from_version": 74,
+                "to_version": 77,
+                "elapsed_ms": 42,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MigrationFailed {
+                from_version: 74,
+                to_version: 77,
+                failed_version: 76,
+                elapsed_ms: 15,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "migration_failed",
+                "from_version": 74,
+                "to_version": 77,
+                "failed_version": 76,
+                "elapsed_ms": 15,
+            })
+        );
+        assert_eq!(
             serde_json::to_value(DiagnosticEvent::BodyFetch {
                 account: 42,
+                message: 99,
                 backend: DiagnosticBackend::Imap,
                 mode: BodyFetchMode::Foreground,
                 outcome: BodyFetchOutcome::Downloaded,
+                stage: None,
                 elapsed_ms: 100,
                 queue_wait_ms: 10,
                 connect_ms: 30,
@@ -456,6 +558,7 @@ mod tests {
             serde_json::json!({
                 "event": "body_fetch",
                 "account": 42,
+                "message": 99,
                 "backend": "imap",
                 "mode": "foreground",
                 "outcome": "downloaded",
@@ -471,6 +574,44 @@ mod tests {
             })
         );
         assert_eq!(
+            serde_json::to_value(DiagnosticEvent::BodyFetch {
+                account: 42,
+                message: 99,
+                backend: DiagnosticBackend::Imap,
+                mode: BodyFetchMode::Offline,
+                outcome: BodyFetchOutcome::Failed,
+                stage: Some(BodyFetchStage::Render),
+                elapsed_ms: 50,
+                queue_wait_ms: 0,
+                connect_ms: 10,
+                transfer_ms: 30,
+                process_ms: 10,
+                bytes_received: 4134,
+                session_reused: true,
+                attempts: 1,
+                failure: Some(crate::mail::BodyFailureCode::Parse),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "body_fetch",
+                "account": 42,
+                "message": 99,
+                "backend": "imap",
+                "mode": "offline",
+                "outcome": "failed",
+                "stage": "render",
+                "elapsed_ms": 50,
+                "queue_wait_ms": 0,
+                "connect_ms": 10,
+                "transfer_ms": 30,
+                "process_ms": 10,
+                "bytes_received": 4134,
+                "session_reused": true,
+                "attempts": 1,
+                "failure": "parse",
+            })
+        );
+        assert_eq!(
             serde_json::to_value(DiagnosticEvent::OAuthSignInFailure {
                 stage: OAuthDiagnosticStage::InitialMailboxProof,
                 code: crate::ErrorCode::OAuthMailboxRefused,
@@ -480,6 +621,26 @@ mod tests {
                 "event": "oauth_sign_in_failure",
                 "stage": "initial_mailbox_proof",
                 "code": "oauthMailboxRefused",
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::LegacyWebViewRuntime {
+                major_version: Some(120),
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "legacy_web_view_runtime",
+                "major_version": 120,
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(DiagnosticEvent::MailRuleExecutionFailure {
+                code: crate::ErrorCode::StorageIncompatible,
+            })
+            .unwrap(),
+            serde_json::json!({
+                "event": "mail_rule_execution_failure",
+                "code": "storageIncompatible",
             })
         );
     }

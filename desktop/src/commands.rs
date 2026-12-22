@@ -27,21 +27,6 @@ struct EmailGetArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EmailBatchArgs {
-    email_ids: Vec<String>,
-}
-
-/// Result of a batch `.eml` export: how many messages were written into the
-/// chosen directory and how many could not be exported.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BatchExportReport {
-    saved: usize,
-    failed: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkOpenArgs {
     email_id: String,
     index: usize,
@@ -110,6 +95,7 @@ desktop_rpc_commands!(
     emails_get_conversation,
     emails_fetch_body,
     emails_request_previews,
+    emails_warm_body_session,
     emails_set_flag,
     emails_delete,
     emails_undo_delete,
@@ -123,6 +109,7 @@ desktop_rpc_commands!(
     emails_unsnooze,
     emails_undo_snooze,
     emails_acknowledge_snooze,
+    emails_set_reply_dismissed,
     emails_set_flags,
     emails_set_tags,
     emails_mark_scope_read,
@@ -132,24 +119,12 @@ desktop_rpc_commands!(
     tags_update,
     tags_delete,
     tags_reorder,
-    local_rules_list,
-    local_rules_create,
-    local_rules_update,
-    local_rules_delete,
-    local_rules_set_enabled,
-    local_rules_reorder,
-    local_rules_apply_history,
-    // local planner (calendar events & to-dos)
-    planner_list,
-    planner_create,
-    planner_update,
-    planner_delete,
-    // address book
-    local_ab_list,
-    local_ab_create,
-    local_ab_update,
-    local_ab_delete,
-    local_ab_upsert,
+    rules_list,
+    rules_upsert,
+    rules_delete,
+    rules_reorder,
+    rules_preview,
+    rules_run,
     avatars_get,
     image_cache_clear,
     // sync
@@ -170,6 +145,15 @@ desktop_rpc_commands!(
     contacts_set_suppression,
     contacts_import_vcard,
     contacts_export_vcard,
+    contacts_merge,
+    contacts_import_csv,
+    contacts_export_csv,
+    contacts_list_stats,
+    contacts_list_attachments,
+    contacts_list_org_peers,
+    contacts_email_context,
+    contacts_extract_signature,
+    contacts_ai_extract_signature,
     contacts_set_auto_save_preference,
     contacts_list_aggregations,
     contacts_set_aggregation,
@@ -471,59 +455,10 @@ pub(crate) async fn accounts_open_provider_help(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalFolderArgs {
     folder_id: String,
-    /// `files` opens a multi-file picker; `folder` imports every eml/mbox inside
-    /// a chosen directory. Optional so the existing file import stays unchanged.
-    #[serde(default)]
-    source: Option<LocalImportSource>,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
-enum LocalImportSource {
-    Files,
-    Folder,
-}
-
-/// Collects the importable mail files directly inside a folder chosen by the
-/// native picker. Only regular files with a known mail extension are used; the
-/// list is capped at the core import limit. Runs on the blocking pool so no
-/// filesystem walk happens on the async runtime.
-fn collect_mail_files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return files;
-    };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_file() {
-            continue;
-        }
-        let is_mail = entry
-            .path()
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(
-                    extension.to_ascii_lowercase().as_str(),
-                    "eml" | "mbox" | "mboxrd" | "mbx"
-                )
-            });
-        if is_mail {
-            files.push(entry.path());
-        }
-        if files.len() >= mailx_core::MAX_IMPORT_FILES {
-            break;
-        }
-    }
-    files.sort();
-    files
-}
-
-/// Picks `.eml` / mbox files or a folder of them in the native dialog and
-/// imports them into the named folder. The request names the target folder and
-/// a source mode only; no path crosses the IPC boundary.
+/// Picks `.eml` / mbox files in the native dialog and imports them into a local
+/// folder. The request names the folder only; no path crosses the IPC boundary.
 #[tauri::command]
 pub(crate) async fn local_import(
     app: tauri::AppHandle,
@@ -536,47 +471,24 @@ pub(crate) async fn local_import(
         authorize(&window, "local_import").and_then(|_| parse::<LocalFolderArgs>(request.body()));
     let result = async {
         let args = args?;
-        let by_folder = matches!(args.source, Some(LocalImportSource::Folder));
-        let paths: Vec<std::path::PathBuf> = if by_folder {
-            let (reply, answer) = std::sync::mpsc::sync_channel(1);
-            app.dialog()
-                .file()
-                .set_parent(&window)
-                .pick_folder(move |folder| {
-                    let _ = reply.send(folder);
-                });
-            let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-                .await
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
-            let Some(folder) = picked else {
-                return Ok(None);
-            };
-            let folder = folder
-                .into_path()
-                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-            tauri::async_runtime::spawn_blocking(move || collect_mail_files(&folder))
-                .await
-                .map_err(|_| AppError::new(ErrorCode::Internal))?
-        } else {
-            let (reply, answer) = std::sync::mpsc::sync_channel(1);
-            app.dialog()
-                .file()
-                .set_parent(&window)
-                .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
-                .pick_files(move |paths| {
-                    let _ = reply.send(paths);
-                });
-            let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-                .await
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
-            let Some(picked) = picked else {
-                return Ok(None);
-            };
-            picked
-                .into_iter()
-                .filter_map(|path| path.into_path().ok())
-                .collect()
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
+            .pick_files(move |paths| {
+                let _ = reply.send(paths);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
         };
+        let paths: Vec<std::path::PathBuf> = picked
+            .into_iter()
+            .filter_map(|path| path.into_path().ok())
+            .collect();
         if paths.is_empty() {
             return Ok(None);
         }
@@ -643,86 +555,9 @@ pub(crate) async fn local_export_message(
     Ok(respond(result))
 }
 
-#[tauri::command]
-pub(crate) async fn local_export_messages(
-    app: tauri::AppHandle,
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<ApiResult<Option<BatchExportReport>>, ()> {
-    use crate::attachment_save::write_unique_in_dir;
-    use tauri_plugin_dialog::DialogExt;
-    let args = authorize(&window, "local_export_messages")
-        .and_then(|_| parse::<EmailBatchArgs>(request.body()));
-    let result = async {
-        let args = args?;
-        if args.email_ids.is_empty() {
-            return Ok(None);
-        }
-        // Ask for the destination directory once, before doing any export work.
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .set_can_create_directories(true)
-            .pick_folder(move |folder| {
-                let _ = reply.send(folder);
-            });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let Some(picked) = picked else {
-            return Ok(None);
-        };
-        let directory = picked
-            .into_path()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        if !tokio::task::spawn_blocking({
-            let check = directory.clone();
-            move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?
-        {
-            return Err(AppError::new(ErrorCode::StorageUnavailable));
-        }
-
-        // Export bytes on the core side (the webview never sees a path), then
-        // write each file into the chosen directory without overwriting.
-        let mut exported: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut failed = 0usize;
-        for email_id in &args.email_ids {
-            match state.core() {
-                Ok(core) => match core.export_local_message(email_id) {
-                    Ok(pair) => exported.push(pair),
-                    Err(_) => failed += 1,
-                },
-                Err(_) => failed += 1,
-            }
-        }
-        let saved = tauri::async_runtime::spawn_blocking(move || {
-            let mut written = 0usize;
-            let mut lost = 0usize;
-            for (name, bytes) in exported {
-                if write_unique_in_dir(&directory, &name, &bytes).is_ok() {
-                    written += 1;
-                } else {
-                    lost += 1;
-                }
-            }
-            (written, lost)
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        Ok(Some(BatchExportReport {
-            saved: saved.0,
-            failed: failed + saved.1,
-        }))
-    }
-    .await;
-    Ok(respond(result))
-}
-
+/// Streams every message of a local or remote folder as an mboxrd archive
+/// through the native save dialog. Missing or partial bodies are fetched whole
+/// first; cancelling deletes the incomplete `.part` temp file.
 #[tauri::command]
 pub(crate) async fn folders_export_mbox(
     app: tauri::AppHandle,
@@ -989,6 +824,69 @@ pub(crate) async fn contacts_save_vcard_file(
     Ok(respond(result))
 }
 
+/// Exports saved contacts (all or selected IDs) as a UTF-8 `.csv` file through the native save dialog.
+#[tauri::command]
+pub(crate) async fn contacts_save_csv_file(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<VcardSaveOutcome>, ()> {
+    use crate::attachment_save::{SaveOutcome, with_extension_if_missing, write_atomically};
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "contacts_save_csv_file")
+        .and_then(|_| parse::<ContactsSaveVcardArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let contact_ids = args.contact_ids;
+        let exported = tauri::async_runtime::spawn_blocking(move || {
+            core.export_contacts_csv(contact_ids.as_deref())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        if exported.count == 0 {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Saved,
+                count: 0,
+            });
+        }
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_file_name("mailx-contacts.csv")
+            .add_filter("CSV", &["csv"])
+            .set_can_create_directories(true)
+            .save_file(move |path| {
+                let _ = reply.send(path);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(VcardSaveOutcome {
+                status: SaveOutcome::Cancelled,
+                count: 0,
+            });
+        };
+        let destination = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        let destination = with_extension_if_missing(destination, "csv");
+        let bytes = exported.csv_text.into_bytes();
+        tauri::async_runtime::spawn_blocking(move || write_atomically(&destination, &bytes))
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+        Ok(VcardSaveOutcome {
+            status: SaveOutcome::Saved,
+            count: exported.count,
+        })
+    }
+    .await;
+    Ok(respond(result))
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PrepareBodyArgs {
@@ -1063,6 +961,19 @@ pub(crate) async fn emails_body_delivered(
         authorize(&window, "emails_body_delivered")
             .and_then(|_| parse::<BodyLinksArgs>(request.body()))
             .and_then(|args| protocol.body_delivered(&args.email_id, &args.document_token)),
+    ))
+}
+
+#[tauri::command]
+pub(crate) async fn emails_body_subresource_status(
+    window: WebviewWindow,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::body_protocol::BodySubresourceStatus>, ()> {
+    Ok(respond(
+        authorize(&window, "emails_body_subresource_status")
+            .and_then(|_| parse::<BodyLinksArgs>(request.body()))
+            .and_then(|args| protocol.subresource_status(&args.email_id, &args.document_token)),
     ))
 }
 
@@ -1554,6 +1465,82 @@ pub(crate) async fn attachments_open(
     Ok(respond(result))
 }
 
+struct ChannelAttachmentSink {
+    tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+}
+
+impl mailx_core::AttachmentSink for ChannelAttachmentSink {
+    fn on_chunk<'a>(
+        &'a mut self,
+        chunk: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AppError>> + Send + 'a>>
+    {
+        let owned = chunk.to_vec();
+        Box::pin(async move {
+            self.tx
+                .send(owned)
+                .await
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))
+        })
+    }
+}
+
+/// Streams one attachment into `temp` on a dedicated blocking disk writer task
+/// with bounded backpressure, returning the populated `StreamTempFile` ready
+/// for atomic commit.
+async fn stream_attachment_to_temp(
+    core: mailx_core::MailxCore,
+    email_id: String,
+    attachment_id: String,
+    temp: crate::attachment_save::StreamTempFile,
+) -> Result<crate::attachment_save::StreamTempFile, AppError> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(8);
+    let writer_task = tauri::async_runtime::spawn_blocking(move || {
+        let mut temp = temp;
+        while let Some(chunk) = rx.blocking_recv() {
+            temp.write_chunk(&chunk)?;
+        }
+        Ok::<_, AppError>(temp)
+    });
+    let mut sink = ChannelAttachmentSink { tx };
+    let streamed = core
+        .attachment_content_streaming(email_id, attachment_id, &mut sink)
+        .await;
+    drop(sink);
+    let written = writer_task
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    match (streamed, written) {
+        (Ok(_), Ok(temp)) => Ok(temp),
+        // Preserve a disk write error (e.g. ENOSPC) when the channel closed because the writer failed.
+        (_, Err(err)) => Err(err),
+        (Err(err), Ok(temp)) => {
+            drop(temp);
+            Err(err)
+        }
+    }
+}
+
+/// Writes one attachment to the destination the user picked in the save
+/// dialog, streaming its payload straight to the temporary file.
+async fn write_attachment_to(
+    core: mailx_core::MailxCore,
+    email_id: String,
+    attachment_id: String,
+    destination: std::path::PathBuf,
+) -> Result<(), AppError> {
+    let temp = tauri::async_runtime::spawn_blocking({
+        let destination = destination.clone();
+        move || crate::attachment_save::StreamTempFile::create(destination)
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))??;
+    let temp = stream_attachment_to_temp(core, email_id, attachment_id, temp).await?;
+    tauri::async_runtime::spawn_blocking(move || temp.commit())
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+}
+
 /// Saves one attachment or ZIP archive to either the host-configured default
 /// download folder or a destination chosen in the native save dialog.
 /// The request carries no path, so a compromised page can never pick arbitrary
@@ -1570,22 +1557,46 @@ pub(crate) async fn attachments_save(
         write_unique_in_dir,
     };
     use tauri_plugin_dialog::DialogExt;
+
+    /// What a save writes: decoded bytes already in hand (archive, decrypted
+    /// attachment, secret), or one attachment whose payload streams straight
+    /// to the file from its source.
+    enum PendingSave {
+        Bytes {
+            bytes: Vec<u8>,
+            private: bool,
+        },
+        Attachment {
+            email_id: String,
+            attachment_id: String,
+        },
+    }
+
     let args = authorize(&window, "attachments_save")
         .and_then(|_| parse::<AttachmentArgs>(request.body()));
     let result = async {
         let args = args?;
         let core = state.core()?;
-        // Reads the local copy; the metadata is checked before any dialog opens.
-        // `private` marks bytes that are a secret in readable form, written
-        // owner-only on Unix.
-        let (name, bytes, force_prompt, private) = match args {
+        // Metadata is checked before any dialog opens.
+        let (name, content, force_prompt) = match args {
             AttachmentArgs::Single {
                 email_id,
                 attachment_id,
                 prompt,
             } => {
-                let file = core.attachment_content(email_id, attachment_id).await?;
-                (file.info.file_name, file.bytes, prompt, false)
+                // Only the metadata is loaded here; the payload is streamed
+                // when the save actually writes the file.
+                let info = core
+                    .attachment_info(email_id.clone(), attachment_id.clone())
+                    .await?;
+                (
+                    info.file_name,
+                    PendingSave::Attachment {
+                        email_id,
+                        attachment_id,
+                    },
+                    prompt,
+                )
             }
             AttachmentArgs::Archive {
                 email_id,
@@ -1593,9 +1604,11 @@ pub(crate) async fn attachments_save(
                 prompt,
             } => (
                 "attachments.zip".to_owned(),
-                core.attachment_archive(email_id, attachment_ids).await?,
+                PendingSave::Bytes {
+                    bytes: core.attachment_archive(email_id, attachment_ids).await?,
+                    private: false,
+                },
                 prompt,
-                false,
             ),
             AttachmentArgs::Decrypted {
                 email_id,
@@ -1605,12 +1618,21 @@ pub(crate) async fn attachments_save(
                 let file = core
                     .openpgp_decrypted_attachment(email_id, decrypted_index)
                     .await?;
-                (file.info.file_name, file.bytes, prompt, false)
+                (
+                    file.info.file_name,
+                    PendingSave::Bytes {
+                        bytes: file.bytes,
+                        private: false,
+                    },
+                    prompt,
+                )
             }
             AttachmentArgs::SyncRecoveryKey { text } => (
                 "MailX-sync-recovery-key.txt".to_owned(),
-                text.into_bytes(),
-                true,
+                PendingSave::Bytes {
+                    bytes: text.into_bytes(),
+                    private: true,
+                },
                 true,
             ),
             AttachmentArgs::OpenPgpBackup { request } => {
@@ -1621,7 +1643,14 @@ pub(crate) async fn attachments_save(
                         .map_err(|_| {
                             mailx_core::AppError::new(mailx_core::ErrorCode::Internal)
                         })??;
-                (file.info.file_name, file.bytes, true, true)
+                (
+                    file.info.file_name,
+                    PendingSave::Bytes {
+                        bytes: file.bytes,
+                        private: true,
+                    },
+                    true,
+                )
             }
         };
         let (configured_dir, ask_location) = state
@@ -1639,23 +1668,66 @@ pub(crate) async fn attachments_save(
         if !force_prompt && !ask_location && configured_dir.is_some() {
             if let Some(dir) = usable_dir.clone() {
                 let direct_name = name.clone();
-                let direct_bytes = bytes.clone();
-                let saved = tauri::async_runtime::spawn_blocking(move || {
-                    write_unique_in_dir(&dir, &direct_name, &direct_bytes)
-                })
-                .await
-                .map_err(|_| AppError::new(ErrorCode::Internal))?;
-                match saved {
-                    Ok(destination) => {
-                        let token = state.register_attachment_reveal(destination);
-                        return Ok(AttachmentSaveOutcome::Saved {
-                            reveal_token: Some(token),
-                            used_default_directory: true,
-                            fallback_from_missing_directory: false,
-                        });
+                match &content {
+                    PendingSave::Bytes { bytes, .. } => {
+                        let direct_bytes = bytes.clone();
+                        let saved = tauri::async_runtime::spawn_blocking(move || {
+                            write_unique_in_dir(&dir, &direct_name, &direct_bytes)
+                        })
+                        .await
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        match saved {
+                            Ok(destination) => {
+                                let token = state.register_attachment_reveal(destination);
+                                return Ok(AttachmentSaveOutcome::Saved {
+                                    reveal_token: Some(token),
+                                    used_default_directory: true,
+                                    fallback_from_missing_directory: false,
+                                });
+                            }
+                            Err(_) => {
+                                fallback_from_missing_directory = true;
+                            }
+                        }
                     }
-                    Err(_) => {
-                        fallback_from_missing_directory = true;
+                    PendingSave::Attachment {
+                        email_id,
+                        attachment_id,
+                    } => {
+                        // Validate directory writability before starting any network
+                        // stream: only a missing/unwritable directory falls back to
+                        // the save dialog; download errors surface directly.
+                        let created = tauri::async_runtime::spawn_blocking({
+                            let dir = dir.clone();
+                            move || crate::attachment_save::StreamTempFile::create_in(&dir)
+                        })
+                        .await
+                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                        match created {
+                            Ok(temp) => {
+                                let temp = stream_attachment_to_temp(
+                                    core.clone(),
+                                    email_id.clone(),
+                                    attachment_id.clone(),
+                                    temp,
+                                )
+                                .await?;
+                                let destination = tauri::async_runtime::spawn_blocking(move || {
+                                    temp.commit_unique(&dir, &direct_name)
+                                })
+                                .await
+                                .map_err(|_| AppError::new(ErrorCode::Internal))??;
+                                let token = state.register_attachment_reveal(destination);
+                                return Ok(AttachmentSaveOutcome::Saved {
+                                    reveal_token: Some(token),
+                                    used_default_directory: true,
+                                    fallback_from_missing_directory: false,
+                                });
+                            }
+                            Err(_) => {
+                                fallback_from_missing_directory = true;
+                            }
+                        }
                     }
                 }
             } else {
@@ -1688,15 +1760,25 @@ pub(crate) async fn attachments_save(
             .into_path()
             .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
         let saved_path = destination.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            if private {
-                write_atomically_private(&destination, &bytes)
-            } else {
-                write_atomically(&destination, &bytes)
+        match content {
+            PendingSave::Bytes { bytes, private } => {
+                tauri::async_runtime::spawn_blocking(move || {
+                    if private {
+                        write_atomically_private(&destination, &bytes)
+                    } else {
+                        write_atomically(&destination, &bytes)
+                    }
+                })
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))??;
             }
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))??;
+            PendingSave::Attachment {
+                email_id,
+                attachment_id,
+            } => {
+                write_attachment_to(core.clone(), email_id, attachment_id, destination).await?;
+            }
+        }
         let token = state.register_attachment_reveal(saved_path);
         Ok(AttachmentSaveOutcome::Saved {
             reveal_token: Some(token),
@@ -1747,56 +1829,6 @@ pub(crate) async fn attachments_reveal(
 struct AttachmentImagePreviewArgs {
     email_id: String,
     attachment_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AttachmentPreviewWindowArgs {
-    email_id: String,
-    attachment_id: String,
-    filename: String,
-    size: u64,
-}
-
-/// Returns the decoded raw bytes of an attachment from the local raw copy, for
-/// in-app previewing of documents (PDF, Word, Excel, text, HTML, Markdown). The
-/// webview already holds the trusted mime/filename metadata; this command only
-/// hands over bytes, keeping the same body-stamp validation as saving/preview.
-#[tauri::command]
-pub(crate) async fn attachments_read(
-    window: WebviewWindow,
-    state: State<'_, DesktopState>,
-    request: tauri::ipc::Request<'_>,
-) -> Result<tauri::ipc::Response, AppError> {
-    authorize(&window, "attachments_read")?;
-    let args = parse::<AttachmentImagePreviewArgs>(request.body())?;
-    let core = state.core()?;
-    let file = core
-        .attachment_content(args.email_id, args.attachment_id)
-        .await?;
-    Ok(tauri::ipc::Response::new(file.bytes))
-}
-
-/// Opens the standalone attachment viewer. The host owns window creation and
-/// navigation so repeated previews reuse one webview instead of spawning a new
-/// native window each time.
-#[tauri::command]
-pub(crate) fn attachments_preview_window_open(
-    window: WebviewWindow,
-    app: tauri::AppHandle,
-    request: tauri::ipc::Request<'_>,
-) -> ApiResult<()> {
-    let args = authorize(&window, "attachments_preview_window_open")
-        .and_then(|_| parse::<AttachmentPreviewWindowArgs>(request.body()));
-    respond(args.and_then(|args| {
-        crate::attachment_preview::open_preview_window(
-            &app,
-            &args.email_id,
-            &args.attachment_id,
-            &args.filename,
-            args.size,
-        )
-    }))
 }
 
 /// Returns a validated passive preview (browser-native format or static PNG
@@ -1852,6 +1884,40 @@ pub(crate) async fn emails_preview_body_image(
         )
         .await?;
     Ok(tauri::ipc::Response::new(image.bytes))
+}
+
+/// Returns a validated passive `data:image/...` payload for hydrating an image
+/// inside an isolated body frame when legacy WebView2 drops cross-origin
+/// iframe subresource requests to `mailx-body`.
+#[tauri::command]
+pub(crate) async fn emails_hydrate_body_image(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    protocol: State<'_, std::sync::Arc<crate::body_protocol::BodyProtocol>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<crate::body_protocol::HydratedBodyImage>, ()> {
+    let args = authorize(&window, "emails_hydrate_body_image")
+        .and_then(|_| parse::<BodyImagePreviewArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        let core = state.core()?;
+        let policy = state
+            .settings(|store| store.get())
+            .await
+            .map(|snapshot| snapshot.settings.security.remote_images)
+            .unwrap_or(mailx_core::RemoteImagePolicy::Never);
+        protocol
+            .hydrate_image(
+                &core,
+                &args.email_id,
+                &args.document_token,
+                args.source,
+                policy,
+            )
+            .await
+    }
+    .await;
+    Ok(respond(result))
 }
 
 #[derive(Deserialize)]
@@ -2425,6 +2491,7 @@ mod tests {
                 "aliyun-qiye",
                 "https://help.aliyun.com/zh/document_detail/36576.html",
             ),
+            ("189", "https://help.189.cn/client/client.html"),
             (
                 "yahoo",
                 "https://help.yahoo.com/kb/generate-third-party-passwords-sln15241.html",
@@ -2453,6 +2520,9 @@ mod tests {
             "yeah",
             "139.com",
             "139/../",
+            "189.cn",
+            "189/../",
+            "189.com",
             "icloud.com",
             "icloud/../",
             "ICLOUD",
@@ -2499,6 +2569,7 @@ mod tests {
             "lark",
             "aliyun",
             "aliyun-qiye",
+            "189",
             "yahoo",
             "yandex",
         ] {

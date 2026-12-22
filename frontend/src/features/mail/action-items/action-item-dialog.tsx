@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useQueryClient } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { t } from '@/i18n'
@@ -15,7 +14,6 @@ import { Textarea } from '@/components/ui/textarea'
 import { toast } from '@/components/ui/toast'
 import type { ActionItemExportInput, ActionItemKind, DetectedActionItem, EmailSummary } from '@/generated/accounts'
 import { clientFailure, type ClientFailure, type MailxClient, type NativeCalendarCapabilities } from '@/lib/mailx-client'
-import { plannerKeys } from '@/lib/query-client'
 import { cn } from '@/lib/utils'
 
 function toDatetimeLocalValue(iso: string | null, allDay: boolean): string {
@@ -83,7 +81,6 @@ function ActionItemDialogBody({
   onAdded: (itemId: string) => void
 }) {
   useTranslation()
-  const queryClient = useQueryClient()
   const [kind, setKind] = useState<ActionItemKind>(item.kind)
   const [title, setTitle] = useState(item.title)
   const [allDay, setAllDay] = useState(item.allDay)
@@ -126,28 +123,6 @@ function ActionItemDialogBody({
     location: kind === 'event' && location.trim() ? location.trim() : null,
     url: url.trim() || null,
     notes: notes.trim() || null,
-  })
-
-  const addToPlanner = () => runAction(async () => {
-    const payload = buildPayload()
-    await client.createPlannerItem({
-      kind: payload.kind === 'event' ? 'event' : 'task',
-      title: payload.title,
-      startAt: payload.startAt,
-      endAt: payload.endAt,
-      allDay: payload.allDay,
-      remindAt: null,
-      location: payload.location,
-      url: payload.url,
-      notes: payload.notes,
-      matchedText: item.matchedText ?? null,
-      emailId: payload.emailId,
-      accountId: emailSummary.accountId,
-    })
-    void queryClient.invalidateQueries({ queryKey: plannerKeys.all })
-    onAdded(item.id)
-    toast.success(t('mail:actionItemPlannerAdded'))
-    onClose()
   })
 
   const runAction = async (fn: () => Promise<void>) => {
@@ -427,14 +402,6 @@ function ActionItemDialogBody({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || (kind === 'event' ? !canSubmitEvent : !canSubmitTask)}
-            onClick={() => void addToPlanner()}
-          >
-            {t('mail:actionItemAddToPlanner')}
-          </Button>
           {kind === 'event' ? (
             <Button disabled={busy || !canSubmitEvent} onClick={() => void addEventPrimary()}>
               {t('mail:actionItemAddToCalendar')}

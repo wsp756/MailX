@@ -127,9 +127,6 @@ pub(crate) fn window_scope(kind: WindowKind) -> RpcScope {
     let scope = match kind {
         WindowKind::Main => RpcScope::Main,
         WindowKind::Composer(draft_id) => RpcScope::Composer { draft_id },
-        // The preview window only reaches attachment commands; those are
-        // authorized by its own window label before dispatch.
-        WindowKind::AttachmentPreview => RpcScope::Main,
     };
     debug_assert_eq!(scope.caller(), kind.caller());
     scope

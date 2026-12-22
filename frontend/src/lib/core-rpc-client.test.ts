@@ -44,6 +44,31 @@ describe('createCoreRpcMethods', () => {
     await rpc.updateMailTag({ id: 'tag-1', name: 'Follow up' })
     await rpc.deleteMailTag('tag-1')
     await rpc.reorderMailTags(['tag-2', 'tag-1'])
+    await rpc.listMailRules()
+    await rpc.upsertMailRule({
+      id: null,
+      name: 'Receipts',
+      enabled: true,
+      accountId: null,
+      direction: 'incoming',
+      matchMode: 'all',
+      conditions: [{ field: 'subject', op: 'contains', values: ['Invoice'] }],
+      actions: {
+        tagIds: ['tag-1'],
+        skipInbox: true,
+        moveToFolderId: null,
+        markRead: false,
+        markStarred: false,
+        muteNotification: true,
+        moveToTrash: false,
+        setCategory: null,
+      },
+      stopProcessing: true,
+    })
+    await rpc.deleteMailRule('rule-1')
+    await rpc.reorderMailRules(['rule-2', 'rule-1'])
+    await rpc.previewMailRule({ ruleId: 'rule-1', draft: null, includeArchived: false })
+    await rpc.runMailRule({ ruleId: 'rule-1', draft: null, includeArchived: true })
     await rpc.setEmailTags({ emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [] }, true)
     await rpc.setSenderRule('alice@example.com', true, false)
     await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
@@ -51,6 +76,15 @@ describe('createCoreRpcMethods', () => {
     await rpc.suggestContacts('alice', 5)
     await rpc.suggestContacts('team', 8, true)
     await rpc.listContacts()
+    await rpc.mergeContacts({ targetId: 'c-1', sourceIds: ['c-2'], displayName: 'Alice', primaryAddress: 'alice@acme.io', company: 'Acme', title: 'CTO', phone: '', notes: '', isStarred: true })
+    await rpc.importContactsCsv('Name,Email\nAlice,alice@acme.io\n')
+    await rpc.exportContactsCsv(['c-1'])
+    await rpc.listContactStats(['acc-1'])
+    await rpc.listCorrespondentAttachments({ addresses: ['alice@acme.io'], accountIds: ['acc-1'], limit: 10 })
+    await rpc.listOrganizationPeers({ addresses: ['alice@acme.io'], company: 'Acme', excludeContactId: 'c-1', limit: 6 })
+    await rpc.getEmailContext({ emailId: 'mail-1', focusAddress: 'alice@acme.io' })
+    await rpc.extractContactSignature(['alice@acme.io'])
+    await rpc.extractContactSignatureAi(['alice@acme.io'])
     await rpc.setContactAutoSavePreference({ autoSaveContacts: true })
     await rpc.translateEmail('mail-1')
     await rpc.translateEmail('mail-1', 'en')
@@ -68,6 +102,33 @@ describe('createCoreRpcMethods', () => {
       ['tags_update', { request: { id: 'tag-1', name: 'Follow up' } }],
       ['tags_delete', { id: 'tag-1' }],
       ['tags_reorder', { request: { tagIds: ['tag-2', 'tag-1'] } }],
+      ['rules_list'],
+      ['rules_upsert', {
+        request: {
+          id: null,
+          name: 'Receipts',
+          enabled: true,
+          accountId: null,
+          direction: 'incoming',
+          matchMode: 'all',
+          conditions: [{ field: 'subject', op: 'contains', values: ['Invoice'] }],
+          actions: {
+            tagIds: ['tag-1'],
+            skipInbox: true,
+            moveToFolderId: null,
+            markRead: false,
+            markStarred: false,
+            muteNotification: true,
+            moveToTrash: false,
+            setCategory: null,
+          },
+          stopProcessing: true,
+        },
+      }],
+      ['rules_delete', { id: 'rule-1' }],
+      ['rules_reorder', { request: { ruleIds: ['rule-2', 'rule-1'] } }],
+      ['rules_preview', { request: { ruleId: 'rule-1', draft: null, includeArchived: false } }],
+      ['rules_run', { request: { ruleId: 'rule-1', draft: null, includeArchived: true } }],
       ['emails_set_tags', { emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [], partial: true }],
       ['contacts_set_sender_rule', { address: 'alice@example.com', isPriority: true, isBlocked: false }],
       ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],
@@ -75,6 +136,15 @@ describe('createCoreRpcMethods', () => {
       ['contacts_suggest', { query: 'alice', limit: 5 }],
       ['contacts_suggest', { query: 'team', limit: 8, includeGroups: true }],
       ['contacts_list'],
+      ['contacts_merge', { request: { targetId: 'c-1', sourceIds: ['c-2'], displayName: 'Alice', primaryAddress: 'alice@acme.io', company: 'Acme', title: 'CTO', phone: '', notes: '', isStarred: true } }],
+      ['contacts_import_csv', { csvText: 'Name,Email\nAlice,alice@acme.io\n' }],
+      ['contacts_export_csv', { contactIds: ['c-1'] }],
+      ['contacts_list_stats', { accountIds: ['acc-1'] }],
+      ['contacts_list_attachments', { addresses: ['alice@acme.io'], accountIds: ['acc-1'], limit: 10 }],
+      ['contacts_list_org_peers', { addresses: ['alice@acme.io'], company: 'Acme', excludeContactId: 'c-1', limit: 6 }],
+      ['contacts_email_context', { emailId: 'mail-1', focusAddress: 'alice@acme.io' }],
+      ['contacts_extract_signature', { addresses: ['alice@acme.io'] }],
+      ['contacts_ai_extract_signature', { addresses: ['alice@acme.io'] }],
       ['contacts_set_auto_save_preference', { autoSaveContacts: true }],
       ['translation_translate', { emailId: 'mail-1' }],
       ['translation_translate', { emailId: 'mail-1', targetLanguage: 'en' }],

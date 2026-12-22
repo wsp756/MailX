@@ -8,7 +8,6 @@
 
 pub mod accounts;
 pub mod action_items;
-pub mod address_book;
 pub mod ai;
 pub mod assistant;
 pub mod compose_assist;
@@ -20,7 +19,6 @@ pub mod folders;
 pub mod identities;
 pub mod openpgp;
 pub mod outbox;
-pub mod planner;
 pub mod rules;
 pub mod settings;
 pub mod signatures;
@@ -257,7 +255,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "folders_rename_local",
     "folders_delete_local",
     "local_import_undo",
-    // emails (26)
+    // emails (27)
     "emails_list",
     "emails_save_to_local",
     "emails_overview",
@@ -266,6 +264,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_fetch_body",
     "emails_verification_code_status",
     "emails_request_previews",
+    "emails_warm_body_session",
     "emails_set_flag",
     "emails_delete",
     "emails_undo_delete",
@@ -279,6 +278,7 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
     "emails_mark_scope_read",
@@ -291,26 +291,20 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
-    // planner (4)
-    "planner_list",
-    "planner_create",
-    "planner_update",
-    "planner_delete",
-    // rules (7)
-    "local_rules_list",
-    "local_rules_create",
-    "local_rules_update",
-    "local_rules_delete",
-    "local_rules_set_enabled",
-    "local_rules_reorder",
-    "local_rules_apply_history",
+    // rules (6)
+    "rules_list",
+    "rules_upsert",
+    "rules_delete",
+    "rules_reorder",
+    "rules_preview",
+    "rules_run",
     // sync (5)
     "sync_states",
     "sync_refresh",
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
-    // contacts (19)
+    // contacts (28)
     "contacts_list",
     "contacts_upsert",
     "contacts_delete",
@@ -322,6 +316,15 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "contacts_set_suppression",
     "contacts_import_vcard",
     "contacts_export_vcard",
+    "contacts_merge",
+    "contacts_import_csv",
+    "contacts_export_csv",
+    "contacts_list_stats",
+    "contacts_list_attachments",
+    "contacts_list_org_peers",
+    "contacts_email_context",
+    "contacts_extract_signature",
+    "contacts_ai_extract_signature",
     "contacts_set_auto_save_preference",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
@@ -330,12 +333,6 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "contacts_list_sender_rules",
     "contacts_set_sender_rule",
     "contacts_suggest",
-    // address book (5)
-    "local_ab_list",
-    "local_ab_create",
-    "local_ab_update",
-    "local_ab_delete",
-    "local_ab_upsert",
     // translation (13)
     "translation_status",
     "translation_translate",
@@ -480,7 +477,6 @@ enum RpcDomain {
     Rules,
     Sync,
     Contacts,
-    AddressBook,
     Translation,
     Ai,
     Assistant,
@@ -494,7 +490,6 @@ enum RpcDomain {
     Templates,
     Outbox,
     E2eeSync,
-    Planner,
 }
 
 fn domain_for_command(command: &str) -> Option<RpcDomain> {
@@ -545,6 +540,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_fetch_body"
         | "emails_verification_code_status"
         | "emails_request_previews"
+        | "emails_warm_body_session"
         | "emails_set_flag"
         | "emails_delete"
         | "emails_undo_delete"
@@ -558,6 +554,7 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_unsnooze"
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
+        | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"
         | "emails_mark_scope_read"
@@ -569,17 +566,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
             Some(RpcDomain::Tags)
         }
 
-        "planner_list" | "planner_create" | "planner_update" | "planner_delete" => {
-            Some(RpcDomain::Planner)
-        }
-
-        "local_rules_list"
-        | "local_rules_create"
-        | "local_rules_update"
-        | "local_rules_delete"
-        | "local_rules_set_enabled"
-        | "local_rules_reorder"
-        | "local_rules_apply_history" => Some(RpcDomain::Rules),
+        "rules_list" | "rules_upsert" | "rules_delete" | "rules_reorder" | "rules_preview"
+        | "rules_run" => Some(RpcDomain::Rules),
 
         "sync_states"
         | "sync_refresh"
@@ -598,6 +586,15 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "contacts_set_suppression"
         | "contacts_import_vcard"
         | "contacts_export_vcard"
+        | "contacts_merge"
+        | "contacts_import_csv"
+        | "contacts_export_csv"
+        | "contacts_list_stats"
+        | "contacts_list_attachments"
+        | "contacts_list_org_peers"
+        | "contacts_email_context"
+        | "contacts_extract_signature"
+        | "contacts_ai_extract_signature"
         | "contacts_set_auto_save_preference"
         | "contacts_list_aggregations"
         | "contacts_set_aggregation"
@@ -606,9 +603,6 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "contacts_list_sender_rules"
         | "contacts_set_sender_rule"
         | "contacts_suggest" => Some(RpcDomain::Contacts),
-
-        "local_ab_list" | "local_ab_create" | "local_ab_update" | "local_ab_delete"
-        | "local_ab_upsert" => Some(RpcDomain::AddressBook),
 
         "translation_status"
         | "translation_translate"
@@ -761,11 +755,9 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
-        RpcDomain::Planner => planner::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
         RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,
-        RpcDomain::AddressBook => address_book::dispatch(ctx, command, payload).await,
         RpcDomain::Translation => translation::dispatch(ctx, command, payload).await,
         RpcDomain::Ai => ai::dispatch(ctx, command, payload).await,
         RpcDomain::Assistant => assistant::dispatch(ctx, command, payload).await,

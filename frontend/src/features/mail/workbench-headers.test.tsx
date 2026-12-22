@@ -914,7 +914,7 @@ describe('the folded reader survives a restart', () => {
   const toggle = () => screen.getByRole('button', { name: /^(收起|展开)邮件内容$/ })
   const savedLayout = (client: ReturnType<typeof setup>['client'], readerCollapsed: boolean) =>
     client.getSettings.mockResolvedValue({
-      settings: { ...DEFAULT_SETTINGS, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, layout: { ...DEFAULT_LAYOUT, readerCollapsed } }, effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
+      settings: { ...DEFAULT_SETTINGS, general: { language: 'zh-CN', autoUpdate: true, updateSource: 'github', closeBehavior: 'ask', releaseUiInBackground: false, showMenuBarIcon: false, showMenuBarUnreadCount: false, hideDockInBackground: false, silentStart: false, singleKeyShortcuts: true, startupView: 'inbox', downloadDirectory: null, askDownloadLocation: true }, layout: { ...DEFAULT_LAYOUT, readerCollapsed } }, effectiveLocale: 'zh-CN', revision: 0, stored: true, recovered: false,
     })
 
   it('starts folded when it was left folded, and shown by default', async () => {
@@ -1036,5 +1036,41 @@ describe('single-pane reading', () => {
     expect(screen.queryByRole('list', { name: '邮件列表' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '返回邮件列表' }))
     expect(await screen.findByRole('list', { name: '邮件列表' })).toBeInTheDocument()
+  })
+
+  it('shows replied and forwarded status in the single-message reader and switches to conversation view', async () => {
+    const first = email('first', { subject: '项目进度', bodyState: 'ready', isRead: true, isReplied: true })
+    const second = email('second', { subject: 'Re: 项目进度', bodyState: 'ready', isRead: true })
+    const forwarded = email('fwd', { subject: '转发资料', bodyState: 'ready', isRead: true, isForwarded: true })
+    const { client } = setup([first, forwarded])
+    client.getEmail.mockImplementation(async (id) => ({
+      ...detail(id === first.id ? first : id === forwarded.id ? forwarded : second),
+      to: [{ name: null, address: 'lin@example.com' }],
+    }))
+    client.getConversation.mockImplementation(async (id) => ({
+      messages: id === first.id ? [first, second] : [forwarded],
+      possiblyIncomplete: false,
+    }))
+    const user = userEvent.setup()
+    render(withTitleBar(<Workbench client={client} />))
+    await screen.findByRole('list', { name: '邮件列表' })
+
+    // Open replied message (starts in conversation mode because it has 2 messages); switch to single view.
+    await user.click(rows()[0])
+    await user.click(await screen.findByRole('tab', { name: '单封' }))
+    const status = await screen.findByText('你已回复此邮件')
+    expect(status.closest('[data-slot="reader-response-status"]')).toBeInTheDocument()
+
+    // Clicking "查看对话" switches back to conversation mode where compact header markers replace the status line.
+    await user.click(screen.getByRole('button', { name: '查看对话' }))
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '对话' })).toHaveAttribute('aria-selected', 'true')
+    })
+    expect(document.querySelector('[data-slot="reader-response-status"]')).toBeNull()
+
+    // Opening a standalone forwarded message shows the forwarded status without a conversation jump button.
+    await user.click(rows()[1])
+    expect(await screen.findByText('你已转发此邮件')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '查看对话' })).not.toBeInTheDocument()
   })
 })

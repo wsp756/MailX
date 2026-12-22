@@ -4,7 +4,7 @@ import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
-import { useUpdateGeneral } from '@/features/settings/settings-queries'
+import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { failureText, releaseDate, releaseUrl, restartBlockedText, retry as retryUpdate } from './details'
 import { UpdateNotes } from './update-notes'
@@ -36,7 +36,6 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
 }) {
   const { i18n } = useTranslation()
   const [restartRefusal, setRestartRefusal] = useState<string | null>(null)
-  const updateGeneral = useUpdateGeneral(client)
   const version = updateVersion(snapshot)
   if (!version) return null
   const percent = downloadPercent(snapshot)
@@ -71,7 +70,11 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
           {info?.notes
             ? <UpdateNotes notes={info.notes} onOpenLink={openLink} truncatedHint={t('updater:notesTruncated')} />
             : <p className="text-sm text-muted-foreground">{t('updater:noNotes')}</p>}
-          {!snapshot.canInstall && <p className="mt-3 text-xs text-muted-foreground">{t('updater:installUnavailable')}</p>}
+          {!snapshot.canInstall && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              {t(supports('inAppUpdate') ? 'updater:installUnavailable' : 'updater:webInstallUnavailable')}
+            </p>
+          )}
         </div>
         {showStatusStrip && (
           <div className="border-t bg-muted/30 px-5 py-2.5">
@@ -99,28 +102,14 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
           </div>
         )}
         <DialogFooter className="flex-row items-center justify-between gap-2 border-t px-5 py-3">
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-ml-2 text-muted-foreground hover:text-foreground"
-              onClick={() => openLink(releaseUrl(version))}
-            >
-              {t('updater:viewOnGitHub')}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={updateGeneral.isPending}
-              className="text-muted-foreground hover:text-foreground"
-              onClick={() => {
-                updateGeneral.mutate({ ignoredUpdateVersion: version })
-                handleOpenChange(false)
-              }}
-            >
-              {t('updater:ignoreThisVersion')}
-            </Button>
-          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-2 text-muted-foreground hover:text-foreground"
+            onClick={() => openLink(releaseUrl(version))}
+          >
+            {t('updater:viewOnGitHub')}
+          </Button>
           <div className="ml-auto flex items-center gap-2">
             <Actions
               client={client}

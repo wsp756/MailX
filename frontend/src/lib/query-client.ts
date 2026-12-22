@@ -115,6 +115,14 @@ export const contactKeys = {
   groups: () => [...contactKeys.all, 'groups'] as const,
   collected: (query: string | null) => [...contactKeys.all, 'collected', query] as const,
   suppressions: () => [...contactKeys.all, 'suppressions'] as const,
+  stats: (accountIds?: readonly string[] | null) => [...contactKeys.all, 'stats', accountIds ?? 'all'] as const,
+  attachments: (addresses: readonly string[], accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'attachments', addresses, accountIds ?? 'all'] as const,
+  orgPeers: (addresses: readonly string[], company: string | null, accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'org-peers', addresses, company ?? '', accountIds ?? 'all'] as const,
+  emailContext: (emailId: string, focusAddress?: string | null, accountIds?: readonly string[] | null) =>
+    [...contactKeys.all, 'email-context', emailId, focusAddress ?? '', accountIds ?? 'all'] as const,
+  signature: (addresses: readonly string[]) => [...contactKeys.all, 'signature', addresses] as const,
   aggregations: () => [...contactKeys.all, 'aggregations'] as const,
   senderRules: () => [...contactKeys.all, 'sender-rules'] as const,
 }
@@ -125,22 +133,10 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
-/** Local planner items (calendar events and to-dos); only user edits change them. */
-export const plannerKeys = {
-  all: ['planner'] as const,
-  list: () => [...plannerKeys.all, 'list'] as const,
-}
-
-/** Per-account automatic mail rules. */
+/** Incoming mail automation rules; refreshed on edits, manual runs, and E2EE sync. */
 export const ruleKeys = {
-  all: ['rules'] as const,
-  list: (accountId: string) => [...ruleKeys.all, 'list', accountId] as const,
-}
-
-/** Per-account local address book; only user edits change these entries. */
-export const addressBookKeys = {
-  all: ['address-book'] as const,
-  list: (accountId: string) => [...addressBookKeys.all, 'list', accountId] as const,
+  all: ['mail-rules'] as const,
+  list: () => [...ruleKeys.all, 'list'] as const,
 }
 
 /** Which translation services have a saved key, and what the saved translations take up. Only the user's own edits change them. */
@@ -175,7 +171,6 @@ export function invalidateSyncedCaches(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: templateKeys.all })
   void queryClient.invalidateQueries({ queryKey: tagKeys.all })
   void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
-  void queryClient.invalidateQueries({ queryKey: plannerKeys.all })
   void queryClient.invalidateQueries({ queryKey: contactKeys.all })
   void queryClient.invalidateQueries({ queryKey: aiKeys.all })
   void queryClient.invalidateQueries({ queryKey: translationKeys.all })
