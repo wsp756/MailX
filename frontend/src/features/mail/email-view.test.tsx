@@ -226,7 +226,7 @@ describe('Edit as New entry points', () => {
   it('offers Edit as New in the card bar and toolbar for sent-folder mail', async () => {
     const onRespond = vi.fn()
     mount(email('sent'), { onRespond })
-    const pills = screen.getAllByRole('button', { name: '再次编辑' })
+    const pills = screen.getAllByRole('button', { name: '作为新邮件编辑' })
     expect(pills.length).toBeGreaterThanOrEqual(2)
     await userEvent.click(pills[0])
     expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
@@ -235,14 +235,14 @@ describe('Edit as New entry points', () => {
   it('keeps Edit as New out of the card bar for received mail and inside the toolbar more menu', async () => {
     const onRespond = vi.fn()
     mount(email('inbox'), { onRespond })
-    expect(screen.queryByRole('button', { name: '再次编辑' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '作为新邮件编辑' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '作为新邮件编辑' }))
     expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
   })
 
   it('treats mail from one of the account own addresses as sent-like', () => {
     mount(email('inbox', 'me@example.com'), { isOwnSender: () => true })
-    expect(screen.getAllByRole('button', { name: '再次编辑' }).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getAllByRole('button', { name: '作为新邮件编辑' }).length).toBeGreaterThanOrEqual(2)
   })
 })

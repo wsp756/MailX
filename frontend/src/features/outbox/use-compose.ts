@@ -155,11 +155,11 @@ export function useComposeActions(
     }, intent)
   }, [accounts, client, contextAccountId, run, onChooseSender])
 
-  const respond = useCallback((emailId: string, kind: 'reply' | 'replyAll' | 'forward' | 'editAgain' | 'editAsNew', intent?: OpenIntent) => run(async () => {
+  const respond = useCallback((emailId: string, kind: 'reply' | 'replyAll' | 'forward' | 'editAsNew', intent?: OpenIntent) => run(async () => {
     const request = {
       emailId,
-      // `new` means "edit as a brand-new mail" (upstream `editAsNew`); the
-      // local `editAgain` keeps the original signature/template and is passed through.
+      // `new` means "edit as a brand-new mail" (upstream `editAsNew`);
+      // it uses the current signature instead of the original's copy.
       kind: kind === 'editAsNew' ? 'new' as const : kind,
       clientMutationId: crypto.randomUUID(),
       ...(intent?.quotedText ? { quotedText: intent.quotedText } : {}),

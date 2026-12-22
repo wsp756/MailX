@@ -117,7 +117,7 @@ describe('ReaderToolbar responsive overflow', () => {
     expect(screen.getByRole('button', { name: '全部展开' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '关闭邮件' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '作为新邮件编辑' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
 
     // Shrink available action width to 210px: Tier 4 (归档, 延后, 删除, 回复) stays inline,
@@ -251,7 +251,7 @@ describe('ReaderToolbar responsive overflow', () => {
     )
     await user.click(screen.getByRole('button', { name: '更多操作' }))
     expect(screen.queryByRole('menuitem', { name: '重新拉取正文' })).not.toBeInTheDocument()
-    expect(await screen.findByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
+    expect(await screen.findByRole('menuitem', { name: '作为新邮件编辑' })).toBeInTheDocument()
   })
 
   it('offers Edit as New inline for sent-like mail and inside the more menu for other mail', async () => {
@@ -269,14 +269,14 @@ describe('ReaderToolbar responsive overflow', () => {
       </TooltipProvider>,
     )
     // Received mail: no inline button, only the more menu.
-    expect(screen.queryByRole('button', { name: '再次编辑' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '作为新邮件编辑' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    await user.click(await screen.findByRole('menuitem', { name: '作为新邮件编辑' }))
     expect(onRespond).toHaveBeenCalledWith('editAsNew', undefined)
 
     // Shift-click inside the more menu flips the compose open mode.
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    fireEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }), { shiftKey: true, detail: 1 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: '作为新邮件编辑' }), { shiftKey: true, detail: 1 })
     expect(onRespond).toHaveBeenLastCalledWith('editAsNew', { flip: true })
 
     rerender(
@@ -291,7 +291,7 @@ describe('ReaderToolbar responsive overflow', () => {
         />
       </TooltipProvider>,
     )
-    const inline = screen.getByRole('button', { name: '再次编辑' })
+    const inline = screen.getByRole('button', { name: '作为新邮件编辑' })
     await user.click(inline)
     expect(onRespond).toHaveBeenLastCalledWith('editAsNew', undefined)
   })

@@ -158,7 +158,7 @@ describe('compose entry points', () => {
     // jsdom has no layout, so pointerdown is claimed by the panel resize handle;
     // fireEvent.click opens Base UI menus (see workbench-conversation.test.tsx).
     fireEvent.click(within(toolbar).getByRole('button', { name: '更多操作' }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: '作为新邮件编辑' }))
     await waitFor(() => expect(client.createDraftFrom).toHaveBeenCalledWith({ emailId: 'mail-1', kind: 'new', clientMutationId: expect.any(String) }))
     await waitFor(() => expect(client.openComposer).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222', true))
   })

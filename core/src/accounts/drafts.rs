@@ -495,13 +495,25 @@ impl AccountService {
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
-        let no_signature = edit_as_new.then_some(&crate::DraftSignatureSelection::None);
         let sig_images = match self.prepare_signature_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
-            request.signature.as_ref().or(no_signature),
+            request.signature.as_ref(),
         )? {
             Some((block, images)) if !block.is_empty() => {
+                // Both "edit again" and "edit as new" copy a sent message whose
+                // body still carries the signature it was sent with. Outgoing
+                // HTML drops the signature marker, so the block cannot be
+                // detected as one; drop the duplicate by matching the
+                // signature's own text at the end of the body before inserting
+                // the current signature.
+                if edit_as_new || request.kind == crate::DraftKind::EditAgain {
+                    let signature_text = crate::drafts::body::plain_text_of(&block);
+                    content.body_html = crate::drafts::body::strip_trailing_signature_text(
+                        &content.body_html,
+                        &signature_text,
+                    );
+                }
                 content.body_html = crate::drafts::body::apply_signature_to_html(
                     &content.body_html,
                     Some(&block),

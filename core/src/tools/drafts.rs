@@ -107,8 +107,9 @@ pub struct CreateReplyDraftInput {
     pub body_html: Option<String>,
     /// UUID that makes retries return the same draft. Generated when omitted.
     pub client_mutation_id: Option<String>,
-    /// Whether to append a signature (default true; editAsNew adds none unless
-    /// signatureId is given). Set to false to omit any signature.
+    /// Whether to append the current signature (default true; editAsNew
+    /// replaces the original's copy with it). Set to false to omit any
+    /// signature.
     pub include_signature: Option<bool>,
     /// Explicit signature id from signatures_list. Omit to use the account's default signature.
     pub signature_id: Option<String>,

@@ -226,7 +226,6 @@ const MAIN_ONLY: &[&str] = &[
     "contacts_import_vcard",
     "contacts_export_vcard",
     "contacts_save_vcard_file",
-    "contacts_set_auto_save_preference",
     "contacts_list_aggregations",
     "contacts_set_aggregation",
     "contacts_rename_aggregation",
@@ -429,6 +428,8 @@ const BOTH: &[&str] = &[
     "local_ab_list",
     "contacts_list",
     "contacts_list_groups",
+    // The composer shows the auto-save hint and can enable it in place.
+    "contacts_set_auto_save_preference",
     // Writing help: each window only for its own draft (compose_assist.rs).
     "compose_assist_state",
     "compose_assist_grant_consent",
@@ -910,7 +911,7 @@ mod tests {
             ("contacts_import_vcard", true, false),
             ("contacts_export_vcard", true, false),
             ("contacts_save_vcard_file", true, false),
-            ("contacts_set_auto_save_preference", true, false),
+            ("contacts_set_auto_save_preference", true, true),
             ("contacts_list_aggregations", true, false),
             ("contacts_set_aggregation", true, false),
             ("contacts_rename_aggregation", true, false),

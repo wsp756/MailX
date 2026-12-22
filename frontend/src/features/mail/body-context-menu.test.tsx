@@ -131,7 +131,7 @@ describe('BodyContextMenu and PlainBodySurface', () => {
     expect(screen.getByRole('menuitem', { name: '回复' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '全部回复' })).toBeInTheDocument()
     expect(screen.getByRole('menuitem', { name: '转发' })).toBeInTheDocument()
-    expect(screen.getByRole('menuitem', { name: '再次编辑' })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: '作为新邮件编辑' })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '归档' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '移动到…' })).not.toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: '删除' })).not.toBeInTheDocument()
@@ -159,9 +159,9 @@ describe('BodyContextMenu and PlainBodySurface', () => {
     expect(actions.onAskAiSelection).toHaveBeenCalledWith('关键结论')
     await waitFor(() => expect(screen.queryByRole('menu', { name: '正文菜单' })).not.toBeInTheDocument())
 
-    // "再次编辑" sits at the end of the respond group and works with a selection open.
+    // "作为新邮件编辑" sits at the end of the respond group and works with a selection open.
     dispatchSelectionMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: '再次编辑' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '作为新邮件编辑' }))
     expect(actions.onRespond).toHaveBeenLastCalledWith('editAsNew', undefined)
   })
 

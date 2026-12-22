@@ -677,6 +677,71 @@ pub(crate) fn apply_signature_to_html(
     out
 }
 
+/// Visible text of an HTML fragment, using the same plain-text rules as draft
+/// bodies. Used to compare the signature inserted by the composer with the one
+/// carried in a message that is being reopened.
+pub(crate) fn plain_text_of(html: &str) -> String {
+    let document = Html::parse_fragment(html);
+    plain_text(&document, &|_| None).unwrap_or_default()
+}
+
+fn normalized_signature_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|raw| {
+            let mut line = raw.trim();
+            // `plain_text` appends link annotations like ` <mailto:a@b.com>`.
+            // A reopened message may linkify an address the saved signature
+            // keeps as plain text, so ignore that trailing annotation.
+            if let Some(index) = line.rfind(" <") {
+                let tail = &line[index + 2..];
+                if tail.ends_with('>') && !tail[..tail.len() - 1].chars().any(char::is_whitespace) {
+                    line = &line[..index];
+                }
+            }
+            line.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// Removes the trailing copy of `signature_text` from a reopened message.
+/// Outgoing mail strips the signature marker, so a sent message brings its
+/// signature back as ordinary paragraphs. Inserting the current signature
+/// again would otherwise show it twice. Returns `html` unchanged unless the
+/// tail matches exactly, so real closing content is never removed.
+pub(crate) fn strip_trailing_signature_text(html: &str, signature_text: &str) -> String {
+    let wanted = normalized_signature_lines(signature_text);
+    if wanted.is_empty() {
+        return html.to_owned();
+    }
+    let document = Html::parse_fragment(html);
+    let nodes = top_level_nodes(&document);
+    if nodes.len() < 2 {
+        return html.to_owned();
+    }
+    let node_lines: Vec<Vec<String>> = nodes
+        .iter()
+        .map(|node| normalized_signature_lines(&plain_text_of(&serialize_subtree(*node))))
+        .collect();
+    // The signature must occupy a whole suffix of top-level nodes and leave
+    // earlier content behind; a mid-node match cannot be removed node-wise.
+    for start in (1..nodes.len()).rev() {
+        let tail: Vec<String> = node_lines[start..].iter().flatten().cloned().collect();
+        if tail != wanted {
+            continue;
+        }
+        if node_lines[..start].iter().all(Vec::is_empty) {
+            continue;
+        }
+        let mut out = String::new();
+        for node in &nodes[..start] {
+            out.push_str(&serialize_subtree(*node));
+        }
+        return out;
+    }
+    html.to_owned()
+}
+
 /// Final HTML and text for sending: `<img>` elements whose Content-ID has no
 /// stored image are removed, and the text writes `[alt]` or `[file name]`.
 /// `images` maps Content-IDs to file names for every row that will be sent.
@@ -2356,6 +2421,40 @@ mod tests {
         locale: SupportedLocale,
     ) -> String {
         quote_cached_source(html, links, text, locale).html
+    }
+
+    #[test]
+    fn strip_trailing_signature_removes_only_the_matching_tail() {
+        let body = "<p>各位好</p><p>附件请查收</p><p>吴生朴</p><p>数字娱乐研发三部</p>";
+        let signature = "吴生朴\n数字娱乐研发三部";
+        assert_eq!(
+            strip_trailing_signature_text(body, signature),
+            "<p>各位好</p><p>附件请查收</p>"
+        );
+    }
+
+    #[test]
+    fn strip_trailing_signature_ignores_link_annotation_differences() {
+        let body = "<p>正文</p><p>吴生朴</p><p><a href=\"mailto:wushengpu@star-net.cn\">wushengpu@star-net.cn</a></p>";
+        let signature = "吴生朴\nwushengpu@star-net.cn";
+        assert_eq!(
+            strip_trailing_signature_text(body, signature),
+            "<p>正文</p>"
+        );
+    }
+
+    #[test]
+    fn strip_trailing_signature_keeps_body_when_tail_differs() {
+        let body = "<p>正文</p><p>吴生朴</p><p>数字娱乐研发三部</p>";
+        let signature = "另一个人\n另一家公司";
+        assert_eq!(strip_trailing_signature_text(body, signature), body);
+    }
+
+    #[test]
+    fn strip_trailing_signature_keeps_a_single_signature_only_body() {
+        let body = "<p>吴生朴</p><p>数字娱乐研发三部</p>";
+        let signature = "吴生朴\n数字娱乐研发三部";
+        assert_eq!(strip_trailing_signature_text(body, signature), body);
     }
 
     #[test]

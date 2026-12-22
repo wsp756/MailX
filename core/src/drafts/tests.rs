@@ -4088,7 +4088,7 @@ async fn edit_as_new_keeps_the_originals_headers_and_body_without_a_quote() {
 }
 
 #[tokio::test]
-async fn edit_as_new_skips_default_template_and_signature_but_honours_explicit_ones() {
+async fn edit_as_new_skips_default_template_but_uses_the_current_signature() {
     let f = fixture(&[plain("Original body")]);
     let templates = f
         .core
@@ -4128,7 +4128,7 @@ async fn edit_as_new_skips_default_template_and_signature_but_honours_explicit_o
 
     let draft = f.derive(0, DraftKind::New).unwrap();
     assert!(!draft.body_html.contains("Template body"));
-    assert!(!draft.body_html.contains("Default signature"));
+    assert!(draft.body_html.contains("Default signature"));
     assert_eq!(draft.subject, "Synthetic fixture");
     assert!(draft.body_html.contains("Original body"));
 
@@ -4397,6 +4397,75 @@ async fn edit_as_new_restores_explicit_bcc_from_local_sent_envelope_only() {
         .map(|a| a.address.as_str())
         .collect();
     assert_eq!(legacy_bcc, ["legacy-bcc@example.com"]);
+}
+
+#[tokio::test]
+async fn edit_again_drops_the_old_signature_copied_from_the_sent_body() {
+    // A message already sent by MailX: outgoing HTML keeps the signature text
+    // but drops the signature marker. Its body therefore carries the signature
+    // as ordinary paragraphs.
+    let html = "<p>各位好，请查收附件。</p><p>吴生朴</p><p>数字娱乐研发三部</p>";
+    let raw = format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}").into_bytes();
+    let f = fixture(&[raw]);
+
+    // The account's current signature has the same text; the composer inserts
+    // it again when the message is reopened.
+    let saved = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Work".into(),
+            body_html: "<p>吴生朴</p><p>数字娱乐研发三部</p>".into(),
+            editor_mode: None,
+            staged_images: vec![],
+        })
+        .unwrap();
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(saved.signatures[0].id.clone()),
+        })
+        .unwrap();
+
+    let draft = f.derive(0, DraftKind::EditAgain).unwrap();
+    let signature_count = draft.body_html.matches("吴生朴").count();
+    assert_eq!(
+        signature_count, 1,
+        "the reopened draft must carry one signature, got: {}",
+        draft.body_html
+    );
+    assert!(draft.body_html.contains("请查收附件"));
+}
+
+#[tokio::test]
+async fn edit_as_new_drops_the_old_signature_copied_from_the_sent_body() {
+    let html = "<p>各位好，请查收附件。</p><p>吴生朴</p><p>数字娱乐研发三部</p>";
+    let raw = format!("Content-Type: text/html; charset=utf-8\r\n\r\n{html}").into_bytes();
+    let f = fixture(&[raw]);
+
+    let saved = f
+        .core
+        .save_signature(crate::SaveSignatureRequest {
+            id: None,
+            name: "Work".into(),
+            body_html: "<p>吴生朴</p><p>数字娱乐研发三部</p>".into(),
+            editor_mode: None,
+            staged_images: vec![],
+        })
+        .unwrap();
+    f.core
+        .set_default_signature(crate::SetDefaultSignatureRequest {
+            signature_id: Some(saved.signatures[0].id.clone()),
+        })
+        .unwrap();
+
+    let draft = f.derive(0, DraftKind::New).unwrap();
+    let signature_count = draft.body_html.matches("吴生朴").count();
+    assert_eq!(
+        signature_count, 1,
+        "edit-as-new must carry one signature, got: {}",
+        draft.body_html
+    );
+    assert!(draft.body_html.contains("请查收附件"));
 }
 
 #[path = "variable_tests.rs"]
