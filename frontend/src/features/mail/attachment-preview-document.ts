@@ -885,6 +885,39 @@ async function renderLegacyDoc(bytes: ArrayBuffer): Promise<PreparedDocument> {
   return { html: wrapDocument(plain), native: false }
 }
 
+const preloadedModules = new Set<AttachmentPreviewKind>()
+
+/**
+ * Starts fetching a heavy viewer module while attachment bytes are still being
+ * read over IPC. Errors are ignored here so the real prepare call surfaces them.
+ */
+export function preloadAttachmentDocumentModule(kind: AttachmentPreviewKind): void {
+  if (preloadedModules.has(kind)) return
+  preloadedModules.add(kind)
+  void (async () => {
+    switch (kind) {
+      case 'markdown':
+        await import('marked')
+        break
+      case 'spreadsheet':
+        await import('xlsx')
+        break
+      case 'docx':
+        await import('mammoth')
+        break
+      case 'doc':
+        await import('@zhenghy/doc-preview')
+        break
+      case 'pdf':
+      case 'html':
+      case 'text':
+        break
+    }
+  })().catch(() => {
+    preloadedModules.delete(kind)
+  })
+}
+
 export async function prepareAttachmentDocument(
   kind: AttachmentPreviewKind,
   bytes: ArrayBuffer,

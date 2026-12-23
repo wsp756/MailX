@@ -3,7 +3,10 @@
 //! on the desktop, an HTTP download on a server) is the host's business.
 use super::MailxCore;
 use crate::{AppError, ErrorCode, mail::filename::safe_file_name, mail::render};
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex},
+};
 
 /// Everything about an attachment a host needs before it asks for the bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +46,71 @@ impl AttachmentSink for Vec<u8> {
 
 fn missing() -> AppError {
     AppError::new(ErrorCode::NotFound)
+}
+
+/// Bounded in-memory cache of decoded attachment bytes. Repeated previews of
+/// the same attachment skip reading the whole raw message and re-parsing its
+/// MIME tree. The key includes the current body blob hash and sanitizer
+/// version, so a re-synced message never returns stale bytes.
+const CACHE_MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+const CACHE_TRIM_TARGET_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+struct AttachmentCacheKey {
+    email_id: String,
+    attachment_id: String,
+    raw_sha256: String,
+    sanitizer_version: u32,
+}
+
+#[derive(Default)]
+struct AttachmentCacheState {
+    order: VecDeque<AttachmentCacheKey>,
+    values: HashMap<AttachmentCacheKey, (AttachmentInfo, Arc<Vec<u8>>)>,
+    total_bytes: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct AttachmentCache {
+    state: Mutex<AttachmentCacheState>,
+}
+
+impl AttachmentCache {
+    fn get(&self, key: &AttachmentCacheKey) -> Option<(AttachmentInfo, Arc<Vec<u8>>)> {
+        let mut state = self.state.lock().ok()?;
+        let entry = state.values.get(key)?.clone();
+        if let Some(pos) = state.order.iter().position(|item| item == key) {
+            state.order.remove(pos);
+        }
+        state.order.push_back(key.clone());
+        Some(entry)
+    }
+
+    fn insert(&self, key: AttachmentCacheKey, info: AttachmentInfo, bytes: Vec<u8>) {
+        if bytes.len() > CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if let Some(pos) = state.order.iter().position(|item| item == &key) {
+            state.order.remove(pos);
+        }
+        if let Some((_, old)) = state.values.remove(&key) {
+            state.total_bytes = state.total_bytes.saturating_sub(old.len());
+        }
+        state.total_bytes = state.total_bytes.saturating_add(bytes.len());
+        state.values.insert(key.clone(), (info, Arc::new(bytes)));
+        state.order.push_back(key);
+        while state.total_bytes > CACHE_TRIM_TARGET_BYTES {
+            let Some(oldest) = state.order.pop_front() else {
+                break;
+            };
+            if let Some((_, removed)) = state.values.remove(&oldest) {
+                state.total_bytes = state.total_bytes.saturating_sub(removed.len());
+            }
+        }
+    }
 }
 
 /// Attachment ids are `<email id>:<part index>`, as the email detail lists them.
@@ -233,50 +301,82 @@ impl MailxCore {
         attachment_id: &str,
     ) -> Result<AttachmentFile, AppError> {
         let index = part_index(email_id, attachment_id)?;
-        let (identity, partial, blob, part) = {
+        let (identity, partial, blob, part, mut cache_key) = {
             let service = self.read_accounts()?;
             let identity = service.body_identity(email_id)?;
             let partial = service.body_is_partial(&identity)?;
             let (blob, part) = service
                 .body_attachment(&identity, index)?
                 .ok_or_else(missing)?;
-            (identity, partial, blob, part)
+            let cache_key =
+                service
+                    .body_stamp(&identity)?
+                    .map(|(raw, version)| AttachmentCacheKey {
+                        email_id: email_id.to_owned(),
+                        attachment_id: attachment_id.to_owned(),
+                        raw_sha256: raw.sha256,
+                        sanitizer_version: version,
+                    });
+            (identity, partial, blob, part, cache_key)
         };
+        if let Some(key) = &cache_key
+            && let Some((cached_info, bytes)) = self.attachment_cache.get(key)
+        {
+            return Ok(AttachmentFile {
+                info: cached_info,
+                bytes: (*bytes).clone(),
+            });
+        }
+
         if partial && !part.is_inline {
-            // A deferred attachment lives only on the server. When the message
-            // is above the whole-message bound the body can never be upgraded:
-            // read a deferred stub through its MIME section, reject an
-            // unfetchable stub rather than returning 0 bytes, and read small
-            // non-deferred attachments directly from the local partial blob.
+            // A deferred attachment lives only on the server. Fetch only its
+            // MIME section instead of downloading the whole message first, so
+            // previewing one large attachment stays fast. Unfetchable stubs on
+            // an upgradeable body fall back to the usual full-body path.
             let cannot_upgrade = identity
                 .size
                 .is_some_and(|size| size > render::MAX_MESSAGE_BYTES as u64);
-            if cannot_upgrade {
-                let blobs = self.read_accounts()?.body_blobs();
-                let raw = self.read_attachment_snapshot(&identity, &blob, &blobs)?;
-                let has_section = render::deferred_attachment(&raw, index).is_some();
-                let is_deferred_stub = render::is_deferred_attachment_stub(&raw, index);
-                if has_section {
-                    let bytes = self
-                        .deferred_attachment_blocking(email_id, index)?
-                        .ok_or_else(|| AppError::new(ErrorCode::BodyFetchFailed))?;
-                    let unchanged = self
-                        .read_accounts()?
-                        .body_stamp(&identity)?
-                        .is_some_and(|(current, _)| current == blob);
-                    if !unchanged {
-                        return Err(missing());
+            let blobs = self.read_accounts()?.body_blobs();
+            let raw = self.read_attachment_snapshot(&identity, &blob, &blobs)?;
+            let has_section = render::deferred_attachment(&raw, index).is_some();
+            let is_deferred_stub = render::is_deferred_attachment_stub(&raw, index);
+            if has_section {
+                match self.deferred_attachment_blocking(email_id, index) {
+                    Ok(Some(bytes)) => {
+                        let unchanged = self
+                            .read_accounts()?
+                            .body_stamp(&identity)?
+                            .is_some_and(|(current, _)| current == blob);
+                        if !unchanged {
+                            return Err(missing());
+                        }
+                        let file_info = info(&part);
+                        self.store_cached(cache_key.as_ref(), &file_info, &bytes);
+                        return Ok(AttachmentFile {
+                            info: file_info,
+                            bytes,
+                        });
                     }
-                    return Ok(AttachmentFile {
-                        info: info(&part),
-                        bytes,
-                    });
+                    Ok(None) => {}
+                    Err(error) if cannot_upgrade => return Err(error),
+                    Err(_) => {}
                 }
+            }
+            if cannot_upgrade {
                 if is_deferred_stub {
                     return Err(AppError::new(ErrorCode::BodyFetchFailed));
                 }
             } else {
                 self.ensure_full_body_blocking(email_id)?;
+                cache_key = self
+                    .read_accounts()?
+                    .body_stamp(&identity)?
+                    .map(|(raw, version)| AttachmentCacheKey {
+                        email_id: email_id.to_owned(),
+                        attachment_id: attachment_id.to_owned(),
+                        raw_sha256: raw.sha256,
+                        sanitizer_version: version,
+                    });
             }
         }
         let (raw, blobs, part) = {
@@ -288,10 +388,19 @@ impl MailxCore {
         };
         let message = self.read_attachment_snapshot(&identity, &raw, &blobs)?;
         let content = render::attachment_content(&message, index).map_err(|_| missing())?;
+        let file_info = info(&part);
+        self.store_cached(cache_key.as_ref(), &file_info, &content.bytes);
         Ok(AttachmentFile {
-            info: info(&part),
+            info: file_info,
             bytes: content.bytes,
         })
+    }
+
+    fn store_cached(&self, key: Option<&AttachmentCacheKey>, info: &AttachmentInfo, bytes: &[u8]) {
+        if let Some(key) = key {
+            self.attachment_cache
+                .insert(key.clone(), info.clone(), bytes.to_vec());
+        }
     }
 
     /// Reads one deferred attachment of a partial body from the server.
@@ -653,5 +762,47 @@ mod tests {
             .expect("legacy stub without section must fail");
         assert_eq!(err.code, ErrorCode::BodyFetchFailed);
         assert!(connections.try_recv().is_err());
+    }
+
+    #[test]
+    fn attachment_cache_is_scoped_to_body_stamp_and_bounded() {
+        let cache = AttachmentCache::default();
+        let key = |sha: &str, id: &str| AttachmentCacheKey {
+            email_id: "email-1".to_owned(),
+            attachment_id: id.to_owned(),
+            raw_sha256: sha.to_owned(),
+            sanitizer_version: 7,
+        };
+        let info = AttachmentInfo {
+            file_name: "report.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+            size: 4,
+        };
+        cache.insert(key("raw-1", "att-1"), info.clone(), b"data".to_vec());
+        let (found, bytes) = cache.get(&key("raw-1", "att-1")).unwrap();
+        assert_eq!(found, info);
+        assert_eq!(&*bytes, b"data");
+        // A re-synced body has a different hash and must never see stale bytes.
+        assert!(cache.get(&key("raw-2", "att-1")).is_none());
+        // Oversized entries are skipped instead of blowing the memory budget.
+        cache.insert(
+            key("raw-1", "att-huge"),
+            info.clone(),
+            vec![0; CACHE_MAX_ENTRY_BYTES + 1],
+        );
+        assert!(cache.get(&key("raw-1", "att-huge")).is_none());
+        // Inserting beyond the trim target evicts the least recently used entry.
+        for index in 0..7 {
+            cache.insert(
+                key("raw-1", &format!("att-{index}")),
+                info.clone(),
+                vec![1; 4 * 1024 * 1024],
+            );
+        }
+        // `att-1` was refreshed by the get above, so the untouched `att-0` is evicted.
+        assert!(cache.get(&key("raw-1", "att-0")).is_none());
+        assert!(cache.get(&key("raw-1", "att-1")).is_some());
+        let state = cache.state.lock().unwrap();
+        assert!(state.total_bytes <= CACHE_TRIM_TARGET_BYTES);
     }
 }

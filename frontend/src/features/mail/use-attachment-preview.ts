@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
 import type { AttachmentPreviewKind } from './attachment-format'
-import { prepareAttachmentDocument, type PreparedDocument } from './attachment-preview-document'
+import {
+  prepareAttachmentDocument,
+  preloadAttachmentDocumentModule,
+  type PreparedDocument,
+} from './attachment-preview-document'
 
 /**
  * Re-validates a forwarded workbook link in the host before it reaches the
@@ -82,6 +86,8 @@ export function useAttachmentPreview(
     if (requestKey === 'idle' || !read || !emailId || !attachmentId || !previewKind) return
     let active = true
     let createdUrl: string | null = null
+    // Overlap the heavy viewer module download with the IPC byte read.
+    preloadAttachmentDocumentModule(previewKind)
     void read(emailId, attachmentId).then(
       async (bytes) => {
         try {

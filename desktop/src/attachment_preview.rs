@@ -14,10 +14,24 @@ use std::{
 };
 
 use mailx_core::{AppError, ErrorCode};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::attachment_save::write_unique_in_dir;
 use crate::window_access::ATTACHMENT_PREVIEW_LABEL;
+
+/// Sent to the mounted preview view so switching attachments does not reload
+/// the whole frontend bundle (and re-parse heavy document viewer modules).
+pub(crate) const PREVIEW_REQUEST_EVENT: &str = "mailx:attachment-preview-request";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewRequestPayload<'a> {
+    email_id: &'a str,
+    attachment_id: &'a str,
+    filename: &'a str,
+    size: u64,
+}
 
 const PREVIEW_DIRECTORY: &str = "previews";
 const PREVIEW_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -72,13 +86,30 @@ pub(crate) fn open_preview_window<R: tauri::Runtime>(
     };
 
     if let Some(existing) = app.get_webview_window(ATTACHMENT_PREVIEW_LABEL) {
-        let mut target = existing.url().map_err(|_| window_error())?;
-        target.set_query(Some(query));
         let _ = existing.set_title(title);
-        existing.navigate(target).map_err(|_| window_error())?;
         let _ = existing.unminimize();
         let _ = existing.show();
-        return existing.set_focus().map_err(|_| window_error());
+        let _ = existing.set_focus();
+        let payload = PreviewRequestPayload {
+            email_id,
+            attachment_id,
+            filename,
+            size,
+        };
+        if app
+            .emit_to(
+                EventTarget::webview_window(ATTACHMENT_PREVIEW_LABEL),
+                PREVIEW_REQUEST_EVENT,
+                payload,
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+        // Only fall back to a full navigation if the event channel is gone.
+        let mut target = existing.url().map_err(|_| window_error())?;
+        target.set_query(Some(query));
+        return existing.navigate(target).map_err(|_| window_error());
     }
 
     let window = WebviewWindowBuilder::new(
@@ -212,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_second_attachment_navigates_the_existing_window() {
+    fn opening_a_second_attachment_updates_the_existing_window_in_place() {
         let app = tauri::test::mock_app();
         open_preview_window(app.handle(), "email-1", "att-1", "one.pdf", 10).unwrap();
         open_preview_window(app.handle(), "email-2", "att-2", "two.pdf", 20).unwrap();
@@ -221,8 +252,25 @@ mod tests {
         assert_eq!(windows.len(), 1, "the preview webview is reused");
         let window = windows.get(ATTACHMENT_PREVIEW_LABEL).unwrap();
         let query = window.url().unwrap().query().unwrap_or_default().to_owned();
-        assert!(query.contains("emailId=email-2"), "{query}");
-        assert!(query.contains("attachmentId=att-2"), "{query}");
-        assert!(query.contains("size=20"), "{query}");
+        assert!(query.contains("emailId=email-1"), "{query}");
+        assert!(
+            !query.contains("emailId=email-2"),
+            "switching attachments must not reload the page: {query}"
+        );
+    }
+
+    #[test]
+    fn preview_request_payload_uses_camel_case() {
+        let payload = PreviewRequestPayload {
+            email_id: "email-1",
+            attachment_id: "att-2",
+            filename: "two.pdf",
+            size: 20,
+        };
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["emailId"], "email-1");
+        assert_eq!(json["attachmentId"], "att-2");
+        assert_eq!(json["filename"], "two.pdf");
+        assert_eq!(json["size"], 20);
     }
 }

@@ -9,6 +9,9 @@ import { onDesktopShell } from './host'
 
 export const ATTACHMENT_PREVIEW_LABEL = 'attachment-preview'
 
+/** Host event used to swap the attachment in an already-mounted preview view. */
+export const ATTACHMENT_PREVIEW_REQUEST_EVENT = 'mailx:attachment-preview-request'
+
 export type AttachmentPreviewRequest = {
   emailId: string
   attachmentId: string

@@ -1,5 +1,6 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
+import { listen } from '@tauri-apps/api/event'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
@@ -22,7 +23,11 @@ import { host, mockSeed, transport } from '@/lib/host'
 import { createDesktopClient, type MailxClient } from '@/lib/mailx-client'
 import { createHttpClient } from '@/lib/http-client'
 import { composerScheduledAt, windowRole } from '@/lib/composer-window'
-import { attachmentPreviewRequest } from '@/lib/attachment-preview-window'
+import {
+  ATTACHMENT_PREVIEW_REQUEST_EVENT,
+  attachmentPreviewRequest,
+  type AttachmentPreviewRequest,
+} from '@/lib/attachment-preview-window'
 import { AttachmentPreviewWindow } from '@/features/mail/attachment-preview-window'
 import { createMockClient, seedPreviewOutbox } from '@/lib/mock-client'
 import { createQueryClient } from '@/lib/query-client'
@@ -69,7 +74,31 @@ const queryClient = createQueryClient()
 
 const previewPlatform = import.meta.env.DEV ? previewPlatformFromUrl(window.location.search) : null
 const role = windowRole()
-const attachmentPreview = transport === 'ipc' ? attachmentPreviewRequest() : null
+const initialAttachmentPreview = transport === 'ipc' ? attachmentPreviewRequest() : null
+
+/**
+ * Keeps the preview WebView mounted when the host sends another attachment, so
+ * switching previews never reloads the bundle or re-parses viewer modules.
+ */
+function AttachmentPreviewRoute({ client, initialRequest }: { client: MailxClient; initialRequest: AttachmentPreviewRequest }) {
+  const [request, setRequest] = useState(initialRequest)
+  useEffect(() => {
+    let active = true
+    let unlisten: (() => void) | undefined
+    void listen<AttachmentPreviewRequest>(ATTACHMENT_PREVIEW_REQUEST_EVENT, (event) => {
+      const payload = event.payload
+      if (payload && payload.emailId && payload.attachmentId) setRequest(payload)
+    }).then((stop) => {
+      if (active) unlisten = stop
+      else stop()
+    }).catch(() => undefined)
+    return () => {
+      active = false
+      unlisten?.()
+    }
+  }, [])
+  return <AttachmentPreviewWindow client={client} request={request} />
+}
 const previewLifecycle = role.kind === 'main' && previewPlatform && host === 'browser'
   ? createPreviewLifecycleClient(previewPlatform, client, previewPlatform === 'macos' || new URLSearchParams(window.location.search).get('tray') !== 'unavailable')
   : null
@@ -139,11 +168,11 @@ function App() {
     )
   }
 
-  if (attachmentPreview) {
+  if (initialAttachmentPreview) {
     return (
       <QueryClientProvider client={queryClient}>
         <Toaster />
-        <AttachmentPreviewWindow client={client} request={attachmentPreview} />
+        <AttachmentPreviewRoute client={client} initialRequest={initialAttachmentPreview} />
       </QueryClientProvider>
     )
   }
