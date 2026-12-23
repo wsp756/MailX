@@ -42,7 +42,34 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<PlannerItem> {
 
 const COLUMNS: &str = "id, kind, title, start_at, end_at, all_day, remind_at, location, url, notes, matched_text, email_id, account_id, done, sort_order, created_at, updated_at";
 
+/// Minimal row for the periodic reminder worker: avoids loading notes,
+/// matched text, locations and other unused fields for every planner item.
+pub(crate) struct DuePlannerReminder {
+    pub(crate) id: String,
+    pub(crate) kind: PlannerKind,
+    pub(crate) title: String,
+    pub(crate) remind_at: String,
+}
+
 impl Storage {
+    pub(crate) fn list_due_planner_reminders(&self) -> Result<Vec<DuePlannerReminder>, AppError> {
+        let mut stmt = self.db.prepare_cached(
+            "SELECT id, kind, title, remind_at FROM planner_items
+             WHERE done = 0 AND remind_at IS NOT NULL
+             ORDER BY remind_at ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let kind: String = row.get("kind")?;
+            Ok(DuePlannerReminder {
+                id: row.get("id")?,
+                kind: PlannerKind::from_db(&kind).unwrap_or(PlannerKind::Task),
+                title: row.get("title")?,
+                remind_at: row.get("remind_at")?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub(crate) fn list_planner_items(&self) -> Result<Vec<PlannerItem>, AppError> {
         let mut stmt = self.db.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM planner_items ORDER BY sort_order ASC, CASE WHEN start_at IS NULL THEN 1 ELSE 0 END ASC, start_at ASC, created_at ASC"

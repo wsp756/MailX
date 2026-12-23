@@ -226,60 +226,106 @@ fn address_domain(addr: &str) -> Option<&str> {
     (!domain.is_empty()).then_some(domain)
 }
 
-fn text_matches_chip(text: &str, op: MailRuleTextOp, chip: &str) -> bool {
-    let text_lower = text.to_lowercase();
+/// Compiled regexes are reused across every candidate message in a rule batch.
+/// Regex compilation is orders of magnitude more expensive than matching, so
+/// evaluating a batch of messages must not rebuild the same pattern per chip.
+struct RegexCache(HashMap<String, Option<regex::Regex>>);
+
+impl RegexCache {
+    fn new() -> Self {
+        Self(HashMap::new())
+    }
+
+    fn compiled(&mut self, pattern: &str) -> Option<&regex::Regex> {
+        self.0
+            .entry(pattern.to_owned())
+            .or_insert_with(|| {
+                regex::RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .as_ref()
+    }
+}
+
+fn text_matches_lower(
+    text: &str,
+    text_lower: &str,
+    op: MailRuleTextOp,
+    chip: &str,
+    cache: &mut RegexCache,
+) -> bool {
     let chip_lower = chip.to_lowercase();
     match op {
         MailRuleTextOp::Contains => text_lower.contains(&chip_lower),
         MailRuleTextOp::NotContains => !text_lower.contains(&chip_lower),
         MailRuleTextOp::Equals => text_lower.trim() == chip_lower.trim(),
         MailRuleTextOp::NotEquals => text_lower.trim() != chip_lower.trim(),
-        MailRuleTextOp::Regex => regex::RegexBuilder::new(chip)
-            .case_insensitive(true)
-            .build()
-            .is_ok_and(|re| re.is_match(text)),
-        MailRuleTextOp::DomainEquals => address_domain(&text_lower)
+        MailRuleTextOp::Regex => cache.compiled(chip).is_some_and(|re| re.is_match(text)),
+        MailRuleTextOp::DomainEquals => address_domain(text_lower)
             .is_some_and(|dom| dom.eq_ignore_ascii_case(chip_lower.trim_start_matches('@'))),
         MailRuleTextOp::StartsWith => text_lower.trim_start().starts_with(&chip_lower),
         MailRuleTextOp::EndsWith => text_lower.trim_end().ends_with(&chip_lower),
     }
 }
 
-fn address_matches_chip(addr: &MailAddress, op: MailRuleTextOp, chip: &str) -> bool {
+fn address_matches_chip(
+    address: &str,
+    name: Option<&str>,
+    op: MailRuleTextOp,
+    chip: &str,
+    cache: &mut RegexCache,
+) -> bool {
+    let address_lower = address.to_lowercase();
     match op {
-        MailRuleTextOp::DomainEquals => text_matches_chip(&addr.address, op, chip),
+        MailRuleTextOp::DomainEquals => {
+            text_matches_lower(address, &address_lower, op, chip, cache)
+        }
         MailRuleTextOp::NotContains => {
-            text_matches_chip(&addr.address, op, chip)
-                && addr
-                    .name
-                    .as_deref()
-                    .is_none_or(|name| text_matches_chip(name, op, chip))
+            text_matches_lower(address, &address_lower, op, chip, cache)
+                && name.is_none_or(|name| {
+                    let name_lower = name.to_lowercase();
+                    text_matches_lower(name, &name_lower, op, chip, cache)
+                })
         }
         _ => {
-            text_matches_chip(&addr.address, op, chip)
-                || addr
-                    .name
-                    .as_deref()
-                    .is_some_and(|name| text_matches_chip(name, op, chip))
+            text_matches_lower(address, &address_lower, op, chip, cache)
+                || name.is_some_and(|name| {
+                    let name_lower = name.to_lowercase();
+                    text_matches_lower(name, &name_lower, op, chip, cache)
+                })
         }
     }
 }
 
-fn condition_matches(msg: &RuleCandidateMessage, cond: &MailRuleCondition) -> bool {
+fn condition_matches(
+    msg: &RuleCandidateMessage,
+    cond: &MailRuleCondition,
+    cache: &mut RegexCache,
+) -> bool {
     match cond {
         MailRuleCondition::From { op, values } => {
-            let sender = MailAddress {
-                name: msg.from_name.clone(),
-                address: msg.from_address.clone(),
-            };
             if *op == MailRuleTextOp::NotContains {
-                values
-                    .iter()
-                    .all(|chip| address_matches_chip(&sender, *op, chip))
+                values.iter().all(|chip| {
+                    address_matches_chip(
+                        &msg.from_address,
+                        msg.from_name.as_deref(),
+                        *op,
+                        chip,
+                        cache,
+                    )
+                })
             } else {
-                values
-                    .iter()
-                    .any(|chip| address_matches_chip(&sender, *op, chip))
+                values.iter().any(|chip| {
+                    address_matches_chip(
+                        &msg.from_address,
+                        msg.from_name.as_deref(),
+                        *op,
+                        chip,
+                        cache,
+                    )
+                })
             }
         }
         MailRuleCondition::Recipient { op, values } => {
@@ -287,45 +333,47 @@ fn condition_matches(msg: &RuleCandidateMessage, cond: &MailRuleCondition) -> bo
             if *op == MailRuleTextOp::NotContains {
                 // None of the chips may appear in any To/Cc recipient.
                 values.iter().all(|chip| {
-                    recipients
-                        .clone()
-                        .all(|addr| address_matches_chip(addr, *op, chip))
+                    recipients.clone().all(|addr| {
+                        address_matches_chip(&addr.address, addr.name.as_deref(), *op, chip, cache)
+                    })
                 })
             } else {
                 values.iter().any(|chip| {
-                    recipients
-                        .clone()
-                        .any(|addr| address_matches_chip(addr, *op, chip))
+                    recipients.clone().any(|addr| {
+                        address_matches_chip(&addr.address, addr.name.as_deref(), *op, chip, cache)
+                    })
                 })
             }
         }
         MailRuleCondition::Subject { op, values } => {
+            let subject_lower = msg.subject.to_lowercase();
             if *op == MailRuleTextOp::NotContains {
                 values
                     .iter()
-                    .all(|chip| text_matches_chip(&msg.subject, *op, chip))
+                    .all(|chip| text_matches_lower(&msg.subject, &subject_lower, *op, chip, cache))
             } else {
                 values
                     .iter()
-                    .any(|chip| text_matches_chip(&msg.subject, *op, chip))
+                    .any(|chip| text_matches_lower(&msg.subject, &subject_lower, *op, chip, cache))
             }
         }
         MailRuleCondition::Body { op, values } => {
+            let body_lower = msg.body.to_lowercase();
             if *op == MailRuleTextOp::NotContains || *op == MailRuleTextOp::NotEquals {
                 values
                     .iter()
-                    .all(|chip| text_matches_chip(&msg.body, *op, chip))
+                    .all(|chip| text_matches_lower(&msg.body, &body_lower, *op, chip, cache))
             } else {
                 values
                     .iter()
-                    .any(|chip| text_matches_chip(&msg.body, *op, chip))
+                    .any(|chip| text_matches_lower(&msg.body, &body_lower, *op, chip, cache))
             }
         }
         MailRuleCondition::Attachment { has_attachment } => msg.has_attachment == *has_attachment,
     }
 }
 
-fn rule_matches(msg: &RuleCandidateMessage, rule: &MailRule) -> bool {
+fn rule_matches(msg: &RuleCandidateMessage, rule: &MailRule, cache: &mut RegexCache) -> bool {
     if rule.direction != MailRuleDirection::Incoming {
         return false;
     }
@@ -338,8 +386,37 @@ fn rule_matches(msg: &RuleCandidateMessage, rule: &MailRule) -> bool {
         return false;
     }
     match rule.match_mode {
-        MailRuleMatchMode::All => rule.conditions.iter().all(|c| condition_matches(msg, c)),
-        MailRuleMatchMode::Any => rule.conditions.iter().any(|c| condition_matches(msg, c)),
+        MailRuleMatchMode::All => rule
+            .conditions
+            .iter()
+            .all(|c| condition_matches(msg, c, cache)),
+        MailRuleMatchMode::Any => rule
+            .conditions
+            .iter()
+            .any(|c| condition_matches(msg, c, cache)),
+    }
+}
+
+fn rule_needs_body(rule: &MailRule) -> bool {
+    rule.enabled
+        && rule
+            .conditions
+            .iter()
+            .any(|c| matches!(c, MailRuleCondition::Body { .. }))
+}
+
+fn rules_need_body(rules: &[StoredRule]) -> bool {
+    rules.iter().any(|stored| rule_needs_body(&stored.rule))
+}
+
+fn candidate_body_sources(needs_body: bool) -> (&'static str, &'static str) {
+    if needs_body {
+        (
+            "COALESCE(b.plain_text, '')",
+            "LEFT JOIN message_bodies b ON b.message_id = m.id",
+        )
+    } else {
+        ("''", "")
     }
 }
 
@@ -348,9 +425,10 @@ fn merge_rules_for_message(msg: &RuleCandidateMessage, rules: &[StoredRule]) -> 
     if msg.is_blocked {
         return merged;
     }
+    let mut regex_cache = RegexCache::new();
     for stored in rules {
         let rule = &stored.rule;
-        if !rule.enabled || !rule_matches(msg, rule) {
+        if !rule.enabled || !rule_matches(msg, rule, &mut regex_cache) {
             continue;
         }
         merged.matched_rule_ids.push(rule.id.clone());
@@ -1041,6 +1119,7 @@ impl Storage {
         &self,
         account_id: Option<&str>,
         include_archived: bool,
+        needs_body: bool,
     ) -> Result<Vec<RuleCandidateMessage>, AppError> {
         let mut clauses = vec![
             "m.remote_state = 'present'".to_owned(),
@@ -1058,14 +1137,18 @@ impl Storage {
             clauses.push("m.account_id = ?".to_owned());
             values.push(acct.to_owned().into());
         }
+        // Only materialize message bodies when a rule actually inspects them;
+        // otherwise previewing/running a rule over a large inbox would load
+        // every body into memory for nothing.
+        let (body_expr, body_join) = candidate_body_sources(needs_body);
         let sql = format!(
             "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
                     m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.subject, m.has_attachment, m.received_at, m.body_state,
-                    COALESCE(b.plain_text, '') AS body,
+                    {body_expr} AS body,
                     {} AS is_blocked
              FROM messages m
-             LEFT JOIN message_bodies b ON b.message_id = m.id
+             {body_join}
              JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
              JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                   AND f.mailbox_source_id = m.mailbox_source_id
@@ -1091,11 +1174,13 @@ impl Storage {
         let candidates = self.load_manual_inbox_candidates(
             stored.rule.account_id.as_deref(),
             request.include_archived,
+            rule_needs_body(&stored.rule),
         )?;
         let mut total_matched: usize = 0;
         let mut samples = Vec::new();
+        let mut regex_cache = RegexCache::new();
         for msg in candidates {
-            if msg.is_blocked || !rule_matches(&msg, &stored.rule) {
+            if msg.is_blocked || !rule_matches(&msg, &stored.rule, &mut regex_cache) {
                 continue;
             }
             total_matched += 1;
@@ -1132,11 +1217,13 @@ impl Storage {
         let candidates = self.load_manual_inbox_candidates(
             stored.rule.account_id.as_deref(),
             request.include_archived,
+            rule_needs_body(&stored.rule),
         )?;
         let mut matched: Vec<RuleCandidateMessage> = Vec::new();
         let mut total_matched = 0usize;
+        let mut regex_cache = RegexCache::new();
         for msg in candidates {
-            if msg.is_blocked || !rule_matches(&msg, &stored.rule) {
+            if msg.is_blocked || !rule_matches(&msg, &stored.rule, &mut regex_cache) {
                 continue;
             }
             total_matched += 1;
@@ -1197,6 +1284,8 @@ impl Storage {
         if rules.is_empty() {
             return Ok(IncomingRuleEffects::default());
         }
+        let needs_body = rules_need_body(&rules);
+        let (body_expr, body_join) = candidate_body_sources(needs_body);
 
         let mut candidates = Vec::new();
         for uid_chunk in uids.chunks(500) {
@@ -1205,10 +1294,10 @@ impl Storage {
                 "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
                         m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                         m.subject, m.has_attachment, m.received_at, m.body_state,
-                        COALESCE(b.plain_text, '') AS body,
+                        {body_expr} AS body,
                         {} AS is_blocked
                  FROM messages m
-                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 {body_join}
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
@@ -1272,6 +1361,8 @@ impl Storage {
         if rules.is_empty() {
             return Ok(IncomingRuleEffects::default());
         }
+        let needs_body = rules_need_body(&rules);
+        let (body_expr, body_join) = candidate_body_sources(needs_body);
 
         let mut candidates = Vec::new();
         for id_chunk in message_ids.chunks(500) {
@@ -1280,10 +1371,10 @@ impl Storage {
                 "SELECT m.id, m.account_id, m.mailbox_source_id, m.message_id_header,
                         m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                         m.subject, m.has_attachment, m.received_at, m.body_state,
-                        COALESCE(b.plain_text, '') AS body,
+                        {body_expr} AS body,
                         {} AS is_blocked
                  FROM messages m
-                 LEFT JOIN message_bodies b ON b.message_id = m.id
+                 {body_join}
                  JOIN accounts a ON a.id = m.account_id AND a.mailbox_source_id = m.mailbox_source_id
                  JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
                       AND f.mailbox_source_id = m.mailbox_source_id
@@ -1357,18 +1448,21 @@ impl Storage {
             is_blocked: false,
         };
         let mut tag_ids = BTreeSet::new();
+        let mut regex_cache = RegexCache::new();
         for stored in &rules {
             let rule = &stored.rule;
             if rule.conditions.is_empty() {
                 continue;
             }
             let matched = match rule.match_mode {
-                MailRuleMatchMode::All => {
-                    rule.conditions.iter().all(|c| condition_matches(&msg, c))
-                }
-                MailRuleMatchMode::Any => {
-                    rule.conditions.iter().any(|c| condition_matches(&msg, c))
-                }
+                MailRuleMatchMode::All => rule
+                    .conditions
+                    .iter()
+                    .all(|c| condition_matches(&msg, c, &mut regex_cache)),
+                MailRuleMatchMode::Any => rule
+                    .conditions
+                    .iter()
+                    .any(|c| condition_matches(&msg, c, &mut regex_cache)),
             };
             if matched {
                 tag_ids.extend(rule.actions.tag_ids.iter().cloned());

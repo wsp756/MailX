@@ -39,7 +39,7 @@ export type MailSidebarProps = {
   onOpenContacts?: () => void
   /** Whether the address book dialog is open. */
   contactsActive?: boolean
-  /** Opens the local planner (calendar or to-dos) under Contacts. */
+  /** Opens the local planner (calendar or to-dos) under Sent. */
   onOpenPlanner?: (tab: 'event' | 'task') => void
   /** Which planner tab is currently open, if any. */
   plannerTab?: 'event' | 'task' | null

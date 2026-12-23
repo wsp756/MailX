@@ -1021,22 +1021,6 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
               <span>{t('mail:contactsView')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
-          {onOpenPlanner && (
-            <>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={plannerTab === 'event'} onClick={() => onOpenPlanner('event')}>
-                  <HugeiconsIcon icon={Calendar03Icon} />
-                  <span>{t('mail:plannerSchedule')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton isActive={plannerTab === 'task'} onClick={() => onOpenPlanner('task')}>
-                  <HugeiconsIcon icon={CheckmarkCircle02Icon} />
-                  <span>{t('mail:plannerTodos')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </>
-          )}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent ref={scroller} onScroll={updateFade} style={fadeMask(fade)}>
@@ -1096,6 +1080,22 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                 onSelectChild={onSelect}
               />
               {roleRow('sent', SentIcon, t('mail:sent'))}
+              {onOpenPlanner && (
+                <>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton isActive={plannerTab === 'event'} onClick={() => onOpenPlanner('event')}>
+                      <HugeiconsIcon icon={Calendar03Icon} />
+                      <span>{t('mail:plannerSchedule')}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton isActive={plannerTab === 'task'} onClick={() => onOpenPlanner('task')}>
+                      <HugeiconsIcon icon={CheckmarkCircle02Icon} />
+                      <span>{t('mail:plannerTodos')}</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </>
+              )}
               {(outboxCount > 0 || mailbox.kind === 'outbox') && (
                 <TopRow
                   icon={MailUpload01Icon}

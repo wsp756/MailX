@@ -70,6 +70,14 @@ export function useAttachmentPreview(
   })
 
   useEffect(() => {
+    // Drop the previous document as soon as the preview closes so large PDF
+    // buffers do not stay resident until the next attachment is opened.
+    if (requestKey === 'idle') {
+      setLoaded((current) => (current.key === 'idle' ? current : { key: 'idle', state: { kind: 'loading' } }))
+    }
+  }, [requestKey])
+
+  useEffect(() => {
     const read = client.attachmentRead
     if (requestKey === 'idle' || !read || !emailId || !attachmentId || !previewKind) return
     let active = true
@@ -81,6 +89,9 @@ export function useAttachmentPreview(
           if (document.native && document.bytes) {
             const blob = new Blob([document.bytes], { type: 'application/pdf' })
             createdUrl = URL.createObjectURL(blob)
+            // The Blob now owns the bytes; keeping them on the React state
+            // object would pin a second copy for the whole preview session.
+            delete document.bytes
           }
           if (active) setLoaded({ key: requestKey, state: { kind: 'ready', document, objectUrl: createdUrl } })
           else if (createdUrl) URL.revokeObjectURL(createdUrl)

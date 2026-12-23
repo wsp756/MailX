@@ -925,6 +925,27 @@ pub(super) fn collect_local_records(
             continue;
         }
 
+        // Reuse the canonical remote envelope when the local payload and HLC
+        // did not change. Re-encrypting every unchanged record on every probe
+        // burns HKDF + AEAD + base64 CPU for all contacts, rules and planner
+        // items even when nothing was edited.
+        if kind != record_kinds::PREF_PROFILES
+            && let ProfileTransfer::Cloud(Some(remote_records)) = transfer
+            && let Some(row) = existing_rows.get(&record_key)
+            && !row.deleted
+            && !row.dirty
+            && row.payload_hash.as_deref() == Some(p_hash.as_str())
+            && let Some(remote) = remote_records.get(&record_key)
+            && !remote.deleted
+            && remote.hlc == row.hlc
+            && remote.kind == kind
+            && remote.id == id
+            && remote.schema_version == CURRENT_SCHEMA_VERSION
+        {
+            records.insert(record_key, remote.clone());
+            continue;
+        }
+
         let hlc = match existing_rows.get(&record_key) {
             Some(row) if !row.deleted && row.payload_hash.as_deref() == Some(p_hash.as_str()) => {
                 row.hlc.clone()

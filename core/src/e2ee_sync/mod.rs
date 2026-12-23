@@ -2226,27 +2226,9 @@ impl CloudSyncManager {
                 }
             }
 
-            let mut decrypted_blobs = BTreeMap::new();
-            for (blob_id, inline) in &doc.inline_blobs {
-                if let Ok(enc) = B64.decode(&inline.data_b64)
-                    && let Ok(plain) = decrypt_blob(&dek, &vault_id, blob_id, &enc)
-                {
-                    decrypted_blobs.insert(blob_id.clone(), plain);
-                }
-            }
-            if transport.supports_external_blobs() {
-                let needed_hashes = self.collect_needed_blob_hashes(&dek, &vault_id, &winners);
-                for blob_id in needed_hashes {
-                    if decrypted_blobs.contains_key(&blob_id) {
-                        continue;
-                    }
-                    if let Ok(Some(enc)) = transport.get_blob(&blob_id).await
-                        && let Ok(plain) = decrypt_blob(&dek, &vault_id, &blob_id, &enc)
-                    {
-                        decrypted_blobs.insert(blob_id, plain);
-                    }
-                }
-            }
+            let decrypted_blobs = self
+                .decrypt_needed_blobs(&*transport, &dek, &vault_id, &winners, &doc.inline_blobs)
+                .await;
 
             let service = self.upgrade_service()?;
             let mut svc = lock_service(&service);
@@ -2962,32 +2944,19 @@ impl CloudSyncManager {
                 }
             }
 
-            // Download any blobs needed by winning remote signature/template records.
-            let mut decrypted_blobs = BTreeMap::new();
-            if let Some(remote) = remote_doc.as_ref() {
-                for (blob_id, inline) in &remote.inline_blobs {
-                    if let Ok(enc) = B64.decode(&inline.data_b64)
-                        && let Ok(plain) = decrypt_blob(dek, vault_id, blob_id, &enc)
-                    {
-                        decrypted_blobs.insert(blob_id.clone(), plain);
-                    }
-                }
-            }
-            if transport.supports_external_blobs() {
-                // Pre-fetch blobs referenced by remote signature/template winners not yet in local BlobStore.
-                let needed_hashes =
-                    self.collect_needed_blob_hashes(dek, vault_id, &merge_out.remote_winners);
-                for blob_id in needed_hashes {
-                    if decrypted_blobs.contains_key(&blob_id) {
-                        continue;
-                    }
-                    if let Ok(Some(enc)) = transport.get_blob(&blob_id).await
-                        && let Ok(plain) = decrypt_blob(dek, vault_id, &blob_id, &enc)
-                    {
-                        decrypted_blobs.insert(blob_id, plain);
-                    }
-                }
-            }
+            // Decrypt only blobs needed by winning remote signature/template records.
+            let decrypted_blobs = self
+                .decrypt_needed_blobs(
+                    &*transport,
+                    dek,
+                    vault_id,
+                    &merge_out.remote_winners,
+                    remote_doc
+                        .as_ref()
+                        .map(|doc| &doc.inline_blobs)
+                        .unwrap_or(&BTreeMap::new()),
+                )
+                .await;
             if self.config_epoch.load(Ordering::SeqCst) != epoch_start {
                 return Err(AppError::new(ErrorCode::SyncLocked));
             }
@@ -3280,6 +3249,43 @@ impl CloudSyncManager {
             latest.config.account_id_aliases = state_row.config.account_id_aliases.clone();
             let _ = svc.storage().save_e2ee_sync_state(&latest);
         }
+    }
+
+    /// Decrypts only blobs referenced by winning signature/template records.
+    /// Remote documents can carry inline blobs from unrelated or stale records;
+    /// decoding and decrypting all of them on every sync wastes CPU and pins
+    /// large plaintext buffers in memory.
+    async fn decrypt_needed_blobs(
+        &self,
+        transport: &dyn SyncTransport,
+        dek: &VaultDek,
+        vault_id: &str,
+        winners: &[(String, model::SyncRecordEnvelope)],
+        inline_blobs: &BTreeMap<String, InlineBlob>,
+    ) -> BTreeMap<String, Vec<u8>> {
+        let mut decrypted = BTreeMap::new();
+        let mut needed = self.collect_needed_blob_hashes(dek, vault_id, winners);
+        needed.sort_unstable();
+        needed.dedup();
+        for blob_id in needed {
+            if decrypted.contains_key(&blob_id) {
+                continue;
+            }
+            if let Some(inline) = inline_blobs.get(&blob_id)
+                && let Ok(enc) = B64.decode(&inline.data_b64)
+                && let Ok(plain) = decrypt_blob(dek, vault_id, &blob_id, &enc)
+            {
+                decrypted.insert(blob_id, plain);
+                continue;
+            }
+            if transport.supports_external_blobs()
+                && let Ok(Some(enc)) = transport.get_blob(&blob_id).await
+                && let Ok(plain) = decrypt_blob(dek, vault_id, &blob_id, &enc)
+            {
+                decrypted.insert(blob_id, plain);
+            }
+        }
+        decrypted
     }
 
     fn collect_needed_blob_hashes(
@@ -6517,5 +6523,92 @@ mod integration_tests {
         assert_eq!(list_b[0].notes, "Local note on B");
 
         server_task.abort();
+    }
+
+    #[test]
+    fn unchanged_local_records_reuse_remote_envelope_without_reencrypting() {
+        let dir = TempDir::new().unwrap();
+        let secrets = Arc::new(MemorySecrets::default());
+        let service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+        let settings = SettingsStore::open(dir.path()).unwrap();
+        let dek = VaultDek::generate().unwrap();
+        let vault_id = "reuse-test-vault";
+        let no_aliases = BTreeMap::new();
+        let categories = model::E2eeSyncCategories {
+            organize: true,
+            preferences: true,
+            ..model::E2eeSyncCategories::default()
+        };
+
+        let initial = collect_local_records(
+            &service,
+            &settings,
+            &*secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(None),
+        )
+        .unwrap();
+        let key = initial
+            .records
+            .keys()
+            .find(|key| {
+                !key.starts_with(record_kinds::PREF_PROFILES) && !initial.records[*key].deleted
+            })
+            .cloned()
+            .expect("at least one non-profile record");
+        let remote_env = initial.records[&key].clone();
+        let p_hash = initial.payload_hashes[&key].clone();
+        service
+            .storage()
+            .upsert_e2ee_sync_record(&E2eeSyncRecordRow {
+                record_key: key.clone(),
+                kind: remote_env.kind.clone(),
+                record_id: remote_env.id.clone(),
+                hlc: remote_env.hlc.clone(),
+                deleted: false,
+                deleted_at_ms: None,
+                dirty: false,
+                payload_hash: Some(p_hash),
+            })
+            .unwrap();
+
+        let remote_records = BTreeMap::from([(key.clone(), remote_env.clone())]);
+        let reused = collect_local_records(
+            &service,
+            &settings,
+            &*secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&remote_records)),
+        )
+        .unwrap();
+        assert_eq!(reused.records.get(&key), Some(&remote_env));
+
+        // A remote envelope with a different HLC must not be reused for a
+        // stale local row; collect_local_records keeps the local HLC.
+        let mut stale_remote = remote_env.clone();
+        stale_remote.hlc = "2026010100000000:0000000000:other-device".to_owned();
+        let stale_records = BTreeMap::from([(key.clone(), stale_remote.clone())]);
+        let fresh = collect_local_records(
+            &service,
+            &settings,
+            &*secrets,
+            &dek,
+            vault_id,
+            &categories,
+            &no_aliases,
+            now_utc_ms(),
+            ProfileTransfer::Cloud(Some(&stale_records)),
+        )
+        .unwrap();
+        assert_ne!(fresh.records.get(&key), Some(&stale_remote));
+        assert_eq!(fresh.records[&key].hlc, remote_env.hlc);
     }
 }

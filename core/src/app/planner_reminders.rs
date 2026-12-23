@@ -85,7 +85,7 @@ fn fire_due(
         Ok(guard) => guard,
         Err(_) => return Vec::new(),
     };
-    let items = match guard.storage().list_planner_items() {
+    let items = match guard.storage().list_due_planner_reminders() {
         Ok(items) => items,
         Err(_) => return Vec::new(),
     };
@@ -98,15 +98,9 @@ fn fire_due(
     };
     let mut due = Vec::new();
     for item in items {
-        // Both events and to-dos can carry an alarm. Completed items and
-        // items without a reminder time are ignored.
-        if item.done {
-            continue;
-        }
-        let Some(raw) = item.remind_at.as_deref() else {
-            continue;
-        };
-        let Ok(moment) = DateTime::parse_from_rfc3339(raw) else {
+        // Both events and to-dos can carry an alarm; the query already filters
+        // out completed items and items without a reminder time.
+        let Ok(moment) = DateTime::parse_from_rfc3339(&item.remind_at) else {
             continue;
         };
         if moment.with_timezone(&Utc) > now {
@@ -119,7 +113,7 @@ fn fire_due(
             id: item.id,
             title: item.title,
             kind: item.kind,
-            remind_at: raw.to_owned(),
+            remind_at: item.remind_at,
         });
     }
     due

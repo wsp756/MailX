@@ -37,6 +37,17 @@ describe('mail sidebar', () => {
     expect(JSON.parse(localStorage.getItem('mailx.sidebar.expanded') ?? '[]')).toEqual([expect.stringMatching(/^account:/)])
   })
 
+  it('places 日程 and 待办 immediately below 已发送', async () => {
+    await renderSidebar()
+    const nav = screen.getByRole('navigation', { name: '邮箱导航' })
+    const labels = Array.from(nav.querySelectorAll('button'))
+      .map((button) => button.textContent?.trim() ?? '')
+      .filter((label) => label.length > 0)
+    const sent = labels.indexOf('已发送')
+    expect(sent).toBeGreaterThan(-1)
+    expect(labels.slice(sent + 1, sent + 3)).toEqual(['日程', '待办'])
+  })
+
   it('opens the account of a folder chosen elsewhere, without remembering it', async () => {
     const nav = await renderSidebar()
     await userEvent.click(screen.getByRole('button', { name: '搜索邮件' }))
