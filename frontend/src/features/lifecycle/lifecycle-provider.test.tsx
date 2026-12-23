@@ -193,22 +193,18 @@ describe('main window quit acknowledgement', () => {
     expect(save).toHaveBeenCalledTimes(2)
   })
 
-  it('cancels a failed save and retains the layout for a later quit retry', async () => {
+  it('ignores a failed layout save and still acknowledges quit without a dialog', async () => {
     const { client, publish } = fixture({ closeRequestId: null })
     const mail = testClient()
-    mail.updateSettings.mockRejectedValueOnce(new Error('/private/save-failed'))
+    mail.updateSettings.mockRejectedValueOnce(new Error('validation: layout.listWidth'))
     render(<LifecycleProvider client={client}><LayoutEditor client={mail} /></LifecycleProvider>)
     await waitFor(() => expect(client.getSnapshot).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: 'Resize list' }))
     publish({ quitting: true, quitRequestId: 13 })
-    await waitFor(() => expect(client.cancelQuit).toHaveBeenCalledWith(13))
-    expect(client.confirmQuit).not.toHaveBeenCalled()
-    expect(await screen.findByRole('dialog', { name: '无法完成退出前的保存' })).not.toHaveTextContent('/private/save-failed')
-    publish({ quitting: false, quitRequestId: null })
-    publish({ quitting: true, quitRequestId: 14 })
-    await waitFor(() => expect(client.confirmQuit).toHaveBeenCalledWith(14))
-    expect(mail.updateSettings).toHaveBeenCalledTimes(2)
-    expect(mail.updateSettings).toHaveBeenLastCalledWith({ layout: expect.objectContaining({ listWidth: 630 }) })
+    await waitFor(() => expect(client.confirmQuit).toHaveBeenCalledWith(13))
+    expect(client.cancelQuit).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: '无法完成退出前的保存' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/配置参数无效/)).not.toBeInTheDocument()
   })
 
   it.each([null, 22])('does not acknowledge a cancelled generation when the next generation is %s', async (next) => {

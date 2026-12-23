@@ -14,7 +14,8 @@ const quitSaves = new WeakMap<QueryClient, Set<QuitSave>>()
 
 /**
  * Work the main window must finish before an explicit quit, such as writing the
- * inline composer's draft (sending.md section 17.7). A rejection cancels the quit.
+ * inline composer's draft (sending.md section 17.7). Only an InlineDraftUnsaved
+ * rejection cancels the quit; disposable preference saves are best-effort.
  */
 export function registerQuitSave(client: QueryClient, save: QuitSave): () => void {
   let registered = quitSaves.get(client)
@@ -25,12 +26,12 @@ export function registerQuitSave(client: QueryClient, save: QuitSave): () => voi
 
 async function runQuitSaves(client: QueryClient): Promise<void> {
   const results = await Promise.allSettled([...quitSaves.get(client) ?? []].map((save) => save()))
-  const failure = results.find((result) => result.status === 'rejected')
+  const failure = results.find((result) => result.status === 'rejected' && result.reason instanceof InlineDraftUnsaved)
   if (failure?.status === 'rejected') throw failure.reason
 }
 
 /** Waits for registered quit saves and pending main-window mutations, including layout saves started by this flush. */
-export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal, intent: 'quit' | 'background' = 'quit'): Promise<void> {
+export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) { reject(new DOMException('Quit cancelled', 'AbortError')); return }
     const cache = client.getMutationCache()
@@ -51,9 +52,10 @@ export function prepareMainWindowQuit(client: QueryClient, signal: AbortSignal, 
       for (const mutation of cache.getAll()) if (mutation.state.status === 'pending') observed.add(mutation)
       for (const mutation of observed) {
         if (mutation.state.status === 'error') {
-          // A finished body download can be retried from the reader. It has
-          // no unsaved edits to protect when releasing a hidden window.
-          if (intent !== 'background' || mutation.options.mutationKey?.[0] !== 'body-download') {
+          // Layout, preference and body-download failures are best-effort: the
+          // window closes without persisting them. Only an unsaved inline draft
+          // is worth blocking the quit and showing a recovery dialog for.
+          if (mutation.state.error instanceof InlineDraftUnsaved) {
             if (!hasFailure) failure = mutation.state.error
             hasFailure = true
           }

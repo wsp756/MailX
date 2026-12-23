@@ -11,9 +11,7 @@ export function registerPendingLayoutSave(client: QueryClient, flush: Flush): ()
   return () => { registered.delete(flush) }
 }
 
-/** Rejects on failure; a quit must never mistake a failed write for a saved layout. */
+/** Best effort: layout settings are disposable, so a failed write never blocks closing. */
 export async function flushPendingLayoutSaves(client: QueryClient): Promise<void> {
-  const results = await Promise.allSettled([...writers.get(client) ?? []].map((flush) => flush()))
-  const failure = results.find((result) => result.status === 'rejected')
-  if (failure?.status === 'rejected') throw failure.reason
+  await Promise.allSettled([...writers.get(client) ?? []].map((flush) => flush()))
 }
