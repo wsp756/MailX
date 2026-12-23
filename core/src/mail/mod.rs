@@ -13,6 +13,7 @@ pub mod calendar;
 pub mod category;
 pub(crate) mod compatibility;
 pub mod filename;
+pub mod header_insights;
 pub(crate) mod mbox;
 pub mod planner;
 pub mod preview;
@@ -32,6 +33,10 @@ pub use body_source::{
 };
 pub use category::{
     ArchiveInboxCategoryRequest, CategoryGroup, CategoryUnreadCounts, MailCategory,
+};
+pub use header_insights::{
+    AuthCheckResult, AuthMechanismStatus, DeliveryHop, EmailHeaderInsights, EmailOriginInsight,
+    MAX_RAW_HEADER_BYTES, MailAuthSummary, OriginSourceKind, SenderDateInfo,
 };
 pub use planner::{
     CreatePlannerItemRequest, MAX_PLANNER_ITEMS, PlannerItem, PlannerKind, UpdatePlannerItemRequest,
