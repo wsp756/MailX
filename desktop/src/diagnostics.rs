@@ -147,7 +147,9 @@ struct LogLineView<'a> {
     #[serde(borrow)]
     content_type: Option<&'a str>,
     #[serde(borrow)]
-    command: Option<&'a str>,
+    command: Option<std::borrow::Cow<'a, str>>,
+    #[serde(borrow)]
+    operation: Option<std::borrow::Cow<'a, str>>,
     #[serde(borrow)]
     location: Option<&'a str>,
     #[serde(borrow)]
@@ -261,6 +263,12 @@ fn is_known_imap_command(verb: &str) -> bool {
             | "EXAMINE"
             | "SELECT"
             | "LIST"
+            | "CREATE"
+            | "RENAME"
+            | "DELETE"
+            | "UNSELECT"
+            | "SUBSCRIBE"
+            | "UNSUBSCRIBE"
             | "UID SEARCH"
             | "UID FETCH"
             | "UID STORE"
@@ -274,6 +282,10 @@ fn is_known_imap_command(verb: &str) -> bool {
             | "LOGIN"
             | "LOGOUT"
     )
+}
+
+fn is_known_folder_operation(operation: &str) -> bool {
+    matches!(operation, "create" | "rename" | "delete" | "empty")
 }
 
 fn deletion_command_label(command: &str) -> Option<&'static str> {
@@ -331,7 +343,10 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
         // says where to look. Only client-generated IMAP verbs in the allowlist
         // are shown; folder names and server text are never included.
         "sync_folder_failure" => {
-            let command = record.command.filter(|verb| is_known_imap_command(verb));
+            let command = record
+                .command
+                .as_deref()
+                .filter(|verb| is_known_imap_command(verb));
             match (record.code, command) {
                 (Some(code), Some(command)) => Some(format!("{code} · {command}")),
                 (code, _) => owned(code),
@@ -368,7 +383,7 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
         }
         "imap_deletion_failure" => {
             let outcome = record.outcome.filter(|value| is_known_imap_outcome(value));
-            let command = record.command.and_then(deletion_command_label);
+            let command = record.command.as_deref().and_then(deletion_command_label);
             match (outcome, command) {
                 (Some(outcome), Some(command)) => Some(format!("{outcome} · {command}")),
                 (Some(outcome), None) => Some(outcome.to_owned()),
@@ -380,6 +395,18 @@ fn error_detail(event: &str, record: &LogLineView<'_>) -> Option<Option<String>>
             .reason
             .filter(|value| is_known_deletion_give_back(value))
             .map(str::to_owned),
+        "folder_operation_failure" => {
+            let op = record
+                .operation
+                .as_deref()
+                .filter(|value| is_known_folder_operation(value));
+            let command = record
+                .command
+                .as_deref()
+                .filter(|verb| is_known_imap_command(verb));
+            let parts: Vec<&str> = [op, record.code, command].into_iter().flatten().collect();
+            (!parts.is_empty()).then(|| parts.join(" · "))
+        }
         // `migration_started`, `migration_finished`, and `migration_failed`
         // stay informational here so migration failures are not double-counted
         // alongside the enclosing `startup_failure` record.
