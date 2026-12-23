@@ -1267,7 +1267,7 @@ fn quoted_printable_soft_wraps_still_resolve_remote_images() {
     );
 }
 
-
+#[test]
 fn remote_background_attributes_are_inert_until_host_binding() {
     let rendered = rendered_html(
         r#"<table background="https://cdn.example/hero.png"><tr><td><img src="https://cdn.example/photo.png" width="300" height="200"></td></tr></table>"#,

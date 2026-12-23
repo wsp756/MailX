@@ -76,8 +76,12 @@ export function useAttachmentPreview(
   useEffect(() => {
     // Drop the previous document as soon as the preview closes so large PDF
     // buffers do not stay resident until the next attachment is opened.
+    // Deferred to a microtask so closing does not trigger a synchronous
+    // cascading render inside the effect.
     if (requestKey === 'idle') {
-      setLoaded((current) => (current.key === 'idle' ? current : { key: 'idle', state: { kind: 'loading' } }))
+      queueMicrotask(() => {
+        setLoaded((current) => (current.key === 'idle' ? current : { key: 'idle', state: { kind: 'loading' } }))
+      })
     }
   }, [requestKey])
 
