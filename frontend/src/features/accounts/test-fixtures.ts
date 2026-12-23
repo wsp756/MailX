@@ -491,6 +491,11 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     })),
     deleteMailTag: vi.fn<MailxClient['deleteMailTag']>().mockResolvedValue(undefined),
     reorderMailTags: vi.fn<MailxClient['reorderMailTags']>().mockResolvedValue([]),
+    listPlannerItems: vi.fn<MailxClient['listPlannerItems']>().mockResolvedValue([]),
+    createPlannerItem: vi.fn<MailxClient['createPlannerItem']>(),
+    updatePlannerItem: vi.fn<MailxClient['updatePlannerItem']>(),
+    deletePlannerItem: vi.fn<MailxClient['deletePlannerItem']>().mockResolvedValue(undefined),
+    onPlannerChanged: vi.fn<MailxClient['onPlannerChanged']>().mockReturnValue(() => {}),
     listMailRules: vi.fn<MailxClient['listMailRules']>().mockResolvedValue([]),
     upsertMailRule: vi.fn<MailxClient['upsertMailRule']>().mockImplementation(async (request) => ({
       id: request.id ?? 'rule-1',

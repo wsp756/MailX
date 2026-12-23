@@ -17,6 +17,7 @@ mod help;
 mod mail;
 mod organize;
 mod paging;
+mod planner;
 mod sending;
 mod spec;
 #[cfg(test)]
@@ -47,6 +48,10 @@ pub use mail::{
 pub use organize::{
     ArchiveEmailsInput, ArchiveEmailsOutput, ListTagsInput, ListTagsOutput, SetEmailFlagsInput,
     SetEmailFlagsOutput, SetMailTagsInput, SetMailTagsOutput, TagSummary,
+};
+pub use planner::{
+    PlannerCreateInput, PlannerDeleteInput, PlannerDeleteOutput, PlannerListInput,
+    PlannerListOutput, PlannerMutationOutput, PlannerUpdateInput,
 };
 pub use sending::{
     ListOutboxInput, ListOutboxOutput, OutboxFailure, OutboxIdInput, OutboxInfo, SendAction,

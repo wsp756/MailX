@@ -296,6 +296,29 @@ pub(crate) fn snooze_due(app: &AppHandle, due: SnoozeDue, accounts: Arc<AccountN
     });
 }
 
+pub(crate) fn planner_reminder(app: &AppHandle, due: mailx_core::PlannerReminderDue) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(state) = app.try_state::<crate::state::DesktopState>() else {
+            return;
+        };
+        let Some((settings, locale)) = state.notification_settings() else {
+            return;
+        };
+        if !settings.enabled || (window_in_front(&app) && !settings.when_focused) {
+            return;
+        }
+        let (system_sound, own_sound) = sounds_for(settings.sound);
+        let title = locale.planner_reminder_title();
+        let body = locale.planner_reminder_body(due.kind.as_str() == "event", &due.title);
+        if present(&app, title, body, system_sound, None)
+            && let Some(sound) = own_sound
+        {
+            sounds::play(sound);
+        }
+    });
+}
+
 pub(crate) fn setup(app: &AppHandle, accounts: Arc<AccountNotifications>) {
     #[cfg(windows)]
     app.manage(OpenTargets::default());

@@ -16,6 +16,8 @@ import {
   AtSignIcon,
   Clock01Icon,
   CloudDownloadIcon,
+  Calendar03Icon,
+  CheckmarkCircle02Icon,
   CloudOffIcon,
   Delete02Icon,
   Download01Icon,
@@ -326,7 +328,7 @@ export function MailSidebar(props: MailSidebarProps) {
   )
 }
 
-function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
+function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncStates, defaultNetworkRoute, mailbox, onSelect, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, draftCountsByAccount, outboxCount, outboxCountsByAccount, showBlocked = false, onRefresh, onChangeAccountColor, client, onFoldersChanged, onMarkScopeRead, tags = [], onCreateTag, onUpdateTag, onDeleteTag, offlineStatuses: externalOfflineStatuses, globalOfflineActive = false }: MailSidebarProps) {
   useTranslation()
   const reducedMotion = usePrefersReducedMotion()
   const { activeMailDrag } = useMailDnd()
@@ -1019,6 +1021,22 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
               <span>{t('mail:contactsView')}</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          {onOpenPlanner && (
+            <>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={plannerTab === 'event'} onClick={() => onOpenPlanner('event')}>
+                  <HugeiconsIcon icon={Calendar03Icon} />
+                  <span>{t('mail:plannerSchedule')}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton isActive={plannerTab === 'task'} onClick={() => onOpenPlanner('task')}>
+                  <HugeiconsIcon icon={CheckmarkCircle02Icon} />
+                  <span>{t('mail:plannerTodos')}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            </>
+          )}
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent ref={scroller} onScroll={updateFade} style={fadeMask(fade)}>

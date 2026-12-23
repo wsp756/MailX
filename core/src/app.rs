@@ -61,6 +61,8 @@ mod oauth;
 mod openpgp;
 mod organize;
 mod overview;
+mod planner;
+mod planner_reminders;
 mod snooze;
 mod translation;
 pub use oauth::{
@@ -150,6 +152,7 @@ pub struct MailxCore {
     archive_undo: Arc<Mutex<organize::ArchiveUndoRegistry>>,
     snooze_undo: Arc<Mutex<snooze::SnoozeUndoRegistry>>,
     snooze: Arc<snooze::SnoozeManager>,
+    planner_reminders: Arc<planner_reminders::PlannerReminderManager>,
     oauth_sessions: Arc<crate::accounts::oauth_sessions::SessionCoordinator>,
     translation: Arc<translation::Translations>,
     settings: Arc<std::sync::RwLock<Arc<SettingsStore>>>,
@@ -178,6 +181,7 @@ struct Closing {
     bodies: Arc<BodyManager>,
     previews: Arc<PreviewManager>,
     snooze: Arc<snooze::SnoozeManager>,
+    planner_reminders: Arc<planner_reminders::PlannerReminderManager>,
     e2ee_sync: Arc<crate::e2ee_sync::CloudSyncManager>,
     /// Where the background tasks run.
     runtime: Handle,
@@ -213,6 +217,7 @@ impl Drop for Closing {
         stopped.extend(self.bodies.shutdown());
         stopped.extend(self.previews.shutdown());
         stopped.extend(self.snooze.shutdown());
+        stopped.extend(self.planner_reminders.shutdown());
         stopped.extend(self.e2ee_sync.shutdown());
         if !self.can_wait() {
             return;
@@ -326,6 +331,11 @@ impl MailxCore {
             events.clone(),
         ));
         let snooze = Arc::new(snooze::SnoozeManager::new(
+            &service,
+            runtime.clone(),
+            events.clone(),
+        ));
+        let planner_reminders = Arc::new(planner_reminders::PlannerReminderManager::new(
             &service,
             runtime.clone(),
             events.clone(),
@@ -503,6 +513,7 @@ impl MailxCore {
                 bodies: bodies.clone(),
                 previews: previews.clone(),
                 snooze: snooze.clone(),
+                planner_reminders: planner_reminders.clone(),
                 e2ee_sync: e2ee_sync.clone(),
                 runtime: runtime.clone(),
             }),
@@ -522,6 +533,7 @@ impl MailxCore {
             archive_undo: Arc::default(),
             snooze_undo: Arc::default(),
             snooze,
+            planner_reminders,
             oauth_sessions: Arc::default(),
             translation,
             settings: shared_settings,

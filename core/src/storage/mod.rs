@@ -51,6 +51,7 @@ pub(crate) mod moves;
 pub(crate) mod offline;
 pub(crate) mod openpgp;
 pub(crate) mod outbox;
+pub(crate) mod planner;
 pub(crate) mod previews;
 mod removal;
 pub(crate) mod rules;

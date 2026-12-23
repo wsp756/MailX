@@ -3,6 +3,7 @@
 mod action_items;
 mod app_menu;
 mod assistant;
+mod attachment_preview;
 mod attachment_save;
 mod attachment_storage;
 mod auto_copy;
@@ -313,6 +314,12 @@ fn main() {
                             changed,
                         );
                     }
+                    mailx_core::CoreEvent::PlannerReminder(due) => {
+                        notifications::planner_reminder(&handle, due.clone());
+                    }
+                    mailx_core::CoreEvent::PlannerChanged(change) => {
+                        let _ = handle.emit(event.wire_name(), change);
+                    }
                     mailx_core::CoreEvent::Backfill(tasks) => {
                         let _ = handle.emit_to(
                             EventTarget::webview_window(window_chrome::MAIN_WINDOW),
@@ -511,6 +518,10 @@ fn main() {
             commands::tags_update,
             commands::tags_delete,
             commands::tags_reorder,
+            commands::planner_list,
+            commands::planner_create,
+            commands::planner_update,
+            commands::planner_delete,
             commands::rules_list,
             commands::rules_upsert,
             commands::rules_delete,
@@ -557,6 +568,8 @@ fn main() {
             commands::attachments_reveal,
             commands::attachments_open,
             commands::attachments_preview_image,
+            commands::attachments_read,
+            commands::attachments_preview_window_open,
             commands::emails_preview_body_image,
             commands::emails_hydrate_body_image,
             commands::emails_copy_body_image,

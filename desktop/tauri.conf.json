@@ -26,7 +26,8 @@
     "security": {
       "capabilities": [
         "main",
-        "composer"
+        "composer",
+        "attachment-preview"
       ],
       "csp": "default-src 'none'; script-src 'self' 'sha256-0XJEHB4WNhrnNkzxkULmkcCU+ccx0zZTi8ds81KtShc='; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src mailx-body: http://mailx-body.localhost blob:; object-src blob:"
     }

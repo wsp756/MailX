@@ -381,6 +381,12 @@ pub fn import_backup_bytes(
                 .iter()
                 .flat_map(|c| c.emails.iter().map(|e| e.address.to_ascii_lowercase()))
                 .collect();
+            let local_planner_item_ids: std::collections::HashSet<String> = service
+                .storage()
+                .export_synced_planner_items()?
+                .into_iter()
+                .map(|item| item.id)
+                .collect();
             let local_sig_bindings: std::collections::HashSet<String> = service
                 .storage()
                 .export_synced_signature_bindings()?
@@ -528,6 +534,9 @@ pub fn import_backup_bytes(
                                             .contains(&e.address.to_ascii_lowercase())
                                     })
                                 })
+                    }
+                    super::model::record_kinds::PLANNER_ITEM => {
+                        local_planner_item_ids.contains(&env.id)
                     }
                     super::model::record_kinds::SIGNATURE_BINDING => {
                         local_sig_bindings.contains(&env.id)

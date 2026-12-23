@@ -519,6 +519,8 @@ pub enum ConfirmAction {
     AiDraft,
     /// Changing a draft the user (or MCP) created.
     UserDraft,
+    /// Creating, editing or deleting a local event or to-do.
+    Planner,
 }
 
 /// Why a send deserves a second look.
@@ -630,6 +632,31 @@ pub enum ConfirmationDetails {
         subject: String,
         origin: DraftOrigin,
         change: ConfirmDraftChange,
+    },
+    Planner {
+        change: PlannerChange,
+    },
+}
+
+/// What the assistant is about to do to the local planner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PlannerChange {
+    Create {
+        kind: crate::mail::PlannerKind,
+        title: String,
+        when: Option<String>,
+    },
+    Update {
+        title: String,
+        done: Option<bool>,
+    },
+    Delete {
+        title: String,
     },
 }
 

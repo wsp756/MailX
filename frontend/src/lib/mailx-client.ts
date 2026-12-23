@@ -74,6 +74,10 @@ import type {
   EmailMove,
   MessagesMoved,
   MailStateChanged,
+  PlannerChanged,
+  PlannerItem,
+  CreatePlannerItemRequest,
+  UpdatePlannerItemRequest,
   MailTag,
   MailRule,
   MailRulePreview,
@@ -572,6 +576,11 @@ export interface MailxClient {
   saveContactsCsvFile?: (contactIds?: string[]) => Promise<{ status: LocalSaveOutcome; count: number }>
   /** Aggregated sent/received/last-interaction stats per correspondent address. */
   listContactStats(accountIds?: string[] | null): Promise<ContactInteractionStats[]>
+  /** Local planner (calendar events & to-dos). */
+  listPlannerItems(): Promise<PlannerItem[]>
+  createPlannerItem(request: CreatePlannerItemRequest): Promise<PlannerItem>
+  updatePlannerItem(request: UpdatePlannerItemRequest): Promise<PlannerItem>
+  deletePlannerItem(id: string): Promise<void>
   /** Cached non-inline attachments exchanged bidirectionally with the given addresses. */
   listCorrespondentAttachments(options: {
     addresses: string[]
@@ -647,6 +656,8 @@ export interface MailxClient {
   setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
+  /** Local planner items changed by the agent, MCP or another view; refetch lists. */
+  onPlannerChanged(listener: (changed: PlannerChanged) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -675,6 +686,8 @@ export interface MailxClient {
   openAttachment?(emailId: string, attachmentId: string, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
   /** Main window. Opens a decrypted OpenPGP attachment with the system default program. */
   openOpenPgpAttachment?(emailId: string, index: number, options?: { confirm?: boolean }): Promise<AttachmentOpenOutcome>
+  /** Main window / attachment preview window. Decoded raw bytes for in-app document preview. */
+  attachmentRead?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated static raster preview (JPEG/PNG) of an image attachment for the lightbox. */
   attachmentImagePreview?(emailId: string, attachmentId: string): Promise<ArrayBuffer>
   /** Main window. Validated raster image bound to an active body document token for the lightbox. */
@@ -1248,6 +1261,14 @@ export function createDesktopClient(): MailxClient {
       if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
       try {
         return await invoke<ArrayBuffer>('attachments_preview_image', { emailId, attachmentId })
+      } catch (cause) {
+        throw new MailxClientError(rawFailure(cause))
+      }
+    },
+    async attachmentRead(emailId, attachmentId) {
+      if (!available) throw new MailxClientError({ code: 'hostUnavailable', message: '请在 MailX 桌面应用中管理账号。', field: null })
+      try {
+        return await invoke<ArrayBuffer>('attachments_read', { emailId, attachmentId })
       } catch (cause) {
         throw new MailxClientError(rawFailure(cause))
       }

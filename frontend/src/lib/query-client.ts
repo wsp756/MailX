@@ -133,6 +133,11 @@ export const tagKeys = {
   list: () => [...tagKeys.all, 'list'] as const,
 }
 
+export const plannerKeys = {
+  all: ['planner'] as const,
+  list: () => [...plannerKeys.all, 'list'] as const,
+}
+
 /** Incoming mail automation rules; refreshed on edits, manual runs, and E2EE sync. */
 export const ruleKeys = {
   all: ['mail-rules'] as const,

@@ -18,7 +18,7 @@ import { usePanelRef } from 'react-resizable-panels'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { cachedAppearance } from '@/lib/appearance'
 import { clientFailureCode, type MailxClient } from '@/lib/mailx-client'
-import { composeKeys, contactKeys, identityKeys, mailKeys, tagKeys } from '@/lib/query-client'
+import { composeKeys, contactKeys, identityKeys, mailKeys, plannerKeys, tagKeys } from '@/lib/query-client'
 import { usePrefersReducedMotion } from '@/hooks/use-reduced-motion'
 import type { SwipeReaderAction } from './inbox-swipe'
 import { EmailList, type ListFilter, type RevealRequest } from './email-list'
@@ -39,6 +39,7 @@ import { TitleBarActions } from '@/features/window-chrome/title-bar'
 import { ShellLayout } from '@/features/shell/shell-layout'
 import { useSettingsRequests } from '@/features/settings/settings-requests'
 import { SettingsDialog, type SettingsTarget } from '@/features/settings/settings-dialog'
+import { PlannerPage } from './planner-page'
 import { normalizeRuleSubject } from '@/features/settings/mail-rule-utils'
 import { QuickAiSetupDialog } from '@/features/settings/ai-provider-dialog'
 import { AccountsDialog, type AccountsTarget } from '@/features/accounts/accounts-dialog'
@@ -53,6 +54,7 @@ import { isMac, onDesktopShell, supports } from '@/lib/host'
 import { useControlProfileShortcuts, useProfileMenuCommands } from '@/features/app-menu/profile-commands'
 import { ProfileSwitcher } from './profile-switcher'
 import { profileSender, narrowAccountIds } from './profile-scope'
+import { OPEN_EMAIL_BY_ID_EVENT, type OpenEmailByIdRequest } from './mail-navigation'
 import { MailRail } from './mail-rail'
 import { MailSidebar } from './mail-sidebar'
 import { ReaderToggle } from './reader-toggle'
@@ -539,6 +541,12 @@ export function Workbench({ client }: { client: MailxClient }) {
     // Undoing a send reopens the draft where the setting says.
     onReopen: (draftId) => composeActions.current ? composeActions.current.openDraft(draftId) : client.openComposer(draftId),
   })
+  // The agent can add planner items from any page, while usePlanner only
+  // subscribes while PlannerPage is mounted. Keep a window-level listener so
+  // those writes invalidate the cached list regardless of the current view.
+  useEffect(() => client.onPlannerChanged(() => {
+    void queryClient.invalidateQueries({ queryKey: plannerKeys.all })
+  }), [client, queryClient])
   useEffect(() => client.onSentCopiesChanged(() => {
     refetchSentLists()
     void queryClient.invalidateQueries({ queryKey: composeKeys.outbox() })
@@ -1466,6 +1474,16 @@ export function Workbench({ client }: { client: MailxClient }) {
     })
     return true
   }, [exitAnySelection, leaveInlineFor, openOutsideProfile, readerCollapsed, selectOutboxItem, settingsQuery.isPending, showMailbox, singleReading])
+  // Planner items ask the workbench to reveal their source email through the
+  // same path a desktop notification uses.
+  useEffect(() => {
+    const openFromPlanner = (event: Event) => {
+      const { accountId, emailId } = (event as CustomEvent<OpenEmailByIdRequest>).detail
+      openNotification({ accountId, emailId })
+    }
+    window.addEventListener(OPEN_EMAIL_BY_ID_EVENT, openFromPlanner)
+    return () => window.removeEventListener(OPEN_EMAIL_BY_ID_EVENT, openFromPlanner)
+  }, [openNotification])
   useEffect(() => {
     let active = true
     const ready = () => { if (active) setNotificationListenerReady(true) }
@@ -2762,6 +2780,8 @@ export function Workbench({ client }: { client: MailxClient }) {
     defaultNetworkRoute: settingsQuery.data?.settings.network.route,
     mailbox: activeMailbox,
     onSelect: selectMailbox,
+    onOpenPlanner: (tab: 'event' | 'task') => selectMailbox({ kind: 'planner', tab }),
+    plannerTab: activeMailbox.kind === 'planner' ? activeMailbox.tab : null,
     onOpenAccounts: (accountId?: string) => setAccountsTarget(accountId ? { accountId } : {}),
     onOpenSettings: () => setSettings({ section: 'general' }),
     onOpenWebAccount: () => setSettings({ section: 'webAccount' }),
@@ -3083,6 +3103,8 @@ export function Workbench({ client }: { client: MailxClient }) {
             verification={verification ?? NO_VERIFICATION_CODES}
           />
           )}</ReaderAddons>
+        ) : activeMailbox.kind === 'planner' && layoutReady ? (
+          <PlannerPage client={client} tab={activeMailbox.tab} />
         ) : !layoutReady ? (
           // The saved list width is only read when the group mounts, so it waits for the settings.
           <div className="min-h-0 flex-1 bg-mail-list" />

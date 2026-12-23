@@ -119,6 +119,10 @@ desktop_rpc_commands!(
     tags_update,
     tags_delete,
     tags_reorder,
+    planner_list,
+    planner_create,
+    planner_update,
+    planner_delete,
     rules_list,
     rules_upsert,
     rules_delete,
@@ -1834,6 +1838,56 @@ struct AttachmentImagePreviewArgs {
 /// Returns a validated passive preview (browser-native format or static PNG
 /// fallback) of an image attachment from the local raw copy for the in-app
 /// lightbox.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentPreviewWindowArgs {
+    email_id: String,
+    attachment_id: String,
+    filename: String,
+    size: u64,
+}
+
+/// Returns the decoded raw bytes of an attachment from the local raw copy, for
+/// in-app previewing of documents (PDF, Word, Excel, text, HTML, Markdown). The
+/// webview already holds the trusted mime/filename metadata; this command only
+/// hands over bytes, keeping the same body-stamp validation as saving/preview.
+#[tauri::command]
+pub(crate) async fn attachments_read(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<tauri::ipc::Response, AppError> {
+    authorize(&window, "attachments_read")?;
+    let args = parse::<AttachmentImagePreviewArgs>(request.body())?;
+    let core = state.core()?;
+    let file = core
+        .attachment_content(args.email_id, args.attachment_id)
+        .await?;
+    Ok(tauri::ipc::Response::new(file.bytes))
+}
+
+/// Opens the standalone attachment viewer. The host owns window creation and
+/// navigation so repeated previews reuse one webview instead of spawning a new
+/// native window each time.
+#[tauri::command]
+pub(crate) fn attachments_preview_window_open(
+    window: WebviewWindow,
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> ApiResult<()> {
+    let args = authorize(&window, "attachments_preview_window_open")
+        .and_then(|_| parse::<AttachmentPreviewWindowArgs>(request.body()));
+    respond(args.and_then(|args| {
+        crate::attachment_preview::open_preview_window(
+            &app,
+            &args.email_id,
+            &args.attachment_id,
+            &args.filename,
+            args.size,
+        )
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn attachments_preview_image(
     window: WebviewWindow,

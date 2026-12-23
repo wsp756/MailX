@@ -40,6 +40,14 @@ pub(crate) const LOCAL_KEYS: &[LocalKey] = &[
         key: "local.search_docs_covering",
         version: MIGRATIONS.len() as u32 + 4,
     },
+    LocalKey {
+        key: "local.planner_items",
+        version: MIGRATIONS.len() as u32 + 5,
+    },
+    LocalKey {
+        key: "local.planner_reminders",
+        version: MIGRATIONS.len() as u32 + 6,
+    },
 ];
 
 /// The local migrations themselves, in insertion order. `version` is a
@@ -70,6 +78,18 @@ const LOCAL: &[Migration] = &[
         description: "covering index for search_docs body checks",
         required_tables: &["search_docs"],
         sql: include_str!("migrations/0069_search_docs_covering_index.sql"),
+    },
+    Migration {
+        version: 0,
+        description: "local planner items",
+        required_tables: &["planner_items"],
+        sql: include_str!("migrations/local_0070_planner_items.sql"),
+    },
+    Migration {
+        version: 0,
+        description: "planner item reminders",
+        required_tables: &["planner_items"],
+        sql: include_str!("migrations/local_0071_planner_reminders.sql"),
     },
 ];
 

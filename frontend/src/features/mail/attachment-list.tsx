@@ -14,7 +14,9 @@ import { clientFailure, type AttachmentOpenOutcome, type AttachmentSaveOutcome, 
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/features/settings/settings-queries'
 import { formatSize } from './format'
-import { classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { classifyAttachmentPreview, classifyAttachmentVisual, isPreviewableImageAttachment, middleTruncateFilename } from './attachment-format'
+import { openAttachmentPreviewWindow } from '@/lib/attachment-preview-window'
+import { AttachmentPreviewDialog } from './attachment-preview-dialog'
 import { AttachmentContextMenu } from './attachment-context-menu'
 import { AttachmentOpenDialog, type PendingAttachmentOpen } from './attachment-open-dialog'
 import { ImageLightbox, type LightboxImageItem } from './image-lightbox'
@@ -140,6 +142,7 @@ function useAttachmentListActions({
 
   const [save, setSave] = useSaveState()
   const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+  const [previewDoc, setPreviewDoc] = useState<AttachmentSummary | null>(null)
 
   const loadAttachmentImage = useCallback(async (item: PreviewAttachmentItem) => {
     if (!client.attachmentImagePreview) throw new Error('unavailable')
@@ -175,6 +178,31 @@ function useAttachmentListActions({
     const idx = previewableImages.findIndex((item) => item.id === attachmentId)
     if (idx >= 0) setPreviewIndex(idx)
   }
+  const previewOf = (attachment: AttachmentSummary): { label: string; open: () => void } | null => {
+    if (previewableImages.some((item) => item.id === attachment.id)) return null
+    if (!client.attachmentRead || !classifyAttachmentPreview(attachment)) return null
+    return {
+      label: t('mail:attachmentMenuPreviewDoc'),
+      open: () => {
+        // Desktop opens a real native window. Any creation failure keeps the modal fallback.
+        void openAttachmentPreviewWindow(emailId, attachment).then((opened) => {
+          if (!opened) setPreviewDoc(attachment)
+        })
+      },
+    }
+  }
+  const saveDoc = (attachment: AttachmentSummary) => {
+    client.saveAttachment(emailId, attachment.id).then(
+      (outcome) => setSave(toSavedState(outcome)),
+      (error: unknown) => setSave({ kind: 'failed', failure: clientFailure(error) }),
+    )
+  }
+  const openDocSystem = (attachment: AttachmentSummary) => {
+    if (!client.openAttachment) return
+    void client.openAttachment(emailId, attachment.id).catch(
+      (error: unknown) => setSave({ kind: 'failed', failure: clientFailure(error) }),
+    )
+  }
   const saveStored: SaveOneAttachment = (file, options) => options?.prompt
     ? client.saveAttachment(emailId, file.id, { prompt: true })
     : client.saveAttachment(emailId, file.id)
@@ -194,6 +222,11 @@ function useAttachmentListActions({
     pack,
     reveal,
     openPreview,
+    previewDoc,
+    setPreviewDoc,
+    previewOf,
+    saveDoc,
+    openDocSystem,
     saveStored,
     openStored,
   }
@@ -228,6 +261,11 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     pack,
     reveal,
     openPreview,
+    previewDoc,
+    setPreviewDoc,
+    previewOf,
+    saveDoc,
+    openDocSystem,
     saveStored,
     openStored,
   } = useAttachmentListActions({ client, emailId, attachments, saveOne })
@@ -247,6 +285,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
     <ul className="flex flex-wrap gap-2">
       {listed.map((attachment) => {
         const canPreview = previewableImages.some((item) => item.id === attachment.id)
+        const docPreview = canPreview ? null : previewOf(attachment)
         return (
           <AttachmentItem
             key={attachment.id}
@@ -257,6 +296,7 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
             save={saveOne ?? saveStored}
             open={effectiveOpen}
             onPreview={canPreview ? () => openPreview(attachment.id) : undefined}
+            docPreview={docPreview}
             onSaveAllZip={!saveOne && listed.length > 1 ? () => void pack(listed.map((a) => a.id), () => setSelecting(false)) : undefined}
             savingAllZip={save.kind === 'saving'}
             onNestedOverlayChange={mode === 'hover' ? hoverGuard.setOverlayOpen : undefined}
@@ -339,6 +379,15 @@ export function AttachmentList({ client, emailId, attachments, mode = 'full', po
           />
         </FailureBoundary>
       )}
+      <AttachmentPreviewDialog
+        client={client}
+        emailId={emailId}
+        attachment={previewDoc}
+        open={previewDoc !== null}
+        onOpenChange={(next) => { if (!next) setPreviewDoc(null) }}
+        onSave={saveDoc}
+        onOpenSystem={client.openAttachment ? openDocSystem : undefined}
+      />
     </section>
   )
 }
@@ -375,6 +424,11 @@ export function HeaderAttachmentButton({
     pack,
     reveal,
     openPreview,
+    previewDoc,
+    setPreviewDoc,
+    previewOf,
+    saveDoc,
+    openDocSystem,
     saveStored,
     openStored,
   } = useAttachmentListActions({ client, emailId, attachments, saveOne })
@@ -448,6 +502,7 @@ export function HeaderAttachmentButton({
           <ul className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
             {listed.map((attachment) => {
               const canPreview = previewableImages.some((item) => item.id === attachment.id)
+              const docPreview = canPreview ? null : previewOf(attachment)
               return (
                 <AttachmentItem
                   key={attachment.id}
@@ -462,6 +517,10 @@ export function HeaderAttachmentButton({
                     setOpen(false)
                     openPreview(attachment.id)
                   } : undefined}
+                  docPreview={docPreview ? {
+                    label: docPreview.label,
+                    open: () => { setOpen(false); docPreview.open() },
+                  } : null}
                   onSaveAllZip={!saveOne && listed.length > 1 ? () => void pack(listed.map((a) => a.id)) : undefined}
                   savingAllZip={save.kind === 'saving'}
                   onNestedOverlayChange={popoverGuard.setOverlayOpen}
@@ -487,11 +546,20 @@ export function HeaderAttachmentButton({
           />
         </FailureBoundary>
       )}
+      <AttachmentPreviewDialog
+        client={client}
+        emailId={emailId}
+        attachment={previewDoc}
+        open={previewDoc !== null}
+        onOpenChange={(next) => { if (!next) setPreviewDoc(null) }}
+        onSave={saveDoc}
+        onOpenSystem={client.openAttachment ? openDocSystem : undefined}
+      />
     </>
   )
 }
 
-function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, onPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
+function AttachmentItem({ client, emailId, attachment, directSave, save: saveFile, open: openFile, onPreview, docPreview, onSaveAllZip, savingAllZip = false, onNestedOverlayChange, fullWidth = false }: {
   client: MailxClient
   emailId: string
   attachment: AttachmentSummary
@@ -499,6 +567,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
   save: SaveOneAttachment
   open?: OpenOneAttachment
   onPreview?: () => void
+  docPreview?: { label: string; open: () => void } | null
   onSaveAllZip?: () => void
   savingAllZip?: boolean
   onNestedOverlayChange?: (key: string, open: boolean) => void
@@ -605,6 +674,7 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
         rawFilename={attachment.filename}
         onOpenChange={onNestedOverlayChange ? (next) => onNestedOverlayChange(`menu:${itemKey}`, next) : undefined}
         onPreview={onPreview}
+        onDocPreview={docPreview ? docPreview.open : undefined}
         onOpen={openFile ? open : undefined}
         opening={opening}
         directSave={directSave}
@@ -645,6 +715,17 @@ function AttachmentItem({ client, emailId, attachment, directSave, save: saveFil
                 onClick={onPreview}
                 aria-label={t('mail:imagePreviewTitle')}
                 title={t('mail:imagePreviewTitle')}
+                className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              >
+                <HugeiconsIcon icon={ViewIcon} className="size-3.5" />
+              </button>
+            )}
+            {docPreview && (
+              <button
+                type="button"
+                onClick={docPreview.open}
+                aria-label={docPreview.label}
+                title={docPreview.label}
                 className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-hidden transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 <HugeiconsIcon icon={ViewIcon} className="size-3.5" />

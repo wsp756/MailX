@@ -103,6 +103,10 @@ import type {
   UpsertMailRuleRequest,
   RunMailRuleRequest,
   OfflineDownload,
+  PlannerChanged,
+  PlannerItem,
+  CreatePlannerItemRequest,
+  UpdatePlannerItemRequest,
   OfflineStorageSummary,
   MarkReadScope,
   MarkScopeReadOutcome,
@@ -249,6 +253,7 @@ export const HOST_EVENTS = {
   linkRequest: 'mailx://link-request',
   actionItemRequest: 'mailx://action-item-request',
   e2eeSync: 'mailx://e2ee-sync',
+  plannerChanged: 'mailx://planner-changed',
 } as const
 
 /** Transport abstraction shared by Desktop (Tauri IPC), Web (HTTP/SSE), and future Mobile (FFI). */
@@ -471,6 +476,10 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     updateMailTag: (request: UpdateMailTagRequest) => call<MailTag>('tags_update', { request }),
     deleteMailTag: (id: string) => call<void>('tags_delete', { id }),
     reorderMailTags: (tagIds: string[]) => call<MailTag[]>('tags_reorder', { request: { tagIds } }),
+    listPlannerItems: () => call<PlannerItem[]>('planner_list'),
+    createPlannerItem: (request: CreatePlannerItemRequest) => call<PlannerItem>('planner_create', { request }),
+    updatePlannerItem: (request: UpdatePlannerItemRequest) => call<PlannerItem>('planner_update', { request }),
+    deletePlannerItem: (id: string) => call<void>('planner_delete', { id }),
     listMailRules: () => call<MailRule[]>('rules_list'),
     upsertMailRule: (request: UpsertMailRuleRequest) => call<MailRule>('rules_upsert', { request }),
     deleteMailRule: (id: string) => call<boolean>('rules_delete', { id }),
@@ -482,6 +491,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     clearImageCache: () => call<void>('image_cache_clear'),
     onSnoozeDue: (listener: (due: SnoozeDue) => void) =>
       subscribe<SnoozeDue>(HOST_EVENTS.snoozeDue, listener),
+    onPlannerChanged: (listener: (changed: PlannerChanged) => void) =>
+      subscribe<PlannerChanged>(HOST_EVENTS.plannerChanged, listener),
     onMailStateChanged: (listener: (change: MailStateChanged) => void) =>
       subscribe<MailStateChanged>(HOST_EVENTS.mailStateChanged, listener),
     onBodyDownloadProgress: (listener: (progress: BodyDownloadProgress) => void) =>

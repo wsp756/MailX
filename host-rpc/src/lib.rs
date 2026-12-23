@@ -19,6 +19,7 @@ pub mod folders;
 pub mod identities;
 pub mod openpgp;
 pub mod outbox;
+pub mod planner;
 pub mod rules;
 pub mod settings;
 pub mod signatures;
@@ -291,6 +292,11 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
+    // planner (4)
+    "planner_list",
+    "planner_create",
+    "planner_update",
+    "planner_delete",
     // rules (6)
     "rules_list",
     "rules_upsert",
@@ -474,6 +480,7 @@ enum RpcDomain {
     Folders,
     Emails,
     Tags,
+    Planner,
     Rules,
     Sync,
     Contacts,
@@ -564,6 +571,10 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
 
         "tags_list" | "tags_create" | "tags_update" | "tags_delete" | "tags_reorder" => {
             Some(RpcDomain::Tags)
+        }
+
+        "planner_list" | "planner_create" | "planner_update" | "planner_delete" => {
+            Some(RpcDomain::Planner)
         }
 
         "rules_list" | "rules_upsert" | "rules_delete" | "rules_reorder" | "rules_preview"
@@ -755,6 +766,7 @@ pub async fn dispatch<C: HostRpcContext>(
         RpcDomain::Folders => folders::dispatch(ctx, command, payload).await,
         RpcDomain::Emails => emails::dispatch(ctx, command, payload).await,
         RpcDomain::Tags => tags::dispatch(ctx, command, payload).await,
+        RpcDomain::Planner => planner::dispatch(ctx, command, payload).await,
         RpcDomain::Rules => rules::dispatch(ctx, command, payload).await,
         RpcDomain::Sync => sync::dispatch(ctx, command, payload).await,
         RpcDomain::Contacts => contacts::dispatch(ctx, command, payload).await,

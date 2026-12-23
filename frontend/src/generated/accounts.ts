@@ -637,13 +637,47 @@ export type UpdateMailTagRequest = { id: string, name?: string, color?: string, 
 
 export type ReorderMailTagsRequest = { tagIds: Array<string>, };
 
+export type PlannerKind = "event" | "task";
+
+export type PlannerItem = { id: string, kind: PlannerKind, title: string,
+/**
+ * RFC 3339 timestamp with offset, or `YYYY-MM-DD` when `all_day` is true.
+ */
+startAt: string | null, endAt: string | null, allDay: boolean,
+/**
+ * RFC 3339 timestamp with offset for an optional alarm; NULL means none.
+ */
+remindAt: string | null, location: string | null, url: string | null, notes: string | null,
+/**
+ * Short excerpt from the source email for user verification.
+ */
+matchedText: string | null,
+/**
+ * Source message id; used to jump back to the email.
+ */
+emailId: string | null, accountId: string | null,
+/**
+ * Completed/archived flag for tasks; ignored by events.
+ */
+done: boolean, sortOrder: number, createdAt: string, updatedAt: string, };
+
+export type CreatePlannerItemRequest = { kind: PlannerKind, title: string, startAt: string | null, endAt: string | null, allDay: boolean, remindAt: string | null, location: string | null, url: string | null, notes: string | null, matchedText: string | null, emailId: string | null, accountId: string | null, };
+
+export type UpdatePlannerItemRequest = { id: string, title: string | null, startAt: string | null | null, endAt: string | null | null, allDay: boolean | null, remindAt: string | null | null, location: string | null | null, url: string | null | null, notes: string | null | null, done: boolean | null, };
+
+export type PlannerChanged = { itemId: string, source: MailChangeSource, };
+
+export type PlannerReminderDue = { id: string, title: string, kind: PlannerKind, remindAt: string, };
+
+export type PlannerChange = { "type": "create", kind: PlannerKind, title: string, when: string | null, } | { "type": "update", title: string, done: boolean | null, } | { "type": "delete", title: string, };
+
 export type SetEmailTagsRequest = { emailIds: Array<string>, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
 export type SetEmailTagsOutcome = { processedCount: number, changedCount: number, skippedIds: Array<string>, };
 
-export type MailRuleMatchMode = "all" | "any";
-
 export type MailRuleDirection = "incoming" | "outgoing";
+
+export type MailRuleMatchMode = "all" | "any";
 
 export type MailRuleTextOp = "contains" | "notContains" | "equals" | "notEquals" | "domainEquals" | "startsWith" | "endsWith" | "regex";
 
@@ -3144,7 +3178,7 @@ export type FlagRestore = { emailId: string, isRead: boolean | null, isStarred: 
 
 export type TagRestore = { emailId: string, addTagIds: Array<string>, removeTagIds: Array<string>, };
 
-export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft";
+export type ConfirmAction = "send" | "cancelSend" | "organize" | "aiDraft" | "userDraft" | "planner";
 
 export type ConfirmWarning = "newRecipient" | "notInConversation" | "hasAttachments";
 
@@ -3170,7 +3204,7 @@ count: number,
 /**
  * Subjects of up to five of them.
  */
-subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, };
+subjects: Array<string>, } | { "type": "draft", subject: string, origin: DraftOrigin, change: ConfirmDraftChange, } | { "type": "planner", change: PlannerChange, };
 
 export type ConfirmationRequest = { action: ConfirmAction,
 /**

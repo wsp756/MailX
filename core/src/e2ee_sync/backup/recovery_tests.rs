@@ -289,3 +289,73 @@ fn a_malformed_phrase_names_the_recovery_key_not_the_passphrase() {
         );
     }
 }
+
+#[test]
+fn backup_restores_planner_items_with_their_source_email_link() {
+    use crate::mail::{CreatePlannerItemRequest, PlannerKind};
+
+    let dir = TempDir::new().unwrap();
+    let secrets = Arc::new(MemorySecrets::default());
+    let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+    let settings = SettingsStore::open(dir.path()).unwrap();
+    let account = service
+        .create(mailbox_request("planner@example.test"))
+        .unwrap();
+
+    let item = service
+        .storage_mut()
+        .create_planner_item(&CreatePlannerItemRequest {
+            kind: PlannerKind::Event,
+            title: "牙医预约".into(),
+            start_at: Some("2026-12-20T09:00:00Z".into()),
+            end_at: Some("2026-12-20T10:00:00Z".into()),
+            all_day: false,
+            remind_at: None,
+            location: Some("Clinic".into()),
+            url: Some("https://example.test/booking".into()),
+            notes: Some("带上保险卡".into()),
+            matched_text: Some("dentist appointment tomorrow".into()),
+            email_id: Some("source-mail-1".into()),
+            account_id: Some(account.id.clone()),
+        })
+        .unwrap();
+
+    let bytes = export_backup_bytes(
+        &service,
+        &settings,
+        &*secrets,
+        PASSPHRASE,
+        false,
+        E2eeDocumentSource::ManualBackup,
+        Some(KdfParams::generate_fast_for_test().unwrap()),
+    )
+    .unwrap();
+
+    let (target_dir, mut target, target_settings, target_secrets) = fresh_reader();
+    import_backup_bytes(
+        &mut target,
+        &target_settings,
+        &*target_secrets,
+        target_dir.path(),
+        &bytes,
+        VaultUnlock::Passphrase(PASSPHRASE),
+        PASSPHRASE,
+        E2eeMergeStrategy::Merge,
+    )
+    .unwrap();
+
+    let restored = target.storage().list_planner_items().unwrap();
+    assert_eq!(restored.len(), 1);
+    let restored = &restored[0];
+    assert_eq!(restored.id, item.id);
+    assert_eq!(restored.title, "牙医预约");
+    assert_eq!(restored.kind, PlannerKind::Event);
+    assert_eq!(restored.start_at.as_deref(), Some("2026-12-20T09:00:00Z"));
+    assert_eq!(restored.notes.as_deref(), Some("带上保险卡"));
+    assert_eq!(
+        restored.matched_text.as_deref(),
+        Some("dentist appointment tomorrow")
+    );
+    // The link back to the original message must survive a backup restore.
+    assert_eq!(restored.email_id.as_deref(), Some("source-mail-1"));
+}

@@ -12,12 +12,16 @@ use uuid::Uuid;
 use crate::window_chrome::MAIN_WINDOW;
 
 pub(crate) const COMPOSER_PREFIX: &str = "composer-";
+pub(crate) const ATTACHMENT_PREVIEW_LABEL: &str = "attachment-preview";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowKind {
     Main,
     /// The draft this window edits; fixed by the window label.
     Composer(Uuid),
+    /// The standalone document/PDF viewer; acts with main-window privileges
+    /// only for attachment IO.
+    AttachmentPreview,
 }
 
 /// `composer-{draftId}`.
@@ -68,6 +72,9 @@ impl WindowKind {
         if label == MAIN_WINDOW {
             return Some(Self::Main);
         }
+        if label == ATTACHMENT_PREVIEW_LABEL {
+            return Some(Self::AttachmentPreview);
+        }
         parse_draft_id(label.strip_prefix(COMPOSER_PREFIX)?).map(Self::Composer)
     }
 
@@ -76,6 +83,7 @@ impl WindowKind {
         match self {
             Self::Main => Caller::MainWindow,
             Self::Composer(_) => Caller::Composer,
+            Self::AttachmentPreview => Caller::MainWindow,
         }
     }
 }
@@ -207,6 +215,10 @@ const MAIN_ONLY: &[&str] = &[
     "tags_update",
     "tags_delete",
     "tags_reorder",
+    "planner_list",
+    "planner_create",
+    "planner_update",
+    "planner_delete",
     "rules_list",
     "rules_upsert",
     "rules_delete",
@@ -243,6 +255,8 @@ const MAIN_ONLY: &[&str] = &[
     "attachments_reveal",
     "attachments_open",
     "attachments_preview_image",
+    "attachments_read",
+    "attachments_preview_window_open",
     "emails_preview_body_image",
     "emails_hydrate_body_image",
     "emails_copy_body_image",
@@ -452,6 +466,14 @@ const BOTH: &[&str] = &[
 /// Commands only a composer window may call.
 const COMPOSER_ONLY: &[&str] = &["composer_close", "composer_cancel_close"];
 
+/// Commands the standalone attachment preview window may call.
+const ATTACHMENT_PREVIEW_ONLY: &[&str] = &[
+    "attachments_read",
+    "attachments_save",
+    "attachments_open",
+    "attachments_reveal",
+];
+
 /// Commands that name a draft; a composer may only name its own.
 const DRAFT_SCOPED: &[&str] = &[
     "drafts_get",
@@ -474,6 +496,7 @@ pub(crate) fn command_allowed(kind: WindowKind, command: &str) -> bool {
     match kind {
         WindowKind::Main => MAIN_ONLY.contains(&command) || BOTH.contains(&command),
         WindowKind::Composer(_) => COMPOSER_ONLY.contains(&command) || BOTH.contains(&command),
+        WindowKind::AttachmentPreview => ATTACHMENT_PREVIEW_ONLY.contains(&command),
     }
 }
 
@@ -635,6 +658,23 @@ mod tests {
     fn window_kinds_map_to_core_callers() {
         assert_eq!(WindowKind::Main.caller(), Caller::MainWindow);
         assert_eq!(WindowKind::Composer(id()).caller(), Caller::Composer);
+        assert_eq!(WindowKind::AttachmentPreview.caller(), Caller::MainWindow);
+        assert_eq!(
+            WindowKind::parse(ATTACHMENT_PREVIEW_LABEL),
+            Some(WindowKind::AttachmentPreview)
+        );
+        assert!(command_allowed(
+            WindowKind::AttachmentPreview,
+            "attachments_read"
+        ));
+        assert!(command_allowed(
+            WindowKind::AttachmentPreview,
+            "attachments_save"
+        ));
+        assert!(!command_allowed(
+            WindowKind::AttachmentPreview,
+            "emails_list"
+        ));
     }
 
     #[test]
@@ -793,6 +833,8 @@ mod tests {
             ("attachments_reveal", true, false),
             ("attachments_open", true, false),
             ("attachments_preview_image", true, false),
+            ("attachments_read", true, false),
+            ("attachments_preview_window_open", true, false),
             ("emails_preview_body_image", true, false),
             ("emails_hydrate_body_image", true, false),
             ("emails_copy_body_image", true, false),
@@ -876,6 +918,10 @@ mod tests {
             ("tags_update", true, false),
             ("tags_delete", true, false),
             ("tags_reorder", true, false),
+            ("planner_list", true, false),
+            ("planner_create", true, false),
+            ("planner_update", true, false),
+            ("planner_delete", true, false),
             ("rules_list", true, false),
             ("rules_upsert", true, false),
             ("rules_delete", true, false),

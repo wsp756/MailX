@@ -664,6 +664,17 @@ pub(super) fn collect_local_records(
                 serde_json::to_vec(&contact).map_err(|_| AppError::new(ErrorCode::Internal))?;
             plain_entries.push((record_kinds::CONTACT.to_owned(), contact.id.clone(), bytes));
         }
+        for mut item in storage.export_synced_planner_items()? {
+            // Planner entries may point at an account; publish the vault-side
+            // id so another device can remap it just like contacts. The email
+            // id stays as-is (messages themselves are not part of the vault).
+            if let Some(account_id) = item.account_id.as_deref() {
+                item.account_id = Some(map_account_id(account_id));
+            }
+            let bytes =
+                serde_json::to_vec(&item).map_err(|_| AppError::new(ErrorCode::Internal))?;
+            plain_entries.push((record_kinds::PLANNER_ITEM.to_owned(), item.id, bytes));
+        }
     }
 
     // 4. Preferences, opt-in Network Routes & AI/Translation/Proxy secrets
@@ -1635,6 +1646,24 @@ fn apply_remote_winners_inner(
                         .storage_mut()
                         .apply_synced_contact(&contact, &now, now_ms)?;
                     report.recollect_needed |= merged;
+                    report.applied_records += 1;
+                }
+            }
+            record_kinds::PLANNER_ITEM => {
+                if env.deleted {
+                    service.storage().delete_synced_planner_item(&env.id)?;
+                    report.applied_records += 1;
+                } else {
+                    let mut item: crate::mail::PlannerItem = serde_json::from_slice(plain)
+                        .map_err(|_| AppError::new(ErrorCode::SyncCorruptData))?;
+                    if let Some(account_id) = item.account_id.as_deref()
+                        && let Some(mapped) = account_id_remap.get(account_id)
+                    {
+                        item.account_id = Some(mapped.clone());
+                    }
+                    service
+                        .storage_mut()
+                        .apply_synced_planner_item(&item, &now)?;
                     report.applied_records += 1;
                 }
             }

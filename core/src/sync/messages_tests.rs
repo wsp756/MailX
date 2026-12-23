@@ -94,6 +94,8 @@ fn fixture_with(account_config: serde_json::Value, role: FolderRole) -> Fixture 
             | CoreEvent::SnoozeDue(_)
             | CoreEvent::Backfill(_)
             | CoreEvent::E2eeSync(_)
+            | CoreEvent::PlannerReminder(_)
+            | CoreEvent::PlannerChanged(_)
             | CoreEvent::OfflineDownload(_)
             | CoreEvent::FolderTransfer(_)
             | CoreEvent::BodyDownloadProgress(_) => {}

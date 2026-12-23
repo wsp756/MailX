@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::types::{
     ConfirmAction, ConfirmAttachment, ConfirmDraftChange, ConfirmWarning, ConfirmationDetails,
-    ConfirmationRequest, OrganizeChange,
+    ConfirmationRequest, OrganizeChange, PlannerChange,
 };
 use crate::{AppError, DraftOrigin, ErrorCode, MailxCore, tools::Grant};
 
@@ -88,6 +88,10 @@ pub(crate) fn build(
             ConfirmAction::Organize,
             organize_details(core, grant, tool, arguments)?,
         ),
+        "planner_create" | "planner_update" | "planner_delete" => (
+            ConfirmAction::Planner,
+            planner_details(core, grant, tool, arguments)?,
+        ),
         "draft_create" => (
             ConfirmAction::AiDraft,
             ConfirmationDetails::Draft {
@@ -166,6 +170,60 @@ pub(crate) fn build(
         tool: tool.to_owned(),
         details,
     })
+}
+
+/// Planner confirmations show the item title and change read from local data,
+/// never the model's description of what it intended to do.
+fn planner_details(
+    core: &MailxCore,
+    grant: &Grant,
+    tool: &str,
+    arguments: &Value,
+) -> Result<ConfirmationDetails, AppError> {
+    use crate::mail::PlannerKind;
+
+    let change = match tool {
+        "planner_create" => {
+            let kind = match str_arg(arguments, "kind") {
+                Some("event") => PlannerKind::Event,
+                Some("task") => PlannerKind::Task,
+                _ => return Err(AppError::validation("kind")),
+            };
+            let title = clip(
+                str_arg(arguments, "title").unwrap_or_default(),
+                MAX_SUBJECT_CHARS,
+            );
+            if title.trim().is_empty() {
+                return Err(AppError::validation("title"));
+            }
+            let when = str_arg(arguments, "startAt").map(|value| clip(value, 40));
+            PlannerChange::Create { kind, title, when }
+        }
+        "planner_update" | "planner_delete" => {
+            let id = str_arg(arguments, "id").ok_or_else(|| AppError::validation("id"))?;
+            let item = core
+                .list_planner_items()?
+                .into_iter()
+                .find(|item| item.id == id)
+                .ok_or_else(not_found)?;
+            if let Some(account_id) = &item.account_id
+                && !grant.accounts.permits(account_id)
+            {
+                return Err(not_found());
+            }
+            let title = clip(&item.title, MAX_SUBJECT_CHARS);
+            if tool == "planner_delete" {
+                PlannerChange::Delete { title }
+            } else {
+                PlannerChange::Update {
+                    title,
+                    done: arguments.get("done").and_then(Value::as_bool),
+                }
+            }
+        }
+        _ => return Err(AppError::validation("tool")),
+    };
+    Ok(ConfirmationDetails::Planner { change })
 }
 
 /// The name the file will carry: `fileName`, else the path's last part.
