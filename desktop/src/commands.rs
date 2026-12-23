@@ -1669,73 +1669,98 @@ pub(crate) async fn attachments_save(
             .unwrap_or((None, true));
         let usable_dir = usable_directory(configured_dir.as_deref());
         let mut fallback_from_missing_directory = false;
-        if !force_prompt && !ask_location && configured_dir.is_some() {
-            if let Some(dir) = usable_dir.clone() {
-                let direct_name = name.clone();
-                match &content {
-                    PendingSave::Bytes { bytes, .. } => {
-                        let direct_bytes = bytes.clone();
-                        let saved = tauri::async_runtime::spawn_blocking(move || {
-                            write_unique_in_dir(&dir, &direct_name, &direct_bytes)
-                        })
-                        .await
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-                        match saved {
-                            Ok(destination) => {
-                                let token = state.register_attachment_reveal(destination);
-                                return Ok(AttachmentSaveOutcome::Saved {
-                                    reveal_token: Some(token),
-                                    used_default_directory: true,
-                                    fallback_from_missing_directory: false,
-                                });
-                            }
-                            Err(_) => {
-                                fallback_from_missing_directory = true;
-                            }
+        let mut direct_dir = if !force_prompt && !ask_location {
+            usable_dir.clone()
+        } else {
+            None
+        };
+        if !force_prompt && configured_dir.is_some() && usable_dir.is_none() {
+            fallback_from_missing_directory = true;
+        }
+        // First export with no remembered folder: pick a directory once and
+        // store it as the default so later exports save without any dialog.
+        if direct_dir.is_none() && !force_prompt && configured_dir.is_none() {
+            let initial_dir = app
+                .path()
+                .download_dir()
+                .ok()
+                .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()));
+            let Some(dir) = pick_download_directory(&app, &window, initial_dir).await? else {
+                return Ok(AttachmentSaveOutcome::Cancelled);
+            };
+            let path_text = dir
+                .to_str()
+                .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
+                .to_owned();
+            let snapshot = state
+                .settings(move |store| store.set_download_directory(Some(path_text)))
+                .await?;
+            emit_settings_changed(&app, &snapshot);
+            direct_dir = Some(dir);
+        }
+        if let Some(dir) = direct_dir {
+            let direct_name = name.clone();
+            match &content {
+                PendingSave::Bytes { bytes, .. } => {
+                    let direct_bytes = bytes.clone();
+                    let saved = tauri::async_runtime::spawn_blocking(move || {
+                        write_unique_in_dir(&dir, &direct_name, &direct_bytes)
+                    })
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                    match saved {
+                        Ok(destination) => {
+                            let token = state.register_attachment_reveal(destination);
+                            return Ok(AttachmentSaveOutcome::Saved {
+                                reveal_token: Some(token),
+                                used_default_directory: true,
+                                fallback_from_missing_directory: false,
+                            });
                         }
-                    }
-                    PendingSave::Attachment {
-                        email_id,
-                        attachment_id,
-                    } => {
-                        // Validate directory writability before starting any network
-                        // stream: only a missing/unwritable directory falls back to
-                        // the save dialog; download errors surface directly.
-                        let created = tauri::async_runtime::spawn_blocking({
-                            let dir = dir.clone();
-                            move || crate::attachment_save::StreamTempFile::create_in(&dir)
-                        })
-                        .await
-                        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-                        match created {
-                            Ok(temp) => {
-                                let temp = stream_attachment_to_temp(
-                                    core.clone(),
-                                    email_id.clone(),
-                                    attachment_id.clone(),
-                                    temp,
-                                )
-                                .await?;
-                                let destination = tauri::async_runtime::spawn_blocking(move || {
-                                    temp.commit_unique(&dir, &direct_name)
-                                })
-                                .await
-                                .map_err(|_| AppError::new(ErrorCode::Internal))??;
-                                let token = state.register_attachment_reveal(destination);
-                                return Ok(AttachmentSaveOutcome::Saved {
-                                    reveal_token: Some(token),
-                                    used_default_directory: true,
-                                    fallback_from_missing_directory: false,
-                                });
-                            }
-                            Err(_) => {
-                                fallback_from_missing_directory = true;
-                            }
+                        Err(_) => {
+                            fallback_from_missing_directory = true;
                         }
                     }
                 }
-            } else {
-                fallback_from_missing_directory = true;
+                PendingSave::Attachment {
+                    email_id,
+                    attachment_id,
+                } => {
+                    // Validate directory writability before starting any network
+                    // stream: only a missing/unwritable directory falls back to
+                    // the save dialog; download errors surface directly.
+                    let created = tauri::async_runtime::spawn_blocking({
+                        let dir = dir.clone();
+                        move || crate::attachment_save::StreamTempFile::create_in(&dir)
+                    })
+                    .await
+                    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+                    match created {
+                        Ok(temp) => {
+                            let temp = stream_attachment_to_temp(
+                                core.clone(),
+                                email_id.clone(),
+                                attachment_id.clone(),
+                                temp,
+                            )
+                            .await?;
+                            let destination = tauri::async_runtime::spawn_blocking(move || {
+                                temp.commit_unique(&dir, &direct_name)
+                            })
+                            .await
+                            .map_err(|_| AppError::new(ErrorCode::Internal))??;
+                            let token = state.register_attachment_reveal(destination);
+                            return Ok(AttachmentSaveOutcome::Saved {
+                                reveal_token: Some(token),
+                                used_default_directory: true,
+                                fallback_from_missing_directory: false,
+                            });
+                        }
+                        Err(_) => {
+                            fallback_from_missing_directory = true;
+                        }
+                    }
+                }
             }
         }
         // The callback form never blocks the event loop; the wait happens on the
@@ -2209,6 +2234,48 @@ pub(crate) async fn settings_list_system_fonts(
     Ok(respond(fonts))
 }
 
+/// Opens the native folder picker and returns the chosen directory, or `None`
+/// when the user cancels. Shared by the settings page and the first attachment
+/// export so both remember the same download folder.
+async fn pick_download_directory<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    window: &WebviewWindow<R>,
+    initial_dir: Option<std::path::PathBuf>,
+) -> Result<Option<std::path::PathBuf>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let (reply, answer) = std::sync::mpsc::sync_channel(1);
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_can_create_directories(true);
+    if let Some(dir) = initial_dir {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_folder(move |path| {
+        let _ = reply.send(path);
+    });
+    let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+    let is_dir = tokio::task::spawn_blocking({
+        let check = path.clone();
+        move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    if !is_dir {
+        return Err(AppError::new(ErrorCode::StorageUnavailable));
+    }
+    Ok(Some(path))
+}
+
 /// Opens the native folder picker and stores the selected default download
 /// folder in settings. Returns `None` when the user cancels the dialog.
 #[tauri::command]
@@ -2218,7 +2285,6 @@ pub(crate) async fn settings_pick_download_directory(
     state: State<'_, DesktopState>,
 ) -> Result<ApiResult<Option<SettingsSnapshot>>, ()> {
     use crate::attachment_save::usable_directory;
-    use tauri_plugin_dialog::DialogExt;
     let result = async {
         authorize(&window, "settings_pick_download_directory")?;
         let current_dir = state
@@ -2234,36 +2300,9 @@ pub(crate) async fn settings_pick_download_directory(
                 .ok()
                 .filter(|path| std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()))
         });
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        let mut dialog = app
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_can_create_directories(true);
-        if let Some(dir) = initial_dir {
-            dialog = dialog.set_directory(dir);
-        }
-        dialog.pick_folder(move |path| {
-            let _ = reply.send(path);
-        });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let Some(picked) = picked else {
+        let Some(path) = pick_download_directory(&app, &window, initial_dir).await? else {
             return Ok(None);
         };
-        let path = picked
-            .into_path()
-            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
-        let is_dir = tokio::task::spawn_blocking({
-            let check = path.clone();
-            move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        if !is_dir {
-            return Err(AppError::new(ErrorCode::StorageUnavailable));
-        }
         let path_text = path
             .to_str()
             .ok_or_else(|| AppError::new(ErrorCode::StorageUnavailable))?
