@@ -104,8 +104,10 @@ fn validate_text_values(
     op: MailRuleTextOp,
     values: &[String],
     field: &'static str,
+    max_chars: usize,
+    max_values: usize,
 ) -> Result<Vec<String>, AppError> {
-    if values.is_empty() || values.len() > MAX_RULE_CONDITION_VALUES {
+    if values.is_empty() || values.len() > max_values {
         return Err(AppError::validation(field));
     }
     let mut cleaned = Vec::with_capacity(values.len());
@@ -118,10 +120,7 @@ fn validate_text_values(
                 return Err(AppError::validation(field));
             }
         }
-        if val.is_empty()
-            || val.chars().count() > MAX_RULE_VALUE_CHARS
-            || val.chars().any(char::is_control)
-        {
+        if val.is_empty() || val.chars().count() > max_chars || val.chars().any(char::is_control) {
             return Err(AppError::validation(field));
         }
         let dedup = val.to_lowercase();
@@ -144,8 +143,27 @@ fn validate_text_values(
 
 fn validate_conditions(
     conditions: &[MailRuleCondition],
+    allow_legacy: bool,
 ) -> Result<Vec<MailRuleCondition>, AppError> {
-    if conditions.is_empty() || conditions.len() > MAX_RULE_CONDITIONS {
+    // Local v0.9.6 exports allowed empty condition lists (inert draft rules),
+    // up to 20 conditions and 512-char values. Sync/backup restore accepts those
+    // legacy bounds while UI-created rules keep the tighter current limits.
+    let max_conditions = if allow_legacy {
+        20
+    } else {
+        MAX_RULE_CONDITIONS
+    };
+    let max_values = if allow_legacy {
+        20
+    } else {
+        MAX_RULE_CONDITION_VALUES
+    };
+    let max_chars = if allow_legacy {
+        512
+    } else {
+        MAX_RULE_VALUE_CHARS
+    };
+    if (!allow_legacy && conditions.is_empty()) || conditions.len() > max_conditions {
         return Err(AppError::validation("conditions"));
     }
     let mut cleaned = Vec::with_capacity(conditions.len());
@@ -154,13 +172,13 @@ fn validate_conditions(
             MailRuleCondition::From { op, values } => {
                 cleaned.push(MailRuleCondition::From {
                     op: *op,
-                    values: validate_text_values(*op, values, "conditions")?,
+                    values: validate_text_values(*op, values, "conditions", max_chars, max_values)?,
                 });
             }
             MailRuleCondition::Recipient { op, values } => {
                 cleaned.push(MailRuleCondition::Recipient {
                     op: *op,
-                    values: validate_text_values(*op, values, "conditions")?,
+                    values: validate_text_values(*op, values, "conditions", max_chars, max_values)?,
                 });
             }
             MailRuleCondition::Subject { op, values } => {
@@ -169,7 +187,7 @@ fn validate_conditions(
                 }
                 cleaned.push(MailRuleCondition::Subject {
                     op: *op,
-                    values: validate_text_values(*op, values, "conditions")?,
+                    values: validate_text_values(*op, values, "conditions", max_chars, max_values)?,
                 });
             }
             MailRuleCondition::Body { op, values } => {
@@ -178,7 +196,7 @@ fn validate_conditions(
                 }
                 cleaned.push(MailRuleCondition::Body {
                     op: *op,
-                    values: validate_text_values(*op, values, "conditions")?,
+                    values: validate_text_values(*op, values, "conditions", max_chars, max_values)?,
                 });
             }
             MailRuleCondition::Attachment { has_attachment } => {
@@ -763,7 +781,7 @@ impl Storage {
         request: &UpsertMailRuleRequest,
     ) -> Result<MailRule, AppError> {
         let name = validate_name(&request.name)?;
-        let conditions = validate_conditions(&request.conditions)?;
+        let conditions = validate_conditions(&request.conditions, false)?;
         let backends = self.account_backend_map()?;
         let account_id = validate_account_scope(&backends, request.account_id.as_deref())?;
         let tag_ids = validate_tag_ids(&self.db, &request.actions.tag_ids)?;
@@ -963,7 +981,7 @@ impl Storage {
             }
             (None, Some(draft)) => {
                 let name = validate_name(&draft.name)?;
-                let conditions = validate_conditions(&draft.conditions)?;
+                let conditions = validate_conditions(&draft.conditions, false)?;
                 if !has_any_action(&draft.actions) {
                     return Err(AppError::validation("actions"));
                 }
@@ -1647,12 +1665,17 @@ impl Storage {
     ) -> Result<(), AppError> {
         let id = parse_canonical_uuid(&payload.id, "id")?;
         let name = validate_name(&payload.name)?;
-        let conditions = validate_conditions(&payload.conditions)?;
+        let conditions = validate_conditions(&payload.conditions, true)?;
         let conditions_json =
             serde_json::to_string(&conditions).map_err(|_| AppError::new(ErrorCode::Internal))?;
 
+        let account_id = payload
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty());
         let backends = self.account_backend_map()?;
-        if let Some(acct_id) = payload.account_id.as_deref() {
+        if let Some(acct_id) = account_id {
             match backends.get(acct_id) {
                 None => return Err(AppError::new(ErrorCode::NotFound)),
                 Some(dispatch) if dispatch.backend == MailBackend::Local => {
@@ -1672,10 +1695,7 @@ impl Storage {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         };
-        let resolved_folder_id = match (
-            payload.account_id.as_deref(),
-            move_to_folder_remote_name.as_deref(),
-        ) {
+        let resolved_folder_id = match (account_id, move_to_folder_remote_name.as_deref()) {
             (Some(acct_id), Some(remote_name)) => {
                 resolve_remote_folder_id(&self.db, acct_id, remote_name)?
             }
@@ -1757,7 +1777,7 @@ impl Storage {
                 name,
                 payload.enabled,
                 payload.sort_order,
-                payload.account_id,
+                account_id,
                 payload.direction.as_db_str(),
                 payload.match_mode.as_db_str(),
                 conditions_json,

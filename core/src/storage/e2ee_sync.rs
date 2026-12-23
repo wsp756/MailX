@@ -455,13 +455,25 @@ impl LegacySyncedMailRulePayload {
         };
         let mut conditions = Vec::with_capacity(self.conditions.len());
         for cond in self.conditions {
-            let op = match cond.operator.as_str() {
+            let mut op = match cond.operator.as_str() {
                 "equals" => MailRuleTextOp::Equals,
                 "notEquals" => MailRuleTextOp::NotEquals,
                 "regex" => MailRuleTextOp::Regex,
                 _ => MailRuleTextOp::Contains,
             };
-            let values = vec![cond.value];
+            // v0.9.6 only rejected \r/\n in condition values; strip other control
+            // characters so legacy exports still pass the unified rule validator.
+            let value: String = cond
+                .value
+                .chars()
+                .filter(|c| !c.is_control())
+                .collect::<String>()
+                .trim()
+                .to_owned();
+            if op == MailRuleTextOp::Regex && regex::RegexBuilder::new(&value).build().is_err() {
+                op = MailRuleTextOp::Contains;
+            }
+            let values = vec![value];
             let mapped = match cond.field.as_str() {
                 "from" => MailRuleCondition::From { op, values },
                 "body" => MailRuleCondition::Body { op, values },
@@ -3781,5 +3793,82 @@ mod legacy_rule_payload_tests {
         )));
         assert_eq!(rules[0].actions.tag_ids, vec![tag_id]);
         assert!(rules[0].actions.mark_starred);
+    }
+
+    #[test]
+    fn legacy_rule_export_accepts_empty_long_and_control_character_conditions() {
+        let directory = TempDir::new().unwrap();
+        let mut storage = Storage::open(directory.path()).unwrap();
+        let long_value = "x".repeat(400);
+        let legacy = serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "accountId": "",
+            "name": "旧版宽松条件规则",
+            "enabled": true,
+            "direction": "incoming",
+            "matchMode": "any",
+            "sortOrder": 0,
+            "conditions": [
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "field": "subject",
+                    "operator": "contains",
+                    "value": format!("\t{long_value}\t"),
+                    "sortOrder": 0
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "field": "body",
+                    "operator": "regex",
+                    "value": "[unclosed",
+                    "sortOrder": 1
+                }
+            ],
+            "actions": [
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "kind": "star",
+                    "target": "",
+                    "sortOrder": 0
+                }
+            ],
+            "createdAt": "2026-12-17T00:00:00.000Z",
+            "updatedAt": "2026-12-17T00:00:00.000Z"
+        });
+        let payload =
+            parse_synced_mail_rule_payload(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(payload.conditions.len(), 2);
+        assert!(matches!(
+            &payload.conditions[0],
+            MailRuleCondition::Subject { op: MailRuleTextOp::Contains, values }
+                if values == &[long_value.clone()]
+        ));
+        // Invalid legacy regex falls back to literal contains instead of failing the import.
+        assert!(matches!(
+            &payload.conditions[1],
+            MailRuleCondition::Body { op: MailRuleTextOp::Contains, values }
+                if values == &["[unclosed".to_owned()]
+        ));
+        storage.apply_synced_mail_rule(&payload).unwrap();
+
+        let inert = serde_json::json!({
+            "id": uuid::Uuid::new_v4().to_string(),
+            "accountId": "",
+            "name": "旧版空条件草稿规则",
+            "enabled": true,
+            "direction": "incoming",
+            "matchMode": "any",
+            "sortOrder": 1,
+            "conditions": [],
+            "actions": [],
+            "createdAt": "2026-12-17T00:00:00.000Z",
+            "updatedAt": "2026-12-17T00:00:00.000Z"
+        });
+        let payload = parse_synced_mail_rule_payload(&serde_json::to_vec(&inert).unwrap()).unwrap();
+        storage.apply_synced_mail_rule(&payload).unwrap();
+
+        let rules = storage.list_mail_rules().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().any(|rule| rule.name == "旧版空条件草稿规则"));
     }
 }
