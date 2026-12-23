@@ -595,7 +595,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                     stream that fades smoothly under the right-hand timestamp (matching .row-actions). */}
                 <span className={cn('flex min-w-0 flex-1 items-center gap-1.5', mailboxNameMode && 'overflow-hidden whitespace-nowrap')}>
                   <span className={cn(
-                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : 'font-normal',
+                    categoryGroup && categoryGroup.unread > 0 ? 'font-medium' : !email.isRead ? 'font-semibold' : 'font-normal',
                     mailboxNameMode ? 'shrink-0' : 'min-w-0 shrink truncate',
                   )}>
                     {categoryTitle
@@ -649,7 +649,7 @@ export function EmailCard({ email, swipes, sentView, account, selected: opened, 
                 )}
               </div>
               {/* The blue dot is the only visual read-state marker in the row. */}
-              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', isGroup && 'pr-5')}>
+              <div className={cn('flex min-w-0 items-center gap-1.5 text-xs text-foreground/75', !email.isRead && 'font-semibold', isGroup && 'pr-5')}>
                 {priorityMarker}
                 {starMarker}
                 {!isGroup && <EmailRowTags tagIds={email.tagIds} tagsById={tagsById} activeTagId={activeTagId} />}
