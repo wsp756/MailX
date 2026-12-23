@@ -6,6 +6,7 @@ use std::{
     io::Write,
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use mailx_core::{
@@ -27,6 +28,11 @@ use crate::{
 };
 
 const TEMP_ICS_DIR: &str = "mailx-ics-temp";
+
+/// A native save dialog that never calls back must not hold this task (and
+/// its IPC promise) forever; after this budget the save is treated as
+/// cancelled. See `commands::DIALOG_WAIT_TIMEOUT`.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 fn authorize(window: &WebviewWindow, command: &str) -> Result<(), AppError> {
     authorize_window(window, command).map(|_| ())
@@ -219,7 +225,11 @@ async fn save_ics_with_dialog(
         .save_file(move |picked| {
             let _ = tx.send(picked);
         });
-    let Some(picked) = rx.await.map_err(|_| AppError::new(ErrorCode::Internal))? else {
+    let Some(picked) = tokio::time::timeout(DIALOG_WAIT_TIMEOUT, rx)
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+    else {
         return Ok(SaveOutcome::Cancelled);
     };
     let path = picked

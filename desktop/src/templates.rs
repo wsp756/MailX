@@ -5,11 +5,17 @@ use mailx_core::{
     StagedTemplateAttachment, TemplatesState,
 };
 use serde::Deserialize;
+use std::time::Duration;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, State, WebviewWindow};
 
 use crate::commands::{authorize, parse, respond};
 use crate::rpc_bridge::desktop_rpc_commands;
+
+/// A native save dialog that never calls back must not pin a blocking thread
+/// and its IPC promise forever; after this budget the save is treated as
+/// cancelled. See `commands::DIALOG_WAIT_TIMEOUT`.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 use crate::signatures::StagedSignaturePreviews;
 use crate::state::DesktopState;
 use crate::window_access::{WindowKind, url_allowed};
@@ -88,9 +94,11 @@ pub(crate) async fn templates_add_attachments(
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };

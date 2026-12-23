@@ -2,6 +2,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use mailx_core::{
     ApiResult, AppError, ErrorCode, MAX_SIGNATURE_IMAGE_BYTES, MailxCore, SignaturesState,
@@ -21,6 +22,11 @@ pub(crate) const SIGNATURES_EVENT: &str = "mailx://signatures-changed";
 const FILE_NAME_HEADER: &str = "x-mailx-file-name";
 const MAX_STAGED_PREVIEWS: usize = 64;
 const MAX_PICKED_IMAGES: usize = 10;
+
+/// A native save dialog that never calls back must not pin a blocking thread
+/// and its IPC promise forever; after this budget the save is treated as
+/// cancelled. See `commands::DIALOG_WAIT_TIMEOUT`.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 struct PreviewCache {
@@ -146,9 +152,11 @@ pub(crate) async fn signatures_add_image(
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };

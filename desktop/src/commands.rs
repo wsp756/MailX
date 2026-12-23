@@ -2,12 +2,19 @@ use mailx_core::{
     Account, ApiResult, AppError, ErrorCode, LocalImportReport, SettingsSnapshot, SystemFont,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::time::Duration;
 use tauri::{Emitter, EventTarget, Manager, State, WebviewWindow, ipc::InvokeBody};
 
 use crate::rpc_bridge::desktop_rpc_commands;
 use crate::state::{DesktopState, StartupStatus};
 use crate::window_access::{self, WindowKind};
 use crate::window_chrome::{self, WindowAction, WindowChrome, WindowTheme};
+
+/// A native save/folder dialog that never calls back (window destroyed mid-dialog,
+/// plugin fault) must not pin a blocking thread and its IPC promise forever; after
+/// this budget the save is treated as cancelled. Long enough that no deliberate
+/// user action can exceed it.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -483,9 +490,11 @@ pub(crate) async fn local_import(
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };
@@ -540,9 +549,11 @@ pub(crate) async fn local_export_message(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(SaveOutcome::Cancelled);
         };
@@ -592,9 +603,11 @@ pub(crate) async fn folders_export_mbox(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(FolderExportOutcome {
                 status: FolderExportStatus::Cancelled,
@@ -735,9 +748,11 @@ pub(crate) async fn local_export_folder(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(SaveOutcome::Cancelled);
         };
@@ -802,9 +817,11 @@ pub(crate) async fn contacts_save_vcard_file(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(VcardSaveOutcome {
                 status: SaveOutcome::Cancelled,
@@ -865,9 +882,11 @@ pub(crate) async fn contacts_save_csv_file(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(VcardSaveOutcome {
                 status: SaveOutcome::Cancelled,
@@ -1779,9 +1798,11 @@ pub(crate) async fn attachments_save(
         dialog.save_file(move |path| {
             let _ = reply.send(path);
         });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(AttachmentSaveOutcome::Cancelled);
         };
@@ -2124,9 +2145,11 @@ pub(crate) async fn emails_save_body_image(
         dialog.save_file(move |path| {
             let _ = reply.send(path);
         });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(AttachmentSaveOutcome::Cancelled);
         };
@@ -2255,9 +2278,11 @@ async fn pick_download_directory<R: tauri::Runtime>(
     dialog.pick_folder(move |path| {
         let _ = reply.send(path);
     });
-    let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+    })
+    .await
+    .map_err(|_| AppError::new(ErrorCode::Internal))?;
     let Some(picked) = picked else {
         return Ok(None);
     };
@@ -2865,9 +2890,11 @@ pub(crate) async fn e2ee_backup_export(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(SaveOutcome::Cancelled);
         };
@@ -2905,9 +2932,11 @@ pub(crate) async fn e2ee_backup_pick(
             .pick_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };

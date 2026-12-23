@@ -21,6 +21,10 @@ const REPEAT_CAPACITY: usize = 64;
 const REPEAT_INTERVAL: Duration = Duration::from_secs(30);
 const DISK_RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(250);
+/// A native save dialog that never calls back must not pin a blocking thread
+/// and its IPC promise forever; after this budget the save is treated as
+/// cancelled. See `commands::DIALOG_WAIT_TIMEOUT`.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub(crate) struct Diagnostics {
     sender: SyncSender<Message>,
@@ -444,9 +448,11 @@ pub(crate) async fn diagnostics_export(
             .save_file(move |path| {
                 let _ = reply.send(path);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(SaveOutcome::Cancelled);
         };

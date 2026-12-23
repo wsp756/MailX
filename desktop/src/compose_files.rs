@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use mailx_core::InlineImage;
 use mailx_core::{AddAttachmentRequest, ApiResult, AppError, Draft, ErrorCode, MailxCore};
@@ -30,6 +31,11 @@ const MAX_PATHS: usize = 100;
 
 /// Extensions the body accepts as inline images; the core checks the bytes.
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+
+/// A native file dialog that never calls back must not pin a blocking thread
+/// and its IPC promise forever; after this budget the pick is treated as
+/// cancelled. See `commands::DIALOG_WAIT_TIMEOUT`.
+const DIALOG_WAIT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,9 +274,11 @@ pub(crate) async fn attachments_add(
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };
@@ -406,9 +414,11 @@ pub(crate) async fn inline_images_add(
             .pick_files(move |paths| {
                 let _ = reply.send(paths);
             });
-        let picked = tauri::async_runtime::spawn_blocking(move || answer.recv().ok().flatten())
-            .await
-            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
         let Some(picked) = picked else {
             return Ok(None);
         };
