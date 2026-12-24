@@ -207,6 +207,7 @@ impl AccountService {
         let sig_images = match self.prepare_signature_for_draft(
             &account_id,
             sender.as_deref(),
+            DraftKind::New,
             request.signature.as_ref(),
         )? {
             Some((block, images)) if !block.is_empty() => {
@@ -253,6 +254,7 @@ impl AccountService {
                 kind: DraftKind::New,
                 origin,
                 source_email_id: None,
+                source_subject: None,
                 content: &content,
                 in_reply_to: None,
                 references: None,
@@ -524,10 +526,12 @@ impl AccountService {
         if let Some(template) = &template {
             content.body_html = format!("{}{}", template.body_html, content.body_html);
         }
+        let no_signature = edit_as_new.then_some(&crate::DraftSignatureSelection::None);
         let sig_images = match self.prepare_signature_for_draft(
             &detail.summary.account_id,
             sender.as_deref(),
-            request.signature.as_ref(),
+            request.kind,
+            request.signature.as_ref().or(no_signature),
         )? {
             Some((block, images)) if !block.is_empty() => {
                 // Both "edit again" and "edit as new" copy a sent message whose
@@ -618,6 +622,8 @@ impl AccountService {
                 // A local Sent copy is no `messages` row to point at.
                 source_email_id: Some(request.email_id.as_str())
                     .filter(|id| !id.starts_with(crate::mail::LOCAL_SENT_PREFIX)),
+                source_subject: matches!(request.kind, DraftKind::Reply | DraftKind::ReplyAll)
+                    .then(|| detail.summary.subject.as_str()),
                 content: &content,
                 in_reply_to: in_reply_to.as_deref(),
                 references: references.as_deref(),
@@ -789,6 +795,7 @@ impl AccountService {
             &now(),
             refreshed_fingerprint.as_deref(),
             &pruned_template_recipients,
+            request.detach_thread,
         )
     }
 

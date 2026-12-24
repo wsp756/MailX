@@ -322,6 +322,9 @@ impl AccountService {
                     self.secrets.get(&profile.secret_ref)?.is_some();
             }
             AccountAuthenticationSummary::OAuth2(auth) => {
+                let needs_client_secret = crate::providers::oauth::is_custom_client_provider(
+                    &auth.configuration.provider_id,
+                );
                 for summary in [&mut auth.imap, &mut auth.smtp] {
                     let profile = snapshot
                         .profiles
@@ -329,11 +332,16 @@ impl AccountService {
                         .find(|p| p.id == summary.id)
                         .ok_or_else(|| AppError::new(ErrorCode::StorageIncompatible))?;
                     let stored = self.secrets.get(&profile.secret_ref)?;
-                    summary.credential_configured = stored.is_some();
-                    let revoked = stored
+                    let decoded = stored
                         .as_ref()
-                        .and_then(|value| crate::auth::TokenSet::decode_secret(value).ok())
-                        .is_none_or(|tokens| tokens.refresh_token.is_none());
+                        .and_then(|value| crate::auth::TokenSet::decode_secret(value).ok());
+                    let has_client_secret = !needs_client_secret
+                        || decoded
+                            .as_ref()
+                            .is_some_and(|tokens| tokens.client_secret.is_some());
+                    summary.credential_configured = stored.is_some() && has_client_secret;
+                    let revoked = decoded.is_none_or(|tokens| tokens.refresh_token.is_none())
+                        || !has_client_secret;
                     let manager_revoked = self
                         .oauth_managers
                         .lock()
@@ -447,6 +455,7 @@ impl AccountService {
             sender_name: old.account.sender_name.clone(),
             use_provider_icon: old.account.use_provider_icon,
             sync_window: old.account.sync_window,
+            sync_interval: old.account.sync_interval,
         };
         let (mut snapshot, writes) = self.build(request.connection, profile, Some(&old))?;
         snapshot.local_folder_source_policy = request.local_folder_source_policy;
@@ -835,6 +844,7 @@ impl AccountService {
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: config.email_address,
             provider_id: config.provider_id,
             mailbox_source_id: source,
@@ -1171,6 +1181,9 @@ fn validate_profile(profile: &mut AccountProfileInput) -> Result<(), AppError> {
     };
     if profile.sync_window == Some(crate::settings::SyncWindow::Invalid) {
         return Err(AppError::validation("syncWindow"));
+    }
+    if profile.sync_interval == Some(crate::settings::SyncInterval::Invalid) {
+        return Err(AppError::validation("syncInterval"));
     }
     Ok(())
 }
@@ -1565,6 +1578,9 @@ fn canonical_config(
     }
     if let Some(sync_window) = profile.sync_window {
         canonical["syncWindow"] = serde_json::json!(sync_window);
+    }
+    if let Some(sync_interval) = profile.sync_interval {
+        canonical["syncInterval"] = serde_json::json!(sync_interval);
     }
     encode(&canonical)
 }

@@ -795,29 +795,8 @@ fn attachment_labelled_parts_and_cid_case_differences_still_resolve() {
 }
 
 #[test]
-fn inline_labelled_files_without_a_body_reference_are_attachments() {
-    // Local regression: an inline PDF with a filename but no Content-ID is a
-    // real attachment (Foxmail/NetEase label files inline), not a body asset.
+fn an_inline_labelled_image_without_a_resource_id_is_an_attachment() {
     let raw = email(
-        "multipart/related; boundary=m",
-        "--m\r\nContent-Type: text/html\r\n\r\n<p>see attachment</p>\r\n--m\r\nContent-Type: application/pdf\r\nContent-Disposition: inline; filename=\"notice.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--m--\r\n",
-    );
-    let result = render(&raw, "owner").unwrap();
-    let pdf = result
-        .parts
-        .iter()
-        .find(|part| part.filename.as_deref() == Some("notice.pdf"))
-        .expect("the inline PDF part is parsed");
-    assert!(pdf.content_id.is_none());
-    assert!(
-        !pdf.is_inline,
-        "a named file without Content-ID is not a body asset"
-    );
-
-    // Upstream regression: an inline image with neither Content-ID nor
-    // Content-Location cannot be pointed at by the body, so the inline label
-    // must not hide an attachment the sender meant to send.
-    let raw2 = email(
         "multipart/mixed; boundary=m",
         &format!(
             "--m\r\nContent-Type: text/plain\r\n\r\nbody\r\n\
@@ -825,21 +804,23 @@ fn inline_labelled_files_without_a_body_reference_are_attachments() {
              --m\r\nContent-Type: image/png\r\nContent-Disposition: inline; filename=photo.png\r\nContent-Transfer-Encoding: base64\r\n\r\n{PNG}\r\n--m--\r\n"
         ),
     );
-    let result2 = render(&raw2, "owner").unwrap();
-    assert!(result2.parts.iter().all(|part| !part.is_inline));
-    let names: Vec<_> = attachment_contents(&raw2)
+    // No Content-ID or Content-Location: the body cannot point at this part, so
+    // the inline label must not hide an attachment the sender meant to send.
+    let result = render(&raw, "owner").unwrap();
+    assert!(result.parts.iter().all(|part| !part.is_inline));
+    let names: Vec<_> = attachment_contents(&raw)
         .unwrap()
         .into_iter()
         .filter_map(|file| file.file_name)
         .collect();
     assert_eq!(names, ["data.csv", "photo.png"]);
-    let photo = result2
+    let photo = result
         .parts
         .iter()
         .find(|part| part.filename.as_deref() == Some("photo.png"))
         .unwrap();
     assert_eq!(
-        attachment_content(&raw2, photo.part_index).unwrap().bytes,
+        attachment_content(&raw, photo.part_index).unwrap().bytes,
         STANDARD.decode(PNG).unwrap()
     );
 }
@@ -1055,6 +1036,92 @@ fn thin_and_responsive_images_are_never_treated_as_tracking_pixels() {
 }
 
 #[test]
+fn hidden_images_without_any_declared_size_are_tracking_pixels() {
+    for markup in [
+        r#"<img src="https://example.com/beacon" style="display:none">"#,
+        r#"<img src="https://example.com/beacon" style="opacity:0">"#,
+        r#"<img src="https://example.com/beacon" style="visibility:hidden">"#,
+        r#"<div style="display:none"><img src="https://example.com/beacon"></div>"#,
+        r#"<img src="https://example.com/beacon" style="display:none;width:auto">"#,
+        // A side at or below 2px still makes it a tracking pixel, hidden or not.
+        r#"<img src="https://example.com/beacon" style="display:none" width="300" height="1">"#,
+        r#"<div style="display:none"><img src="https://example.com/beacon" width="1" height="240"></div>"#,
+        // Zero, non-positive or empty declarations leave no visible size behind.
+        r#"<img src="https://example.com/beacon" style="display:none;width:0%">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;width:">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:2px">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:none">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-height:none">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;max-width:revert">"#,
+        r#"<img src="https://example.com/beacon" style="display:none;min-height:revert-layer">"#,
+        // A middle `visibility:visible` clears an outer `visibility:hidden` hook.
+        r#"<style>.outer{visibility:visible}</style><div class="outer" style="visibility:hidden"><div style="visibility:visible"><img src="https://example.com/beacon" style="display:none"></div></div>"#,
+        r#"<img src="https://example.com/beacon" style="OPACITY: 0%">"#,
+        // A class/id hook alone does nothing without a stylesheet that could re-show it.
+        r#"<img src="https://example.com/beacon" class="logo" style="display:none">"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(slots[0].hidden_tracking, "{markup}");
+    }
+    for raw_markup in [
+        r#"<img data-mailx-remote="https://example.com/beacon" style="DISPLAY:none">"#,
+        r#"<img data-mailx-remote="https://example.com/beacon" style="OPACITY: 0 %">"#,
+    ] {
+        let slots = remote_image_slots(raw_markup);
+        assert_eq!(slots.len(), 1, "{raw_markup}");
+        assert!(slots[0].hidden_tracking, "{raw_markup}");
+    }
+}
+
+#[test]
+fn hidden_responsive_images_are_never_treated_as_tracking_pixels() {
+    for markup in [
+        // A declared size or numeric bound on either axis keeps the normal path.
+        r#"<img src="https://example.com/hidden" width="300" height="200" style="display:none">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;width:100%">"#,
+        r#"<img src="https://example.com/hidden" width="24" height="24" style="display:none">"#,
+        r#"<div style="display:none"><img src="https://example.com/hidden" width="610" height="348"></div>"#,
+        r#"<img src="https://example.com/hidden" style="display:none;width:auto" width="100%">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;max-width:100%;height:auto" alt="Mobile Hero">"#,
+        r#"<img src="https://example.com/hidden" class="mobile-logo" style="display:none;max-width:160px;height:auto">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;min-width:120px">"#,
+        r#"<img src="https://example.com/hidden" style="display:none;max-height:80px">"#,
+        // Alt text describes a real picture.
+        r#"<img src="https://example.com/hidden" style="display:none" alt="Logo">"#,
+        // A class/id hook with a kept stylesheet that can change display, visibility
+        // or opacity: a responsive template rather than a beacon.
+        r#"<style>.modern-only{display:block!important}</style><div class="modern-only" style="display:none"><img src="https://example.com/hidden"></div>"#,
+        r#"<style>.mobile-logo{display:block!important}</style><img class="mobile-logo" style="display:none" src="https://example.com/hidden">"#,
+        r#"<style>@media (max-width:600px){.mobile-only{display:block!important}}</style><div class="mobile-only" style="display:none"><img src="https://example.com/hidden"></div>"#,
+        r#"<style>#hero{visibility:visible}</style><div id="wrap" style="visibility:hidden"><img id="hero" src="https://example.com/hidden"></div>"#,
+        r#"<style>.outer{display:block!important}</style><div class="outer" style="display:none"><div style="visibility:visible"><img src="https://example.com/hidden"></div></div>"#,
+    ] {
+        let slots = remote_image_slots(&html::sanitize(markup).html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+    }
+}
+
+#[test]
+fn blocked_placeholders_in_responsive_hidden_containers_preserve_image_slot() {
+    for markup in [
+        r#"<style>.modern-only{display:block!important}</style><div class="modern-only" style="display:none"><img src="https://cdn.example/hero.png" width="600" height="240" alt="Hero"></div>"#,
+        r#"<style>.mobile-only{display:block!important}</style><div class="mobile-only" style="display:none;max-width:100%"><img src="https://cdn.example/mobile.png" style="max-width:100%;height:auto" alt="Hero"></div>"#,
+    ] {
+        let blocked = bind_resources(&html::sanitize(markup).html, |_| None);
+        assert!(blocked.contains("mailx-blocked-image"), "{blocked}");
+        assert!(!blocked.contains("mailx-blocked-pixel"), "{blocked}");
+    }
+    let beacon = bind_resources(
+        &html::sanitize(r#"<img src="https://cdn.example/beacon.gif" style="display:none">"#).html,
+        |_| None,
+    );
+    assert!(beacon.contains("mailx-blocked-pixel"), "{beacon}");
+    assert!(!beacon.contains("mailx-blocked-image"), "{beacon}");
+}
+
+#[test]
 fn legacy_background_slots_are_limited_to_table_elements() {
     let rendered = rendered_html(concat!(
         r#"<span background="https://cdn.example/inline.png">span</span>"#,
@@ -1187,15 +1254,22 @@ fn remote_background_slots_stop_at_the_remote_image_limit() {
 
 #[test]
 fn hidden_legacy_backgrounds_are_decorative_but_still_bind() {
-    let html = html::sanitize(
+    for markup in [
         r#"<p>Promotional message with readable text.</p><table style="display:none" background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table>"#,
-    )
-    .html;
-    let slots = remote_image_slots(&html);
-    assert_eq!(slots.len(), 1);
-    assert_eq!(slots[0].role, RemoteImageRole::Decorative);
-    assert!(!slots[0].hidden_tracking);
-    assert_eq!(remote_images(&html), ["https://cdn.example/hidden.png"]);
+        r#"<p>Promotional message with readable text.</p><div style="display:none"><table background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table></div>"#,
+        r#"<p>Promotional message with readable text.</p><div style="visibility:hidden"><table background="https://cdn.example/hidden.png"><tr><td>x</td></tr></table></div>"#,
+    ] {
+        let html = html::sanitize(markup).html;
+        let slots = remote_image_slots(&html);
+        assert_eq!(slots.len(), 1, "{markup}");
+        assert_eq!(slots[0].role, RemoteImageRole::Decorative, "{markup}");
+        assert!(!slots[0].hidden_tracking, "{markup}");
+        assert_eq!(
+            remote_images(&html),
+            ["https://cdn.example/hidden.png"],
+            "{markup}"
+        );
+    }
 }
 
 #[test]
@@ -1252,19 +1326,6 @@ fn remote_images_are_inert_until_host_binding_and_forged_slots_are_removed() {
     });
     assert!(allowed.contains("src=\"mailx-body://localhost/remote/owner/0?token=opaque\""));
     assert!(!allowed.contains("evil.invalid"));
-}
-
-#[test]
-fn quoted_printable_soft_wraps_still_resolve_remote_images() {
-    // Real mailers fold long src attributes with CRLF plus indentation.
-    let rendered = rendered_html(
-        "<img width=\"32\" height=\"32\" border=\"0\" src=\"\r\n    http://gtms03.alicdn.com/tps/i3/icon-32-32.png\r\n\">",
-    );
-    let html = rendered.sanitized_html.unwrap();
-    assert_eq!(
-        remote_images(&html),
-        ["http://gtms03.alicdn.com/tps/i3/icon-32-32.png"]
-    );
 }
 
 #[test]

@@ -194,6 +194,8 @@ const MAIN_ONLY: &[&str] = &[
     "sync_backfill_tasks",
     "sync_load_older_folder",
     "sync_control_backfill",
+    "sync_focus_folder",
+    "sync_network_online",
     "emails_set_flag",
     "emails_delete",
     "emails_undo_delete",
@@ -459,8 +461,11 @@ const BOTH: &[&str] = &[
     "compose_assist_snapshot",
     // App-supplied web links (AI replies in either window, help, about).
     "links_open_external",
-    // Files dropped on the window: a composer's own draft, or main's inline one.
+    // Files dropped on the window or pasted from the OS clipboard: a composer's
+    // own draft, or main's inline one.
     "attachments_add_dropped",
+    "attachments_add_clipboard",
+    "attachments_add_bytes",
     // FailureBoundary diagnostics (area name only, never mail content).
     "diagnostics_report_ui_failure",
 ];
@@ -482,6 +487,8 @@ const DRAFT_SCOPED: &[&str] = &[
     "drafts_update",
     "attachments_add",
     "attachments_add_dropped",
+    "attachments_add_clipboard",
+    "attachments_add_bytes",
     "attachments_remove",
     "inline_images_add",
     "inline_images_add_bytes",
@@ -967,6 +974,8 @@ mod tests {
             ("sync_backfill_tasks", true, false),
             ("sync_load_older_folder", true, false),
             ("sync_control_backfill", true, false),
+            ("sync_focus_folder", true, false),
+            ("sync_network_online", true, false),
             ("settings_get", true, true),
             ("settings_update", true, false),
             ("network_proxy_password", true, false),
@@ -1002,6 +1011,8 @@ mod tests {
             ("drafts_delete", true, true),
             ("attachments_add", true, true),
             ("attachments_add_dropped", true, true),
+            ("attachments_add_clipboard", true, true),
+            ("attachments_add_bytes", true, true),
             ("attachments_remove", true, true),
             ("attachments_policy", true, true),
             ("inline_images_add", true, true),
@@ -1128,6 +1139,8 @@ mod tests {
             "drafts_update",
             "attachments_add",
             "attachments_add_dropped",
+            "attachments_add_clipboard",
+            "attachments_add_bytes",
             "attachments_remove",
             "inline_images_add",
             "inline_images_add_bytes",
@@ -1158,6 +1171,8 @@ mod tests {
             "outbox_queue_send",
             "attachments_add",
             "attachments_add_dropped",
+            "attachments_add_clipboard",
+            "attachments_add_bytes",
             "attachments_remove",
             "inline_images_add",
             "inline_images_add_bytes",

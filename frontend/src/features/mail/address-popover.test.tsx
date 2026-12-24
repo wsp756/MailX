@@ -200,7 +200,8 @@ describe('reader address chips and popovers', () => {
       expect(screen.getByText('回复给：')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Reply Desk <reply@example.com>' })).toBeInTheDocument()
 
-      // The reader opens with the full envelope block already expanded.
+      await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+
       const fromButtons = screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })
       expect(fromButtons).toHaveLength(1)
       const fullFromTrigger = fromButtons[0]
@@ -208,15 +209,10 @@ describe('reader address chips and popovers', () => {
       expect(within(fullFromTrigger).getByText('alice@example.com')).toHaveClass('text-blue-600')
       expect(fullFromTrigger).not.toHaveTextContent('<alice@example.com>')
 
-      // The compact "发至" chip shows only the name and keeps the address in
-      // its hover title; the expanded envelope still shows `name <address>`.
-      const toTriggers = screen.getAllByRole('button', { name: 'Bob <bob@example.com>' })
-      expect(toTriggers.length).toBeGreaterThanOrEqual(1)
-      expect(toTriggers[0]).toHaveClass('text-blue-600')
-      expect(within(toTriggers[0]).getByText('Bob')).toHaveClass('font-semibold')
-      expect(toTriggers[0]).toHaveAttribute('title', 'Bob <bob@example.com>')
-      expect(toTriggers[0]).not.toHaveTextContent('<bob@example.com>')
-      expect(toTriggers[toTriggers.length - 1]).toHaveTextContent('<bob@example.com>')
+      const toTrigger = screen.getByRole('button', { name: 'Bob <bob@example.com>' })
+      expect(toTrigger).toHaveClass('text-blue-600')
+      expect(within(toTrigger).getByText('Bob')).toHaveClass('font-semibold')
+      expect(within(toTrigger).getByText('<bob@example.com>')).toBeInTheDocument()
 
       expect(screen.getByText('收件人')).toBeInTheDocument()
       expect(screen.getByText('抄送')).toBeInTheDocument()
@@ -417,14 +413,14 @@ describe('reader address chips and popovers', () => {
     expect(await screen.findByText('正文 m1')).toBeInTheDocument()
 
     // 1. Escape closes only the open popover, keeping the opened email open.
-    await user.click(screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
     expect(await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'alice@example.com 联系人卡片' })).not.toBeInTheDocument())
     expect(screen.getByText('正文 m1')).toBeInTheDocument()
 
     // 2. Group mail, New mail notifications, and Auto-summary switches when AI assistant is usable.
-    await user.click(screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
     let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
 
     await user.click(within(card).getByRole('switch', { name: '聚合邮件' }))
@@ -453,8 +449,8 @@ describe('reader address chips and popovers', () => {
 
     // 3. View contact hides "查看此联系人的邮件" for that active contact and keeps split reader open;
     // clicking Search exits Contact view rather than searching within the old contact's fromAddress.
-    // Recipient details are already expanded in the reader.
-    const bobChip = screen.getAllByRole('button', { name: 'Bob <bob@example.com>' })[0]
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    const bobChip = screen.getByRole('button', { name: 'Bob <bob@example.com>' })
     await user.click(bobChip)
     card = await screen.findByRole('dialog', { name: 'bob@example.com 联系人卡片' })
     await user.click(within(card).getByRole('button', { name: '查看此联系人的邮件' }))
@@ -468,7 +464,7 @@ describe('reader address chips and popovers', () => {
     expect(within(card).queryByRole('button', { name: '查看此联系人的邮件' })).not.toBeInTheDocument()
     await user.keyboard('{Escape}')
 
-    await user.click(screen.getAllByRole('button', { name: 'Carol <carol@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
     await user.click(within(card).getByRole('button', { name: '搜索相关邮件' }))
     await waitFor(() => expect(client.listEmails).toHaveBeenLastCalledWith(
@@ -526,7 +522,7 @@ describe('reader address chips and popovers', () => {
       </TooltipProvider>,
     )
 
-    await user.click(screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
     let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
     expect(within(card).queryByRole('switch', { name: '自动摘要' })).not.toBeInTheDocument()
     expect(await within(card).findByText('当前邮箱已静音')).toBeInTheDocument()
@@ -556,7 +552,8 @@ describe('reader address chips and popovers', () => {
       </TooltipProvider>,
     )
 
-    await user.click(screen.getAllByRole('button', { name: 'Bob <bob@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    await user.click(screen.getByRole('button', { name: 'Bob <bob@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'bob@example.com 联系人卡片' })
     expect(await within(card).findByText('全局通知已关闭')).toBeInTheDocument()
     expect(within(card).getByRole('switch', { name: '新邮件通知' })).toHaveAttribute('aria-disabled', 'true')
@@ -597,7 +594,7 @@ describe('reader address chips and popovers', () => {
     )
 
     // Non-priority sender gets priorityOnly hint and offers priority switch + block button.
-    await user.click(screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
     let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
     expect(await within(card).findByText('已开启仅优先发件人发送通知')).toBeInTheDocument()
     await user.click(within(card).getByRole('switch', { name: '标记为优先' }))
@@ -606,7 +603,8 @@ describe('reader address chips and popovers', () => {
     expect(onBlock).toHaveBeenCalledWith(ALICE)
 
     // Blocked sender offers Unblock and no Block button.
-    await user.click(screen.getAllByRole('button', { name: 'Carol <carol@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
     expect(within(card).queryByRole('button', { name: '屏蔽发件人' })).not.toBeInTheDocument()
     await user.click(within(card).getByRole('button', { name: '解除屏蔽' }))
@@ -652,7 +650,7 @@ describe('reader address chips and popovers', () => {
     )
 
     // Non-personal, non-priority sender shows enabled main-list switch and category dropdown with reset.
-    await user.click(screen.getAllByRole('button', { name: 'Alice <alice@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Alice <alice@example.com>' }))
     let card = await screen.findByRole('dialog', { name: 'alice@example.com 联系人卡片' })
     const mainListSwitch = within(card).getByRole('switch', { name: '在主列表中显示' })
     expect(mainListSwitch).not.toBeChecked()
@@ -665,7 +663,8 @@ describe('reader address chips and popovers', () => {
     expect(onSetSenderCategory).toHaveBeenCalledWith(ALICE, null)
 
     // Priority sender in non-personal category has main-list switch checked & disabled with hint.
-    await user.click(screen.getAllByRole('button', { name: 'Bob <bob@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: '展开收件人详情' }))
+    await user.click(screen.getByRole('button', { name: 'Bob <bob@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'bob@example.com 联系人卡片' })
     const priorityMainList = within(card).getByRole('switch', { name: '在主列表中显示' })
     expect(priorityMainList).toBeChecked()
@@ -673,7 +672,7 @@ describe('reader address chips and popovers', () => {
     expect(within(card).getByText('优先发件人始终在主列表中显示')).toBeInTheDocument()
 
     // Personal sender hides the show-in-main-list switch.
-    await user.click(screen.getAllByRole('button', { name: 'Carol <carol@example.com>' })[0])
+    await user.click(screen.getByRole('button', { name: 'Carol <carol@example.com>' }))
     card = await screen.findByRole('dialog', { name: 'carol@example.com 联系人卡片' })
     expect(within(card).queryByRole('switch', { name: '在主列表中显示' })).not.toBeInTheDocument()
   })

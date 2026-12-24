@@ -150,9 +150,6 @@
 /* Extend the click target of a 1px rule so it is easy to pick in the editor. */
 .mail-body-content hr:where(:not([data-mailx-signature-mode="source"] *))::after { content: ''; position: absolute; inset: -6px 0; cursor: pointer; }
 .mail-body-content hr.ProseMirror-selectednode { border-top-color: var(--primary); outline: 2px solid var(--ring); outline-offset: 3px; border-radius: 2px; }
-.mail-body-content table { width: 100%; margin: 8px 0; border-collapse: collapse; }
-.mail-body-content th, .mail-body-content td { border: 1px solid var(--border); padding: 6px 8px; text-align: left; vertical-align: top; }
-.mail-body-content th { font-weight: bold; background: var(--muted); }
 .mail-body-content th p, .mail-body-content td p { margin: 0; }
 .mail-body-content .selectedCell { background: color-mix(in oklab, var(--primary) 12%, transparent); }
 .mail-body-content code {

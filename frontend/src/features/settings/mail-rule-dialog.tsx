@@ -350,7 +350,7 @@ export function MailRulePreviewDialog({
               </div>
 
               {preview.data.samples.length > 0 && (
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <p className="text-xs font-medium text-muted-foreground">
                     {t('settings:mailRulesPreviewSamplesTitle', { count: preview.data.samples.length })}
                   </p>

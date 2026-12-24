@@ -1,9 +1,10 @@
 import { useTranslation } from 'react-i18next'
 import { t } from '@/i18n'
-import { useEffect, useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Add01Icon, Forward01Icon, MailReply01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { Add01Icon, MinusSignIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { MailForwardIcon, ReplyIcon } from '@/features/mail/mail-action-icons'
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
 import { cn } from 'cn'
@@ -14,7 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Delayed } from '@/components/ui/delayed'
 import { Spinner } from '@/components/ui/spinner'
-import type { AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThemePalette, WeekStartsOn } from '@/generated/accounts'
+import type { AppIcon, AppearanceSettings, ListDensity, MailboxLabel, MailTheme, PreviewLines, ReadingMode, ThemeMode, ThemePalette, WeekStartsOn } from '@/generated/accounts'
 import {
   ACCENT_PRESETS,
   DEFAULT_MAIL_FONTS,
@@ -25,20 +26,24 @@ import {
   MAIL_FONT_SIZE_DEFAULT,
   MAIL_FONT_SIZE_MAX,
   MAIL_FONT_SIZE_MIN,
+  appLogoUrl,
   defaultInterfaceFonts,
 } from '@/lib/appearance'
+import { supports } from '@/lib/host'
 import { clientFailure, type MailxClient } from '@/lib/mailx-client'
 import { AccountBar, AccountTag } from '@/features/accounts/account-mark'
 import { SettingsGroup, SettingsLoadError, SettingsPage, SettingsRow, SettingsSaveError, SettingsSegmentedControl } from './settings-layout'
 import { useSettings, useUpdateAppearance, useUpdateLayout } from './settings-queries'
 import { FontPicker } from './font-picker'
+import { SidebarCustomization } from './sidebar-customization'
 
-export function AppearancePane({ client }: { client: MailxClient }) {
+export function AppearancePane({ client, focusRequest }: { client: MailxClient; focusRequest?: { section: 'sidebar'; nonce: number } }) {
   useTranslation()
   // Keep the value a rejected write tried to apply, so it can be corrected in
   // the text field instead of being lost with the rolled-back setting.
   const [interfaceFontAttempt, setInterfaceFontAttempt] = useState('')
   const [mailFontAttempt, setMailFontAttempt] = useState('')
+  const sidebarSectionRef = useRef<HTMLDivElement>(null)
   const LIST_DENSITY_OPTIONS: { value: ListDensity; label: string }[] = [
     { value: 'compact', label: t('settings:listDensityCompact') },
     { value: 'default', label: t('settings:listDensityDefault') },
@@ -80,6 +85,11 @@ export function AppearancePane({ client }: { client: MailxClient }) {
     gcTime: Infinity,
     retry: false,
   })
+  const ready = settings.isSuccess
+  useEffect(() => {
+    if (!ready || focusRequest?.section !== 'sidebar') return
+    sidebarSectionRef.current?.scrollIntoView?.({ block: 'start' })
+  }, [ready, focusRequest?.section, focusRequest?.nonce])
 
   if (settings.isPending) {
     return <Delayed><div className="flex justify-center p-10"><Spinner className="size-5 text-muted-foreground" /></div></Delayed>
@@ -108,6 +118,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
       <SettingsGroup title={t('settings:color')}>
         <ThemeChoice value={appearance.theme} onChange={(theme) => change({ theme })} />
         <PaletteChoice value={appearance.themePalette} onChange={(themePalette) => change({ themePalette })} />
+        <AppIconChoice value={appearance.appIcon} onChange={(appIcon) => change({ appIcon })} />
         <SettingsRow label={t('settings:accent')}>
           <AccentChoice value={appearance.accentColor} onChange={(accentColor) => change({ accentColor })} />
         </SettingsRow>
@@ -119,8 +130,22 @@ export function AppearancePane({ client }: { client: MailxClient }) {
             onChange={(mailTheme) => change({ mailTheme })}
           />
         </SettingsRow>
-        <SettingsSaveError update={update} fields={['theme', 'themePalette', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={update} fields={['theme', 'themePalette', 'appIcon', 'mailTheme', 'accentColor']} message={t('settings:saveFailed')} />
       </SettingsGroup>
+
+      <SidebarCustomization
+        sectionRef={sidebarSectionRef}
+        sidebar={layout.sidebar}
+        sidebarMotion={appearance.sidebarMotion}
+        onChange={(sidebar) => updateLayout.mutate({ sidebar })}
+        onMotionChange={(sidebarMotion) => change({ sidebarMotion })}
+        saveError={(
+          <>
+            <SettingsSaveError update={update} fields={['sidebarMotion']} message={t('settings:saveFailed')} />
+            <SettingsSaveError update={updateLayout} fields={['sidebar']} message={t('settings:saveFailed')} />
+          </>
+        )}
+      />
 
       <SettingsGroup title={t('settings:mailList')}>
         <ReadingModeChoice value={layout.readingMode} onChange={(readingMode) => updateLayout.mutate({ readingMode })} />
@@ -176,7 +201,7 @@ export function AppearancePane({ client }: { client: MailxClient }) {
           />
         </SettingsRow>
         <SettingsSaveError update={update} fields={['groupByDate', 'weekStartsOn', 'listDensity', 'listDividers', 'previewLines', 'mailboxLabel']} message={t('settings:saveFailed')} />
-        <SettingsSaveError update={updateLayout} message={t('settings:saveFailed')} />
+        <SettingsSaveError update={updateLayout} fields={['readingMode']} message={t('settings:saveFailed')} />
       </SettingsGroup>
 
       <SettingsGroup title={t('settings:interfaceText')}>
@@ -238,6 +263,58 @@ export function AppearancePane({ client }: { client: MailxClient }) {
         {!mailFontRejected && <SettingsSaveError update={update} fields={['mailFontSize', 'mailFont']} message={t('settings:saveFailed')} />}
       </SettingsGroup>
     </SettingsPage>
+  )
+}
+
+function AppIconChoice({ value, onChange }: { value: AppIcon; onChange: (icon: AppIcon) => void }) {
+  useTranslation()
+  const labelId = useId()
+  const descId = useId()
+  const options: { value: AppIcon; label: string }[] = [
+    { value: 'dark', label: t('settings:appIconDark') },
+    { value: 'light', label: t('settings:appIconLight') },
+  ]
+  return (
+    <div role="group" aria-labelledby={labelId} aria-describedby={descId} className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-0.5">
+        <p id={labelId} className="text-sm font-medium">{t('settings:appIcon')}</p>
+        <p id={descId} className="text-xs text-muted-foreground">
+          {supports('tray') ? t('settings:appIconDesktopHint') : t('settings:appIconWebHint')}
+        </p>
+      </div>
+      <RadioGroup
+        aria-labelledby={labelId}
+        aria-describedby={descId}
+        value={value}
+        onValueChange={(next) => onChange(next as AppIcon)}
+        className="grid grid-cols-2 gap-2.5"
+      >
+        {options.map((option) => (
+          <Radio.Root
+            key={option.value}
+            value={option.value}
+            className="group/app-icon flex flex-col gap-1.5 rounded-xl bg-muted/45 p-1.5 text-left outline-none transition-colors hover:bg-muted/70 focus-visible:ring-2 focus-visible:ring-ring data-checked:bg-muted/80 data-checked:ring-2 data-checked:ring-primary"
+          >
+            <div
+              aria-hidden="true"
+              className="flex h-16 w-full items-center justify-center rounded-lg bg-(--settings-canvas) ring-1 ring-foreground/[0.06]"
+            >
+              <img
+                src={appLogoUrl(option.value)}
+                alt=""
+                width={44}
+                height={44}
+                draggable={false}
+                className="size-11 drop-shadow-xs"
+              />
+            </div>
+            <span className="px-1 text-xs font-medium text-muted-foreground group-data-checked/app-icon:text-foreground">
+              {option.label}
+            </span>
+          </Radio.Root>
+        ))}
+      </RadioGroup>
+    </div>
   )
 }
 
@@ -571,19 +648,8 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
               {mailboxLabel === 'bar' && (
                 <AccountBar color={row.mailboxColor} className="pointer-events-none absolute top-1/2 left-0.5 h-[56%] w-[3px] -translate-y-1/2" />
               )}
-              <span className="relative flex h-2 w-3 shrink-0 items-center justify-center">
+              <span className="flex h-2 w-3 shrink-0 items-center justify-center">
                 {row.unread && <span className="size-1.5 rounded-full bg-blue-500 dark:bg-blue-400" />}
-                {(row.replied || row.forwarded) && (
-                  <HugeiconsIcon
-                    icon={row.replied ? MailReply01Icon : Forward01Icon}
-                    className={cn(
-                      'absolute top-[calc(100%+3px)] left-1/2 size-2.5 -translate-x-1/2',
-                      row.replied
-                        ? 'text-violet-600/75 dark:text-violet-400/75'
-                        : 'text-orange-600/75 dark:text-orange-400/75',
-                    )}
-                  />
-                )}
               </span>
               <span className={cn('relative flex shrink-0 items-center justify-center rounded-full font-medium text-white', density.avatar)} style={{ backgroundColor: row.avatarBg }}>
                 {row.initial}
@@ -604,7 +670,20 @@ function MailListPreview({ groupByDate, listDensity, listDividers, previewLines,
                   )}
                   <span className="ml-auto shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums">{row.time}</span>
                 </div>
-                <p className="truncate text-foreground/90">{row.subject}</p>
+                <div className="flex min-w-0 items-center gap-1 text-foreground/90">
+                  {(row.replied || row.forwarded) && (
+                    <HugeiconsIcon
+                      icon={row.replied ? ReplyIcon : MailForwardIcon}
+                      className={cn(
+                        'size-3 shrink-0',
+                        row.replied
+                          ? 'text-violet-600/75 dark:text-violet-400/75'
+                          : 'text-orange-600/75 dark:text-orange-400/75',
+                      )}
+                    />
+                  )}
+                  <p className="min-w-0 truncate">{row.subject}</p>
+                </div>
                 {previewLines !== 'none' && (
                   <p className={cn('text-[0.6875rem] leading-snug text-muted-foreground', PREVIEW_LINE_CLAMP[previewLines])}>
                     {row.snippet}

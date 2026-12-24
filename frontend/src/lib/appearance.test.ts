@@ -4,6 +4,7 @@ import {
   INTERFACE_FONT_SIZE_MAX,
   INTERFACE_FONT_SIZE_MIN,
   accentForeground,
+  appLogoUrl,
   applyAppearance,
   cacheAppearance,
   cachedAppearance,
@@ -22,6 +23,7 @@ afterEach(() => {
   root().className = ''
   root().removeAttribute('style')
   root().removeAttribute('data-theme-palette')
+  delete root().dataset.appIcon
 })
 
 describe('font families', () => {
@@ -60,8 +62,11 @@ describe('font families', () => {
 
 describe('applyAppearance', () => {
   it('applies the theme, accent, font and clamped interface size, and resets them', () => {
-    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', accentColor: '#facc15', interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 16 })
+    applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark', appIcon: 'light', accentColor: '#facc15', interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 16 })
     expect(root()).toHaveClass('dark')
+    expect(root().dataset.appIcon).toBe('light')
+    expect(appLogoUrl('dark')).toMatch(/logo\.svg$/)
+    expect(appLogoUrl('light')).toMatch(/logo-light\.svg$/)
     expect(root().style.getPropertyValue('--primary')).toBe('#facc15')
     expect(root().style.getPropertyValue('--mail-selection-accent')).toBe('#facc15')
     expect(root().style.getPropertyValue('--primary-foreground')).toBe('#171717')
@@ -80,6 +85,7 @@ describe('applyAppearance', () => {
 
     applyAppearance(DEFAULT_APPEARANCE)
     expect(root()).not.toHaveClass('dark')
+    expect(root().dataset.appIcon).toBe('dark')
     expect(root().style.getPropertyValue('--primary')).toBe('')
     expect(root().style.getPropertyValue('--mail-selection-accent')).toBe('')
     expect(root().style.fontSize).toBe('')
@@ -126,7 +132,7 @@ describe('applyAppearance', () => {
 
 describe('first-paint cache', () => {
   it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, themePalette: 'dracula' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const }
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, themePalette: 'dracula' as const, appIcon: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, collapseLongThreads: false, groupByDate: false, weekStartsOn: 'sunday' as const, sidebarMotion: 'selection' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 
@@ -135,7 +141,7 @@ describe('first-paint cache', () => {
     localStorage.setItem('mailx.appearance', '{"fontSize":"small"}')
     expect(cachedAppearance()).toEqual({ ...DEFAULT_APPEARANCE, interfaceFontSize: 15, mailFontSize: 13 })
 
-    localStorage.setItem('mailx.appearance', '{"theme":"sepia","interfaceFontSize":99,"mailFontSize":3,"attachmentPosition":"side","threadExpand":"none","listDividers":"yes"}')
+    localStorage.setItem('mailx.appearance', '{"theme":"sepia","appIcon":"neon","interfaceFontSize":99,"mailFontSize":3,"attachmentPosition":"side","threadExpand":"none","collapseLongThreads":"no","listDividers":"yes","sidebarMotion":"bouncy"}')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)
     localStorage.setItem('mailx.appearance', '{oops')
     expect(cachedAppearance()).toEqual(DEFAULT_APPEARANCE)

@@ -7,7 +7,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { MailxClient } from '@/lib/mailx-client'
 import MailBodyEditor, { type MailBodyEditorHandle } from './mail-body-editor'
-import { allowedMailLink, mailEditorOptions } from './mail-body-editor-schema'
+import { allowedMailLink, clipboardMayContainFiles, mailEditorOptions } from './mail-body-editor-schema'
 
 const editors: Editor[] = []
 beforeAll(() => {
@@ -362,12 +362,12 @@ describe('MailBodyEditor', () => {
     expect(screen.getByRole('menuitemradio', { name: '红色' })).toHaveFocus()
     await userEvent.keyboard('{Escape}')
     expect(editorRef.current?.getSelection()).toEqual(range)
-    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
+    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
     await userEvent.keyboard('{ArrowDown}{Enter}')
     expect(body.querySelector('mark')).toHaveAttribute('data-highlight', 'yellow')
     expect(body.querySelector('span[data-color="red"]')).toHaveTextContent('ell')
     expect(body.querySelector('[style]')).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
+    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '无' }))
     expect(body.querySelector('mark')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: '文字颜色' }))
@@ -384,10 +384,10 @@ describe('MailBodyEditor', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '段落样式：标题 3' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '右对齐' })).toHaveAttribute('aria-pressed', 'true')
-    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
+    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
     rerender('<h3 data-align="right"><span data-color="blue">Remote</span></h3>', true)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
-    for (const name of ['段落样式：标题 3', '文字颜色', '高亮', '左对齐', '居中对齐', '右对齐']) {
+    for (const name of ['段落样式：标题 3', '文字颜色', '文字背景色', '左对齐', '居中对齐', '右对齐']) {
       expect(screen.getByRole('button', { name })).toBeDisabled()
     }
     expect(onChange).not.toHaveBeenCalled()
@@ -421,7 +421,7 @@ describe('MailBodyEditor', () => {
     await userEvent.click(screen.getByRole('button', { name: '文字颜色' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '红色' }))
     expect(screen.getByRole('button', { name: '粗体' })).toHaveAttribute('aria-pressed', 'true')
-    await userEvent.click(screen.getByRole('button', { name: '高亮' }))
+    await userEvent.click(screen.getByRole('button', { name: '文字背景色' }))
     await userEvent.click(screen.getByRole('menuitemradio', { name: '黄色' }))
     expect(body).toHaveFocus()
     await userEvent.click(screen.getByRole('button', { name: '段落样式：正文' }))
@@ -613,7 +613,8 @@ describe('MailBodyEditor', () => {
       editor.commands.setContent('<ul><li><p>one</p></li><li><p>two</p></li></ul><p>plain</p>')
       editor.commands.setTextSelection(editor.state.doc.content.size - 2)
     })
-    expect(key(editor, 'Tab').defaultPrevented).toBe(false)
+    // Local customization: Tab indents instead of leaving the editor focus.
+    expect(key(editor, 'Tab').defaultPrevented).toBe(true)
     expect(screen.getByRole('button', { name: '增加缩进' })).toBeEnabled()
     expect(screen.getByRole('button', { name: '减少缩进' })).toBeDisabled()
 
@@ -807,6 +808,70 @@ describe('MailBodyEditor', () => {
     expect(body.querySelectorAll('hr')).toHaveLength(1)
     expect(editor.getHTML()).toContain('data-rule-color="#000000"')
     expect(editor.getHTML()).not.toContain('data-rule-width')
+  })
+
+  it('detects clipboard file paste candidates while leaving rich HTML and plain text untouched', () => {
+    const data = ({
+      files = [] as File[],
+      types = [] as string[],
+      html = '',
+      text = '',
+    } = {}) => ({
+      files,
+      types,
+      getData: (mime: string) => (mime === 'text/html' ? html : mime === 'text/plain' ? text : ''),
+    }) as unknown as DataTransfer
+
+    const png = new File([new Uint8Array([1, 2])], 'shot.png', { type: 'image/png' })
+    const pdf = new File([new Uint8Array([3, 4])], 'report.pdf', { type: 'application/pdf' })
+
+    expect(clipboardMayContainFiles(null, true)).toBe(false)
+    // Rich HTML & spreadsheet table paste (even with preview image) stay HTML paste.
+    expect(clipboardMayContainFiles(data({ html: '<p>Hello</p>', text: 'Hello' }), true)).toBe(false)
+    expect(clipboardMayContainFiles(data({ files: [png], types: ['Files', 'text/html'], html: '<table><tr><td>1</td></tr></table>' }), true)).toBe(false)
+    // Ordinary plain text stays synchronous text paste.
+    expect(clipboardMayContainFiles(data({ types: ['text/plain'], text: 'plain text' }), true)).toBe(false)
+    // Clipboard files, Files / text/uri-list types (even if Finder also populates text/plain filename) are detected.
+    expect(clipboardMayContainFiles(data({ files: [pdf], types: ['Files'] }), false)).toBe(true)
+    expect(clipboardMayContainFiles(data({ types: ['Files', 'text/plain'], text: 'report.pdf' }), false)).toBe(true)
+    expect(clipboardMayContainFiles(data({ types: ['text/uri-list', 'text/plain'], text: 'report.pdf' }), false)).toBe(true)
+    // Empty text/html + text/plain triggers OS clipboard check on desktop (Windows Explorer CF_HDROP), not on web.
+    expect(clipboardMayContainFiles(data(), true)).toBe(true)
+    expect(clipboardMayContainFiles(data(), false)).toBe(false)
+  })
+
+  it('routes file paste to onPasteClipboard without intercepting rich HTML or plain text paste', async () => {
+    const onPasteClipboard = vi.fn()
+    const onChange = vi.fn()
+    render(<TooltipProvider><MailBodyEditor value="<p>Start</p>" onChange={onChange} onPasteClipboard={onPasteClipboard} /></TooltipProvider>)
+    const body = await screen.findByRole('textbox', { name: '正文' })
+
+    const plainEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(plainEvent, 'clipboardData', {
+      value: { files: [], types: ['text/plain'], getData: (type: string) => (type === 'text/plain' ? ' hello' : '') },
+    })
+    act(() => { body.dispatchEvent(plainEvent) })
+    expect(onPasteClipboard).not.toHaveBeenCalled()
+
+    const htmlEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(htmlEvent, 'clipboardData', {
+      value: {
+        files: [new File([new Uint8Array([1])], 'table.png', { type: 'image/png' })],
+        types: ['Files', 'text/html'],
+        getData: (type: string) => (type === 'text/html' ? '<table><tr><td>A</td></tr></table>' : ''),
+      },
+    })
+    act(() => { body.dispatchEvent(htmlEvent) })
+    expect(onPasteClipboard).not.toHaveBeenCalled()
+
+    const pdf = new File([new Uint8Array([1, 2, 3])], 'doc.pdf', { type: 'application/pdf' })
+    const fileEvent = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(fileEvent, 'clipboardData', {
+      value: { files: [pdf], types: ['Files'], getData: () => '' },
+    })
+    act(() => { body.dispatchEvent(fileEvent) })
+    expect(fileEvent.defaultPrevented).toBe(true)
+    expect(onPasteClipboard).toHaveBeenCalledWith([pdf])
   })
 
 })

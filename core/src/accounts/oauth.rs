@@ -53,6 +53,10 @@ pub(crate) fn summary_with_graph(
                 provider_id: binding.provider_id.clone(),
                 issuer: binding.issuer.clone(),
                 client_registration_id: binding.client_registration_id.clone(),
+                custom_client_id: crate::providers::oauth::is_custom_client_provider(
+                    &binding.provider_id,
+                )
+                .then(|| binding.client_id.clone()),
                 authorization_subject: Some(binding.subject.clone()),
                 target_mailbox_resource: Some(binding.mailbox.clone()),
             },
@@ -83,12 +87,21 @@ fn registration_matches_policy(
     registration: &ProviderRegistration,
     policy: &ProviderRegistration,
 ) -> bool {
+    // Persisted rows created before `device_authorization_endpoint` was added
+    // to `ProviderRegistration` deserialize it as `None` via `#[serde(default)]`.
+    // Accept `None` when the reviewed policy defines a device endpoint, while
+    // still rejecting any non-`None` URL mismatch or tampering.
+    let device_endpoint_ok = registration.device_authorization_endpoint
+        == policy.device_authorization_endpoint
+        || (registration.device_authorization_endpoint.is_none()
+            && policy.device_authorization_endpoint.is_some());
     registration.id == policy.id
         && registration.client_id == policy.client_id
         && registration.registration_id == policy.registration_id
         && registration.mail_policy == policy.mail_policy
         && registration.authorization_endpoint == policy.authorization_endpoint
         && registration.token_endpoint == policy.token_endpoint
+        && device_endpoint_ok
         && registration
             .scopes
             .iter()
@@ -101,6 +114,8 @@ fn registration_matches_policy(
         && registration.redirect_path == policy.redirect_path
         && registration.extra_authorize_params == policy.extra_authorize_params
         && registration.login_hint == policy.login_hint
+        && registration.requires_client_secret == policy.requires_client_secret
+        && registration.omit_refresh_scope == policy.omit_refresh_scope
         && registration
             .allowed_targets
             .iter()
@@ -117,6 +132,7 @@ pub(super) struct TestProviderPolicy {
     registration_id: String,
     authorization_endpoint: url::Url,
     token_endpoint: url::Url,
+    device_authorization_endpoint: Option<url::Url>,
     scopes: Vec<String>,
     resource: Option<String>,
     allowed_targets: Vec<crate::auth::TokenTarget>,
@@ -124,6 +140,8 @@ pub(super) struct TestProviderPolicy {
     redirect_path: String,
     extra_authorize_params: Vec<(String, String)>,
     login_hint: bool,
+    requires_client_secret: bool,
+    omit_refresh_scope: bool,
 }
 #[cfg(test)]
 impl From<&ProviderRegistration> for TestProviderPolicy {
@@ -134,6 +152,7 @@ impl From<&ProviderRegistration> for TestProviderPolicy {
             registration_id: value.registration_id.clone(),
             authorization_endpoint: value.authorization_endpoint.clone(),
             token_endpoint: value.token_endpoint.clone(),
+            device_authorization_endpoint: value.device_authorization_endpoint.clone(),
             scopes: value.scopes.clone(),
             resource: value.resource.clone(),
             allowed_targets: value.allowed_targets.clone(),
@@ -141,6 +160,8 @@ impl From<&ProviderRegistration> for TestProviderPolicy {
             redirect_path: value.redirect_path.clone(),
             extra_authorize_params: value.extra_authorize_params.clone(),
             login_hint: value.login_hint,
+            requires_client_secret: value.requires_client_secret,
+            omit_refresh_scope: value.omit_refresh_scope,
         }
     }
 }
@@ -153,6 +174,7 @@ impl TestProviderPolicy {
             && self.registration_id == value.registration_id
             && self.authorization_endpoint == value.authorization_endpoint
             && self.token_endpoint == value.token_endpoint
+            && self.device_authorization_endpoint == value.device_authorization_endpoint
             && self
                 .scopes
                 .iter()
@@ -165,6 +187,8 @@ impl TestProviderPolicy {
             && self.redirect_path == value.redirect_path
             && self.extra_authorize_params == value.extra_authorize_params
             && self.login_hint == value.login_hint
+            && self.requires_client_secret == value.requires_client_secret
+            && self.omit_refresh_scope == value.omit_refresh_scope
             && self
                 .allowed_targets
                 .iter()
@@ -193,13 +217,16 @@ impl AccountService {
         }
         all
     }
-    fn load_oauth_registration(&self, id: &str) -> Result<ProviderRegistration, AppError> {
+    fn load_oauth_registration(
+        &self,
+        binding: &GrantBinding,
+    ) -> Result<ProviderRegistration, AppError> {
         let text: Option<String> = self
             .storage
             .db
             .query_row(
                 "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
-                [id],
+                [&binding.client_registration_id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -208,10 +235,14 @@ impl AccountService {
                 .map_err(|_| AppError::new(ErrorCode::StorageIncompatible));
         }
         // Synced/restored OAuth accounts may not yet have a local SQLite row in
-        // `oauth_client_registrations`; resolve built-in active + legacy provider
-        // registrations before falling back to SecretMissing (never StorageUnavailable).
-        if let Ok(policy) = crate::providers::oauth::lookup_by_registration_id(id) {
-            return Ok(policy.registration().clone());
+        // `oauth_client_registrations`; reconstruct the reviewed policy (active,
+        // legacy, or Gmail BYO policy) before falling back to SecretMissing.
+        if let Ok(policy) = crate::providers::oauth::reconstruct_trusted_registration(
+            &binding.provider_id,
+            &binding.client_registration_id,
+            &binding.client_id,
+        ) {
+            return Ok(policy);
         }
         Err(AppError::new(ErrorCode::SecretMissing))
     }
@@ -315,27 +346,34 @@ impl AccountService {
         {
             registration
         } else {
-            let registration = self.load_oauth_registration(&binding.client_registration_id)?;
-            let trusted = crate::providers::oauth::lookup_registration(
+            let registration = self.load_oauth_registration(binding)?;
+            let matched_policy = crate::providers::oauth::reconstruct_trusted_registration(
                 &binding.provider_id,
                 &binding.client_registration_id,
+                &binding.client_id,
             )
             .ok()
-            .is_some_and(|policy| {
-                registration_matches_policy(&registration, policy.registration())
-            });
-            #[cfg(test)]
-            let trusted = trusted
-                || self
+            .filter(|policy| registration_matches_policy(&registration, policy));
+            if let Some(policy) = matched_policy {
+                if registration.id != binding.provider_id {
+                    return Err(sync_plan::PlanError::CredentialUntrusted);
+                }
+                policy
+            } else {
+                #[cfg(test)]
+                let trusted = self
                     .trusted_oauth_test_providers
                     .read()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .get(&registration.id)
                     .is_some_and(|policy| policy.matches(&registration));
-            if !trusted || registration.id != binding.provider_id {
-                return Err(sync_plan::PlanError::CredentialUntrusted);
+                #[cfg(not(test))]
+                let trusted = false;
+                if !trusted || registration.id != binding.provider_id {
+                    return Err(sync_plan::PlanError::CredentialUntrusted);
+                }
+                registration
             }
-            registration
         };
         if !binding_matches_registration(binding, &registration) {
             return Err(sync_plan::PlanError::CredentialUntrusted);
@@ -383,6 +421,12 @@ impl AccountService {
         ) {
             return false;
         }
+        let needs_client_secret = match &snapshot.account.authentication {
+            AccountAuthenticationSummary::OAuth2(auth) => {
+                crate::providers::oauth::is_custom_client_provider(&auth.configuration.provider_id)
+            }
+            _ => return false,
+        };
         let oauth_profiles: Vec<_> = snapshot
             .profiles
             .iter()
@@ -405,7 +449,10 @@ impl AccountService {
                     .ok()
                     .flatten()
                     .and_then(|value| TokenSet::decode_secret(&value).ok())
-                    .is_some_and(|tokens| tokens.refresh_token.is_some()),
+                    .is_some_and(|tokens| {
+                        tokens.refresh_token.is_some()
+                            && (!needs_client_secret || tokens.client_secret.is_some())
+                    }),
             }
         })
     }
@@ -413,15 +460,38 @@ impl AccountService {
         &self,
         account_id: &str,
         expected_revision: u32,
-    ) -> Result<(CreateAccountRequest, crate::net::NetRoute), AppError> {
+    ) -> Result<
+        (
+            CreateAccountRequest,
+            crate::net::NetRoute,
+            GrantBinding,
+            Option<crate::secrets::SecretValue>,
+        ),
+        AppError,
+    > {
         validate_uuid(account_id, "accountId")?;
-        let account = self.storage.load(account_id)?.account;
+        let snapshot = self.storage.load(account_id)?;
+        let account = snapshot.account;
         if account.revision != expected_revision {
             return Err(AppError::new(ErrorCode::Conflict));
         }
         let AccountAuthenticationSummary::OAuth2(auth) = account.authentication else {
             return Err(AppError::new(ErrorCode::Unsupported));
         };
+        let oauth_profile = snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.oauth.is_some())
+            .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+        let binding = oauth_profile
+            .oauth
+            .clone()
+            .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
+        let stored_client_secret = self
+            .secrets
+            .get(&oauth_profile.secret_ref)?
+            .and_then(|value| TokenSet::decode_secret(&value).ok())
+            .and_then(|tokens| tokens.client_secret);
         let mut route = self
             .image_route(account_id)
             .map_err(|_| AppError::new(ErrorCode::SecretMissing))?;
@@ -435,6 +505,7 @@ impl AccountService {
                     sender_name: account.sender_name,
                     use_provider_icon: account.use_provider_icon,
                     sync_window: account.sync_window,
+                    sync_interval: account.sync_interval,
                     email_address: account.email_address,
                     provider_id: account.provider_id,
                     connection: account.connection,
@@ -445,6 +516,8 @@ impl AccountService {
                 },
             },
             route,
+            binding,
+            stored_client_secret,
         ))
     }
     pub(crate) fn reauthorize_oauth(
@@ -479,12 +552,32 @@ impl AccountService {
             .find_map(|profile| profile.oauth.as_ref())
             .ok_or_else(|| AppError::new(ErrorCode::Unsupported))?;
         let mut binding = authorization.binding;
+        let allow_client_rotation =
+            crate::providers::oauth::is_custom_client_provider(&binding.provider_id);
+        let registration_policy_ok = !allow_client_rotation
+            || crate::providers::oauth::reconstruct_trusted_registration(
+                &registration.id,
+                &registration.registration_id,
+                &registration.client_id,
+            )
+            .ok()
+            .is_some_and(|policy| registration_matches_policy(&registration, &policy));
+        #[cfg(test)]
+        let registration_policy_ok = registration_policy_ok
+            || self
+                .trusted_oauth_test_providers
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&registration.id)
+                .is_some_and(|policy| policy.matches(&registration));
         if !binding_matches_registration(&binding, &registration)
-            || !binding_matches_registration(old_binding, &registration)
+            || !registration_policy_ok
+            || (!allow_client_rotation
+                && (!binding_matches_registration(old_binding, &registration)
+                    || binding.client_registration_id != old_binding.client_registration_id))
             || binding.subject != old_binding.subject
             || binding.issuer != old_binding.issuer
             || binding.provider_id != old_binding.provider_id
-            || binding.client_registration_id != old_binding.client_registration_id
             || !binding
                 .mailbox
                 .eq_ignore_ascii_case(&old.account.email_address)
@@ -648,6 +741,7 @@ impl AccountService {
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: connection.email_address,
             provider_id: connection.provider_id,
             mailbox_source_id: new_id(),
@@ -689,7 +783,6 @@ impl AccountService {
             create_request: Some((request.request_id, format!("oauth:{}", binding.grant_id))),
             applied: false,
         };
-        self.storage.db.execute("INSERT INTO oauth_client_registrations(id,provider_id,configuration_json) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET configuration_json=excluded.configuration_json WHERE provider_id=excluded.provider_id", rusqlite::params![registration.registration_id, registration.id, crate::storage::encode(&registration)?])?;
         self.storage.db.execute(
             "INSERT INTO oauth_client_registrations(id,provider_id,configuration_json)
              VALUES (?1,?2,?3)
@@ -739,6 +832,7 @@ pub(crate) fn create_request(
             sender_name: profile.sender_name,
             use_provider_icon: profile.use_provider_icon,
             sync_window: profile.sync_window,
+            sync_interval: profile.sync_interval,
             email_address: mailbox.trim().to_owned(),
             provider_id: Some(registration.id.clone()),
             connection,
@@ -748,6 +842,10 @@ pub(crate) fn create_request(
                     // Placeholder: the verified issuer replaces it on creation.
                     issuer: String::new(),
                     client_registration_id: registration.registration_id.clone(),
+                    custom_client_id: crate::providers::oauth::is_custom_client_provider(
+                        &registration.id,
+                    )
+                    .then(|| registration.client_id.clone()),
                     authorization_subject: None,
                     target_mailbox_resource: Some(mailbox.trim().to_owned()),
                 },
@@ -831,6 +929,8 @@ pub(crate) mod tests {
             redirect_path: "/callback".into(),
             extra_authorize_params: vec![],
             login_hint: false,
+            requires_client_secret: false,
+            omit_refresh_scope: false,
         }
     }
     fn verified(subject: &str) -> VerifiedAuthorization {
@@ -853,6 +953,7 @@ pub(crate) mod tests {
                 expires_at: u64::MAX,
                 target: None,
                 scopes: vec!["mail".into()],
+                client_secret: None,
             },
         }
     }
@@ -935,6 +1036,7 @@ pub(crate) mod tests {
                     expires_at: 0,
                     target: None,
                     scopes: registration.scopes.clone(),
+                    client_secret: None,
                 },
             };
             let dir = TempDir::new().unwrap();
@@ -994,6 +1096,7 @@ pub(crate) mod tests {
                     expires_at: 0,
                     target: None,
                     scopes: registration.scopes.clone(),
+                    client_secret: None,
                 },
             };
             let dir = TempDir::new().unwrap();
@@ -1252,11 +1355,14 @@ pub(crate) mod tests {
         for field in [
             "token_endpoint",
             "authorization_endpoint",
+            "device_authorization_endpoint",
             "client_id",
             "scopes",
             "resource",
             "allowed_targets",
             "redirect_path",
+            "requires_client_secret",
+            "omit_refresh_scope",
         ] {
             let (dir, service, account, secrets) = fixture();
             let mut value = serde_json::to_value(registration()).unwrap();
@@ -1265,6 +1371,7 @@ pub(crate) mod tests {
                 "allowed_targets" => {
                     json!([{ "resource": "https://attacker.invalid", "scopes": ["other"] }])
                 }
+                "requires_client_secret" | "omit_refresh_scope" => json!(true),
                 _ => json!("https://attacker.invalid/token"),
             };
             service
@@ -1279,10 +1386,162 @@ pub(crate) mod tests {
             let mut reopened = AccountService::open(dir.path(), secrets).unwrap();
             reopened.trust_test_oauth_policy(&registration());
             assert!(
-                reopened.sync_plan(&account.id).is_err(),
+                matches!(
+                    reopened.sync_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
                 "{field} must fail closed"
             );
         }
+    }
+
+    #[test]
+    fn legacy_persisted_microsoft_registration_without_device_endpoint_is_accepted_and_tampering_is_rejected()
+     {
+        for (provider_id, registration_id, issuer) in [
+            (
+                "microsoft-personal",
+                "microsoft-personal-v1",
+                "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+            ),
+            (
+                "microsoft-work",
+                "microsoft-work-v1",
+                "https://login.microsoftonline.com/11111111-1111-1111-1111-111111111111/v2.0",
+            ),
+        ] {
+            let registration =
+                crate::providers::oauth::lookup_registration(provider_id, registration_id)
+                    .unwrap()
+                    .registration()
+                    .clone();
+            assert!(registration.device_authorization_endpoint.is_some());
+
+            let dir = TempDir::new().unwrap();
+            let secrets = Arc::new(MemorySecrets::default());
+            let mut service = AccountService::open(dir.path(), secrets.clone()).unwrap();
+            let mailbox = "lin@outlook.com";
+            let authorization = VerifiedAuthorization {
+                binding: GrantBinding {
+                    provider_id: registration.id.clone(),
+                    issuer: issuer.into(),
+                    client_registration_id: registration.registration_id.clone(),
+                    client_id: registration.client_id.clone(),
+                    subject: "tenant/object".into(),
+                    mailbox: mailbox.into(),
+                    grant_id: new_id(),
+                    generation: 1,
+                    resource: registration.resource.clone(),
+                    scopes: registration.scopes.clone(),
+                },
+                tokens: TokenSet {
+                    access_token: SecretValue::new("opaque-access".into()),
+                    refresh_token: Some(SecretValue::new("opaque-refresh".into())),
+                    expires_at: u64::MAX,
+                    target: None,
+                    scopes: registration.scopes.clone(),
+                    client_secret: None,
+                },
+            };
+            let request = create_request(
+                &registration,
+                mailbox,
+                route_input(json!({"kind":"direct"})),
+                new_id(),
+                profile(),
+            );
+            let account = service
+                .create_oauth(request, authorization, registration.clone())
+                .unwrap();
+
+            // Simulate a pre-#327 persisted row that lacks fields added later.
+            let stored_json: String = service
+                .storage
+                .db
+                .query_row(
+                    "SELECT configuration_json FROM oauth_client_registrations WHERE id=?1",
+                    [&registration.registration_id],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let mut legacy_value: serde_json::Value = serde_json::from_str(&stored_json).unwrap();
+            let obj = legacy_value.as_object_mut().unwrap();
+            obj.remove("device_authorization_endpoint");
+            obj.remove("requires_client_secret");
+            obj.remove("omit_refresh_scope");
+            service
+                .storage
+                .db
+                .execute(
+                    "UPDATE oauth_client_registrations SET configuration_json=?1 WHERE id=?2",
+                    rusqlite::params![legacy_value.to_string(), registration.registration_id],
+                )
+                .unwrap();
+            drop(service);
+
+            let reopened = AccountService::open(dir.path(), secrets.clone()).unwrap();
+            assert!(
+                reopened.sync_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for IMAP sync"
+            );
+            assert!(
+                reopened.smtp_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for SMTP submit"
+            );
+            let read_only = AccountService::open_read_only_sibling(dir.path(), &reopened).unwrap();
+            assert!(
+                read_only.sync_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted on read-only WAL sibling"
+            );
+            assert!(
+                read_only.smtp_plan(&account.id).is_ok(),
+                "{registration_id} pre-#327 persisted row should remain trusted for SMTP on read-only WAL sibling"
+            );
+            drop(read_only);
+
+            // Tampering `device_authorization_endpoint` to a different URL must still fail closed.
+            let mut tampered_value = legacy_value;
+            tampered_value["device_authorization_endpoint"] =
+                json!("https://attacker.invalid/devicecode");
+            reopened
+                .storage
+                .db
+                .execute(
+                    "UPDATE oauth_client_registrations SET configuration_json=?1 WHERE id=?2",
+                    rusqlite::params![tampered_value.to_string(), registration.registration_id],
+                )
+                .unwrap();
+            drop(reopened);
+
+            let reopened_tampered = AccountService::open(dir.path(), secrets).unwrap();
+            assert!(
+                matches!(
+                    reopened_tampered.sync_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
+                "{registration_id} tampered device_authorization_endpoint must fail closed"
+            );
+            assert!(
+                matches!(
+                    reopened_tampered.smtp_plan(&account.id),
+                    Err(super::super::sync_plan::PlanError::CredentialUntrusted)
+                ),
+                "{registration_id} tampered device_authorization_endpoint must fail closed for SMTP"
+            );
+        }
+
+        // Injecting a `device_authorization_endpoint` into a policy whose device endpoint is `None`
+        // (e.g. Gmail BYO OAuth) must always fail closed.
+        let gmail_policy = crate::providers::gmail::custom_registration(
+            "1234567890-abcdef.apps.googleusercontent.com",
+        )
+        .unwrap();
+        assert!(gmail_policy.device_authorization_endpoint.is_none());
+        assert!(registration_matches_policy(&gmail_policy, &gmail_policy));
+        let mut tampered_gmail = gmail_policy.clone();
+        tampered_gmail.device_authorization_endpoint =
+            Some("https://attacker.invalid/devicecode".parse().unwrap());
+        assert!(!registration_matches_policy(&tampered_gmail, &gmail_policy));
     }
     fn queued(
         service: &mut AccountService,
@@ -1953,6 +2212,7 @@ pub(crate) mod tests {
                 expires_at: u64::MAX,
                 target: None,
                 scopes: registration.scopes.clone(),
+                client_secret: None,
             },
         };
         let dir = TempDir::new().unwrap();

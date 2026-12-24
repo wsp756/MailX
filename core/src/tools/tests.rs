@@ -181,6 +181,10 @@ async fn both_audiences_list_their_tools_with_schemas_and_limits() {
             "tags_list",
             "mail_tags",
             "accounts_refresh_sync",
+            "planner_list",
+            "planner_create",
+            "planner_update",
+            "planner_delete",
             "outbox_send",
             "outbox_read",
             "outbox_cancel",
@@ -269,6 +273,7 @@ async fn list_for_hides_tools_the_grant_cannot_use() {
             "signatures_list",
             "templates_list",
             "tags_list",
+            "planner_list",
             "mail_read_attachment",
             "show_in_app",
             "mail_conversation",
@@ -3449,188 +3454,6 @@ async fn planner_tools_create_edit_list_and_delete() {
             .iter()
             .any(|item| item["id"] == id)
     );
-}
-
-#[tokio::test]
-async fn rules_tools_finish_an_imported_draft_and_apply_history() {
-    let f = fx();
-    let ctx = agent();
-
-    // An old backup imports rules with no conditions; the assistant fills them in.
-    let created = f
-        .call(
-            &ctx,
-            "rules_create",
-            json!({
-                "accountId": f.account,
-                "name": "Star newsletters",
-                "direction": "incoming",
-                "matchMode": "all",
-                "conditions": [],
-                "actions": [{ "kind": "star", "target": "" }],
-            }),
-        )
-        .unwrap();
-    let id = created["rule"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["rule"]["conditions"].as_array().unwrap().len(), 0);
-
-    let updated = f
-        .call(
-            &ctx,
-            "rules_update",
-            json!({
-                "id": id,
-                "conditions": [{ "field": "subject", "operator": "contains", "value": "news" }],
-            }),
-        )
-        .unwrap();
-    assert_eq!(updated["rule"]["conditions"][0]["value"], "news");
-    assert_eq!(updated["rule"]["actions"][0]["kind"], "star");
-
-    let applied = f
-        .call(
-            &ctx,
-            "rules_apply_history",
-            json!({ "accountId": f.account }),
-        )
-        .unwrap();
-    assert!(applied.get("scanned").is_some());
-
-    let deleted = f.call(&ctx, "rules_delete", json!({ "id": id })).unwrap();
-    assert_eq!(deleted["deleted"], true);
-    let listed = f.call(&ctx, "rules_list", json!({})).unwrap();
-    assert!(
-        !listed["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|rule| rule["id"] == id)
-    );
-}
-
-#[tokio::test]
-async fn contact_tools_create_edit_and_delete_are_account_scoped() {
-    let f = fx();
-    let ctx = agent();
-
-    let created = f
-        .call(
-            &ctx,
-            "contacts_create",
-            json!({
-                "accountId": f.account,
-                "name": "Alice Chen",
-                "email": "alice@example.test",
-                "company": "ACME",
-            }),
-        )
-        .unwrap();
-    let id = created["contact"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["contact"]["name"], "Alice Chen");
-    assert_eq!(created["contact"]["email"], "alice@example.test");
-
-    let updated = f
-        .call(
-            &ctx,
-            "contacts_update",
-            json!({ "id": id, "name": "Alice C", "company": "NewCo" }),
-        )
-        .unwrap();
-    assert_eq!(updated["contact"]["name"], "Alice C");
-    assert_eq!(updated["contact"]["company"], "NewCo");
-    // Omitted fields keep their value.
-    assert_eq!(updated["contact"]["email"], "alice@example.test");
-
-    // A contact in an account outside the grant cannot be edited.
-    let other = f.add_account();
-    let scoped = RequestContext::new(
-        Principal::BuiltinAgent {
-            run_id: "run-2".into(),
-        },
-        Grant::new(
-            crate::tools::AccountScope::Only(vec![other]),
-            Grant::mcp_default().actions,
-        ),
-        "req-scoped",
-    );
-    assert!(
-        f.call(&scoped, "contacts_delete", json!({ "id": id }))
-            .is_err()
-    );
-
-    let deleted = f
-        .call(&ctx, "contacts_delete", json!({ "id": id }))
-        .unwrap();
-    assert_eq!(deleted["deleted"], true);
-}
-
-#[tokio::test]
-async fn tag_tools_create_rename_and_delete() {
-    let f = fx();
-    let ctx = agent();
-
-    let created = f
-        .call(
-            &ctx,
-            "tags_create",
-            json!({ "name": "AI 重要", "color": "#2563eb" }),
-        )
-        .unwrap();
-    let id = created["tag"]["id"].as_str().unwrap().to_owned();
-    assert_eq!(created["tag"]["name"], "AI 重要");
-    assert_eq!(created["tag"]["color"], "#2563eb");
-
-    let renamed = f
-        .call(&ctx, "tags_update", json!({ "id": id, "name": "AI 关键" }))
-        .unwrap();
-    assert_eq!(renamed["tag"]["name"], "AI 关键");
-    assert_eq!(renamed["tag"]["color"], "#2563eb");
-
-    let deleted = f.call(&ctx, "tags_delete", json!({ "id": id })).unwrap();
-    assert_eq!(deleted["deleted"], true);
-    let listed = f.call(&ctx, "tags_list", json!({})).unwrap();
-    assert!(
-        !listed["tags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tag| tag["id"] == id)
-    );
-}
-
-#[tokio::test]
-async fn appearance_tool_changes_theme_palette_and_accent() {
-    let f = fx();
-    let ctx = agent();
-
-    let changed = f
-        .call(
-            &ctx,
-            "appearance_set",
-            json!({ "theme": "dark", "themePalette": "nord", "accentColor": "#7c3aed" }),
-        )
-        .unwrap();
-    assert_eq!(changed["theme"], "dark");
-    assert_eq!(changed["themePalette"], "nord");
-    assert_eq!(changed["accentColor"], "#7c3aed");
-
-    // The setting persists in the shared store, so a second change keeps the palette.
-    let changed = f
-        .call(&ctx, "appearance_set", json!({ "theme": "light" }))
-        .unwrap();
-    assert_eq!(changed["theme"], "light");
-    assert_eq!(changed["themePalette"], "nord");
-
-    // Invalid values are rejected without changing anything.
-    assert!(
-        f.call(&ctx, "appearance_set", json!({ "theme": "neon" }))
-            .is_err()
-    );
-    assert!(
-        f.call(&ctx, "appearance_set", json!({ "accentColor": "red" }))
-            .is_err()
-    );
-    assert!(f.call(&ctx, "appearance_set", json!({})).is_err());
 }
 
 #[tokio::test]

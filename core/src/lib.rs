@@ -61,16 +61,16 @@ pub use app::{
     DraftConnectionVerification, EmailFlagResult, FlagBatchItem, FlagBatchItemOutcome,
     FlagBatchOutcome, FlagChange, LocalFolderExportPlan, MAX_IMPORT_FILES, MailOverview,
     MailOverviewQuery, MailxCore, MessageFlag, NetworkProxyPasswordState, NewMailOverview,
-    OAuthBrowserAuthorization, OAuthDeviceAuthorization, OAuthSessionHandle, OAuthSessionRequest,
-    OAuthSignInResult, OPENED_ATTACHMENTS_DIR, OpenPgpBodyBinding, OpenedAttachmentStore,
-    OverviewActionItem, OverviewActivity, OverviewCode, OverviewContact, OverviewSender,
-    OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS, RecentAttachment,
-    RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel, SavedAiConnection,
-    SnoozeOutcome, StageRequest, StagedCopy, TodayActivity, TranslationCacheStats, TranslationInfo,
-    TranslationKeyState, TranslationProxyPasswordState, TranslationStatus, TranslationTest,
-    VerificationCodeCleanup, VerificationCodeCopyOutcome, VerificationCodeState,
-    VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection, VerifyIdentitySmtp,
-    attachment_part_index, unix_now,
+    OAuthBrowserAuthorization, OAuthClientCredentialsInput, OAuthDeviceAuthorization,
+    OAuthSessionHandle, OAuthSessionRequest, OAuthSignInResult, OPENED_ATTACHMENTS_DIR,
+    OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem, OverviewActivity, OverviewCode,
+    OverviewContact, OverviewSender, OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS,
+    RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
+    SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
+    TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
+    TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
+    VerificationCodeState, VerificationCodeStatus, VerifyAccountConnection, VerifyDraftConnection,
+    VerifyIdentitySmtp, attachment_part_index, unix_now,
 };
 pub use app::{DiscoverEwsSettings, EwsDiscoveryStatus, EwsSettingsDiscovery};
 pub use assistant::{
@@ -104,8 +104,9 @@ pub use drafts::attachments::{
 };
 pub use drafts::mailto::{MailtoPrefill, parse_mailto_url};
 pub use drafts::signatures::{
-    AccountSignatureDefault, AccountSignatureMode, ApplyDraftSignatureRequest,
-    DraftSignatureSelection, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
+    AccountReplySignatureDefault, AccountReplySignatureMode, AccountSignatureDefault,
+    AccountSignatureMode, ApplyDraftSignatureRequest, DraftSignatureSelection,
+    GlobalReplySignatureMode, MAX_SIGNATURE_HTML_BYTES, MAX_SIGNATURE_IMAGE_BYTES,
     MAX_SIGNATURE_IMAGES, MAX_SIGNATURE_NAME_BYTES, MAX_SIGNATURES, SaveSignatureRequest,
     SetAccountSignatureRequest, SetDefaultSignatureRequest, Signature, SignatureEditorMode,
     SignatureImage, SignaturesState, StagedSignatureImage,
@@ -142,8 +143,8 @@ pub use events::{
 };
 pub use fonts::SystemFont;
 pub use identities::{
-    IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget, IdentitySuggestion,
-    IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
+    IdentityReplySignature, IdentitySignature, IdentitySmtpSummary, IdentitySmtpTarget,
+    IdentitySuggestion, IdentityTemplateDefault, MAX_IDENTITIES_PER_ACCOUNT, SaveIdentityRequest,
     SaveIdentitySmtpRequest, SavePrimaryIdentityRequest, SenderIdentity, SetDefaultIdentityRequest,
 };
 pub use localization::{LanguagePreference, SupportedLocale};
@@ -179,17 +180,18 @@ pub use openpgp::{
 pub use providers::help_url as provider_help_url;
 pub use send::types::*;
 pub use settings::{
-    ActionItemSettings, AiConsent, AppSettings, AppearanceSettings, AssistantMode,
+    ActionItemSettings, AiConsent, AppIcon, AppSettings, AppearanceSettings, AssistantMode,
     AssistantSendMode, AssistantSettings, AttachmentDisplay, AttachmentPosition, BadgeSettings,
-    CloseBehavior, ComposeOpenMode, ComposeSettings, DefaultNetworkRoute, GeneralSettings,
-    INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN, InboxView,
-    LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT, MAIL_FONT_SIZE_MAX,
-    MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings, MailTheme, MailboxLabel,
-    McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings, NotificationAction,
-    NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
-    OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
+    CloseBehavior, ComposeOpenMode, ComposeSettings, ConversationMode, DefaultNetworkRoute,
+    GeneralSettings, INTERFACE_FONT_SIZE_DEFAULT, INTERFACE_FONT_SIZE_MAX, INTERFACE_FONT_SIZE_MIN,
+    InboxView, LayoutSettings, LayoutSettingsPatch, ListDensity, MAIL_FONT_SIZE_DEFAULT,
+    MAIL_FONT_SIZE_MAX, MAIL_FONT_SIZE_MIN, MAX_MUTED_SENDERS, MailProfile, MailSettings,
+    MailTheme, MailboxLabel, McpSettings, NETWORK_PROXY_PASSWORD_SECRET, NetworkSettings,
+    NotificationAction, NotificationScope, NotificationSettings, NotificationSound, NowArrangement,
+    NowSettings, OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThemePalette,
+    SettingsSnapshot, SettingsStore, SidebarMotion, SidebarSettings, StartupView,
+    SubjectChangeThreading, SwipeAction, SyncInterval, SyncWindow, ThemeMode, ThemePalette,
     ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
     TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };

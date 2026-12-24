@@ -1,6 +1,6 @@
 import type { IconSvgElement } from '@hugeicons/react'
 import { Delete02Icon, Folder01Icon, InboxIcon, SentIcon, SpamIcon } from '@hugeicons/core-free-icons'
-import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, UpdateMailTagRequest } from '@/generated/accounts'
+import type { Account, AccountSyncState, CreateMailTagRequest, DefaultNetworkRoute, Folder, FolderOfflineStatus, FolderRole, MailTag, SidebarMotion, SidebarSettings, UpdateMailTagRequest } from '@/generated/accounts'
 import { isMac } from '@/lib/host'
 import type { OpenIntent } from '@/features/outbox/use-compose'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -12,7 +12,7 @@ export const COMPOSE_SHORTCUT = isMac ? '⌘N' : 'Ctrl N'
 
 /**
  * Icons of the folders under an account. Server drafts and archive folders look
- * like any other folder there: the top's 草稿 and 归档 are MailX's local views.
+ * like any other folder there, which sets them apart from MailX's local 草稿 and 归档.
  */
 export const ROLE_ICONS: Record<FolderRole, IconSvgElement> = {
   inbox: InboxIcon,
@@ -63,6 +63,12 @@ export type MailSidebarProps = {
   onRefresh: (accountId: string) => Promise<void>
   /** Updates the account's identification color directly from the sidebar menu. */
   onChangeAccountColor?: (account: Account, color: string | null) => Promise<void>
+  /** Whether global new-mail notifications are enabled. */
+  notificationsEnabled?: boolean
+  /** Account IDs whose new-mail notifications are currently muted. */
+  mutedAccountIds?: readonly string[]
+  /** Toggles per-account new-mail notification mute from the sidebar menu. */
+  onToggleAccountMute?: (account: Account, muted: boolean) => void
   /** Local folder management; omitted leaves the group read-only. */
   client?: MailxClient
   /** Re-reads accounts and folders after a local folder changes. */
@@ -80,4 +86,12 @@ export type MailSidebarProps = {
   offlineStatuses?: Record<string, FolderOfflineStatus>
   /** True when global `offlineWindow` is enabled (shown in per-folder clear warning). */
   globalOfflineActive?: boolean
+  /** Customizable top-level sidebar placement and ordering (`layout.sidebar`). */
+  sidebar?: SidebarSettings
+  /** Persists discrete sidebar placement edits from context menus. */
+  onUpdateSidebar?: (sidebar: SidebarSettings) => void
+  /** Opens Settings directly to the Sidebar customization section in Appearance. */
+  onCustomizeSidebar?: () => void
+  /** Interactive sidebar motion level (`appearance.sidebarMotion`). */
+  sidebarMotion?: SidebarMotion
 }

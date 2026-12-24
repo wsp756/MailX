@@ -463,6 +463,7 @@ impl DesktopState {
                             snapshot.settings.mail.unread_counts_main_list_only,
                         );
                         let _ = core.set_sync_window(snapshot.settings.mail.sync_window);
+                        core.set_sync_interval(snapshot.settings.mail.sync_interval);
                         let _ = core.set_offline_window(
                             snapshot.settings.mail.offline_window,
                             snapshot.revision,
@@ -644,8 +645,12 @@ mod tests {
         assert!(accounts.is_empty());
         logs.stop_and_wait_for_writer();
         let log = std::fs::read_to_string(directory.path().join("logs/diagnostics.jsonl")).unwrap();
-        let record: serde_json::Value = serde_json::from_str(&log).unwrap();
-        assert_eq!(record["event"], "startup_ready");
+        let records: Vec<serde_json::Value> = log
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(records.last().unwrap()["event"], "startup_ready");
     }
 
     #[test]

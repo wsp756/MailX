@@ -100,9 +100,10 @@ fn pulls_historical_unseen(role: FolderRole) -> bool {
     )
 }
 
-/// Unchanged UIDVALIDITY, UIDNEXT, MESSAGES and UNSEEN mean no message arrived,
-/// disappeared or changed read state since the last full round. Without UIDNEXT
-/// an arrival plus an expunge could look unchanged, so such servers never skip.
+/// Unchanged UIDVALIDITY, UIDNEXT, MESSAGES, UNSEEN and HIGHESTMODSEQ mean no
+/// message arrived, disappeared or changed read/flag state since the last full
+/// round. Without UIDNEXT an arrival plus an expunge could look unchanged, so
+/// such servers never skip.
 fn can_skip(previous: Option<&StatusSnapshot>, status: &FolderStatus, now: Instant) -> bool {
     previous.is_some_and(|previous| {
         status.uid_next.is_some()
@@ -499,10 +500,24 @@ pub(super) async fn sync_folder(
     )?;
     let guard = target.clone();
     let cached = with_store(shared, token, move |service| service.cached_uids(&guard)).await?;
-    // STATUS identical to the previous full round means read/flag state of
-    // cached messages is stable; plan_messages can skip flag refresh for
-    // already-read, non-flagged rows.
-    let status_unchanged = previous.as_ref().is_some_and(|p| p.status == status);
+    let guard = target.clone();
+    let identity_refresh_pending = with_store(shared, token, move |service| {
+        Ok(!service
+            .sent_identity_refresh_uids(
+                &guard.account_id,
+                &guard.mailbox_source_id,
+                &guard.folder_id,
+                policy,
+            )?
+            .is_empty())
+    })
+    .await?;
+    // STATUS identical to the previous full round AND no sent-identity repair
+    // pending means read/flag state of cached messages is stable; plan_messages
+    // can skip flag refresh for already-read, non-flagged rows. An identity
+    // repair still needs its flags refresh (upstream sent-copy repair contract).
+    let status_unchanged =
+        previous.as_ref().is_some_and(|p| p.status == status) && !identity_refresh_pending;
     let plan = plan_messages(
         &cursor,
         &cached,
@@ -904,6 +919,7 @@ mod tests {
             unseen,
             uid_next,
             uid_validity: Some(7),
+            highest_modseq: None,
         }
     }
 
@@ -1359,5 +1375,33 @@ mod tests {
 
         let mut expunged_max = ContiguousUidWatermark::new(u32::MAX - 1, &[], &[], &[u32::MAX]);
         assert_eq!(expunged_max.record_expunged([u32::MAX]), u32::MAX);
+    }
+
+    #[test]
+    fn can_skip_detects_highest_modseq_changes_even_when_counts_are_unchanged() {
+        let now = Instant::now();
+        let mut base = status(10, 3, Some(100));
+        base.highest_modseq = Some(500);
+        let snapshot = StatusSnapshot {
+            status: base,
+            reconciled_at: now,
+            effective_unseen: 3,
+        };
+        // Identical HIGHESTMODSEQ and counts within reconcile window can skip.
+        assert!(can_skip(Some(&snapshot), &base, now));
+
+        // Cross-client flag/read swap leaves MESSAGES and UNSEEN identical,
+        // but advances HIGHESTMODSEQ: must NOT skip.
+        let mut advanced = base;
+        advanced.highest_modseq = Some(501);
+        assert!(!can_skip(Some(&snapshot), &advanced, now));
+
+        // Transition from None -> Some(modseq) also forces a check.
+        let none_snapshot = StatusSnapshot {
+            status: status(10, 3, Some(100)),
+            reconciled_at: now,
+            effective_unseen: 3,
+        };
+        assert!(!can_skip(Some(&none_snapshot), &base, now));
     }
 }

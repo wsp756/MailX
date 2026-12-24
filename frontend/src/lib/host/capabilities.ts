@@ -19,12 +19,14 @@ export type Capability =
   | 'revealInFileManager'
   | 'downloadDirectory'
   | 'osDragDrop'
+  | 'osClipboardFiles'
   | 'dispatchCopyVerificationCode'
   | 'inAppUpdate'
   | 'localFolders'
   | 'nativeMcpAgentSetup'
   | 'githubCliAuth'
   | 'diagnosticLogs'
+  | 'customOAuthClient'
 
 export type CapabilityState = 'full' | 'partial' | 'none'
 
@@ -47,12 +49,14 @@ const DESKTOP: Record<Capability, CapabilityState> = {
   revealInFileManager: 'full',
   downloadDirectory: 'full',
   osDragDrop: 'full',
+  osClipboardFiles: 'full',
   dispatchCopyVerificationCode: 'full',
   inAppUpdate: 'full',
   localFolders: 'full',
   nativeMcpAgentSetup: 'full',
   githubCliAuth: 'full',
   diagnosticLogs: 'full',
+  customOAuthClient: 'full',
 }
 
 /** A browser has no shell to talk to; only what a page can do itself remains. */
@@ -71,12 +75,14 @@ const BROWSER: Record<Capability, CapabilityState> = {
   revealInFileManager: 'none',
   downloadDirectory: 'none',
   osDragDrop: 'none',
+  osClipboardFiles: 'none',
   dispatchCopyVerificationCode: 'partial',
   inAppUpdate: 'none',
   localFolders: 'full',
   nativeMcpAgentSetup: 'none',
   githubCliAuth: 'none',
   diagnosticLogs: 'none',
+  customOAuthClient: 'none',
 }
 
 /**

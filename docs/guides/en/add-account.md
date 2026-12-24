@@ -39,13 +39,26 @@ Click **Sign in in browser**, finish signing in on Microsoft's page, then return
 <details>
 <summary><strong>Gmail</strong></summary>
 
-Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace (when your administrator allows third-party mail clients and app passwords) can use the **Gmail** entry:
+Both personal `@gmail.com` / `@googlemail.com` addresses and custom-domain work or school mailboxes hosted on Google Workspace can use the **Gmail** entry. On desktop, you can choose between two sign-in methods at the top of the setup step:
+
+**Option 1: App password (fastest; works on both desktop and self-hosted web)**
 
 1. Turn on [2-Step Verification](https://support.google.com/accounts/answer/185839) for your Google Account.
 2. Create a 16-character password on Google's [App passwords](https://support.google.com/accounts/answer/185833) page.
 3. Choose **Gmail** in MailX, enter your full email address and paste that password (without spaces). If the outgoing connection cannot connect on the default port `465`, open **Advanced settings** and switch the outgoing port to `587` with its matching security option.
 
-Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX. Note: accounts that use only security keys, Advanced Protection, or work/school policies that disable app passwords cannot create app passwords and cannot be added yet.
+Changing your Google Account password turns off existing app passwords; generate a new one and update it in MailX.
+
+**Option 2: Browser sign-in with your own Google Cloud OAuth client (desktop app only)**
+
+If you use Advanced Protection, security-key-only 2-Step Verification, or a work/school account whose organization disables app passwords, switch to **Browser sign-in (Custom OAuth)** in the desktop app:
+
+1. Open Google Cloud Console, create or select a project, and configure the **OAuth consent screen**: choose **Internal** for a Google Workspace organization account, or **External** for a personal `@gmail.com` account.
+2. Personal External projects start in **Testing** status, where Google expires sign-ins every 7 days. Click **Publish App** on the OAuth consent screen to keep sign-in active (no Google verification review is needed for personal use — click **Advanced → Go to app** once during your first sign-in).
+3. Under **Credentials → Create credentials → OAuth client ID**, select Application type **Desktop app** (not Web application).
+4. Download the JSON file and click **Import client_secret.json** in MailX (or paste the Client ID and Client Secret directly), then click **Sign in in browser** to finish.
+
+Later, you can click **Sign in again** in account settings without re-entering your client credentials, or click **Change client** to switch to a different Google Cloud client while keeping your local mail, archives, and rules. Your client secret stays in this computer's password store and is never uploaded by settings sync.
 
 </details>
 
@@ -148,7 +161,7 @@ Until you turn it on, the form keeps reminding you that the mailbox only receive
 POP3 works differently from IMAP, so it is worth knowing this before you rely on it:
 
 - **Downloading is saving.** Each message is downloaded whole to this computer, so opening it needs no network. MailX does not keep a separate snippet, so bookmarking, search and export all use the complete message already on this device.
-- **New mail is checked on a fixed rhythm.** POP3 has no push: MailX signs in and looks for new mail every 60 seconds while it is in front and every 10 minutes in the background, and checks at once when you return to it. The first download of an old mailbox goes message by message and can take a while.
+- **New mail is checked on your chosen schedule.** POP3 has no push: MailX signs in to check for new mail according to the global or per-account **Check for new mail** interval (with a 1-minute minimum for automatic polling, plus an immediate check when you return to the app; choosing **Manual only** checks only when you refresh). The first download of an old mailbox goes message by message and can take a while.
 - **The folders are fixed.** The account has an Inbox, Sent and Trash, and cannot show other folders on the server the way IMAP does. Read and star state only changes on this computer and is not written back to the server.
 - **Organizing is local.** **Move to…** only moves messages into folders on this device, and it happens at once with no undo. Moving between accounts is still not supported.
 - **Changing the receiving server deletes mail that exists only here.** If messages in this account are only on this computer (for example, their server copies were deleted), MailX asks before switching to another receiving server, and the messages cannot be recovered after you confirm.
