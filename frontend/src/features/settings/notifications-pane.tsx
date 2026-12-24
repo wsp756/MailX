@@ -14,7 +14,7 @@ import { AccountAvatar } from '@/features/accounts/account-avatar'
 import { sortAccountsForDisplay } from '@/features/accounts/account-order'
 import type { Account, NotificationAction, NotificationScope, NotificationSound } from '@/generated/accounts'
 import { useLifecycle } from '@/features/lifecycle/lifecycle-context'
-import { ALL_NOTIFICATION_ACTIONS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
+import { ALL_NOTIFICATION_ACTIONS, DEFAULT_TOAST_DURATION_SECONDS, effectiveNotificationActions, effectiveNotificationScope } from '@/features/notifications/defaults'
 import { browserNotificationPermission, type BrowserNotificationPermission } from '@/features/notifications/web-notification-model'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
@@ -168,6 +168,25 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
         <Switch id="notifications.whenFocused" checked={notifications.whenFocused} disabled={off}
           onCheckedChange={(whenFocused) => update.mutate({ whenFocused })} />
       </SettingsRow>
+      <SettingsRow label={t('settings:toastDuration')} description={t('settings:toastDurationHint')} htmlFor="notifications.toastDurationSeconds">
+        <Select
+          value={String(notifications.toastDurationSeconds ?? DEFAULT_TOAST_DURATION_SECONDS)}
+          disabled={off}
+          onValueChange={(value: string | null) => {
+            if (!value) return
+            update.mutate({ toastDurationSeconds: Number(value) })
+          }}
+        >
+          <SelectTrigger id="notifications.toastDurationSeconds" aria-label={t('settings:toastDuration')} className="w-28">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {[5, 10, 15, 30, 60].map((seconds) => (
+              <SelectItem key={seconds} value={String(seconds)}>{t('settings:toastDurationSeconds', { n: seconds })}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </SettingsRow>
       <SettingsRow label={t('settings:notificationScope')} description={t('settings:notificationScopeHint')} htmlFor="notifications.scope">
         <Select
           value={effectiveScope}
@@ -257,7 +276,7 @@ export function NotificationsPane({ client, onManageMutedSenders }: {
           </Button>
         </SettingsRow>
       )}
-      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
+      <SettingsSaveError update={update} fields={['enabled', 'showPreview', 'whenFocused', 'toastDurationSeconds', 'scope', 'priorityOnly', 'trayFlash', 'actions', 'sound']} />
     </SettingsGroup>
     {orderedAccounts.length > 0 && (
       <SettingsGroup title={t('settings:byAccount')}>

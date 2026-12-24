@@ -266,6 +266,13 @@ fn main() {
                     }
                     mailx_core::CoreEvent::NewMail(mail) => {
                         badge::refresh(&handle);
+                        // The page shows its own short-lived bubble even while
+                        // the window is focused, where native toasts stay quiet.
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            mail,
+                        );
                         auto_copy::new_mail(&handle, mail);
                         tray::new_mail(&handle, mail);
                         notifications::new_mail(
@@ -471,6 +478,7 @@ fn main() {
             commands::local_import,
             commands::local_import_undo,
             commands::local_export_message,
+            commands::local_export_messages,
             commands::local_export_folder,
             commands::emails_list,
             commands::emails_save_to_local,

@@ -47,6 +47,7 @@ import {
   type BodyLinkIdentity,
   type BodyLinkRequest,
   type BodyLinks,
+  type BatchExportReport,
   type ClientFailure,
   type DocumentActions,
   type DroppedFilesAdded,
@@ -743,6 +744,24 @@ export function createHttpClient(): MailxClient {
       )
       triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
       return 'saved'
+    },
+    async exportLocalMessages(emailIds): Promise<BatchExportReport | null> {
+      // Browsers have no native folder picker, so each message downloads
+      // separately; report the tally like the desktop host does.
+      let saved = 0
+      let failed = 0
+      for (const emailId of emailIds) {
+        try {
+          const { blob, filename } = await requestBinary(
+            `/api/v1/emails/${encodeURIComponent(emailId)}/export`,
+          )
+          triggerBrowserDownload(blob, filename === 'download.bin' ? 'mail.eml' : filename)
+          saved += 1
+        } catch {
+          failed += 1
+        }
+      }
+      return { saved, failed }
     },
     async exportLocalFolder(folderId): Promise<LocalSaveOutcome> {
       const { blob, filename } = await requestBinary(

@@ -1342,6 +1342,39 @@ export function Workbench({ client }: { client: MailxClient }) {
       toast.error(t('mail:exportFailed'), { description: errorText(error) })
     }
   }, [client])
+  // Batch download of every non-inline attachment. Saved straight to the
+  // configured download folder (no per-message dialog), with a summary toast.
+  const downloadAttachmentsMany = useCallback(async (items: import('@/generated/accounts').SelectedEmail[]) => {
+    let saved = 0
+    let failed = 0
+    for (const item of items) {
+      try {
+        const detail = await client.getEmail(item.id)
+        const ids = detail.attachments.filter((attachment) => !attachment.isInline).map((attachment) => attachment.id)
+        if (ids.length === 0) continue
+        const outcome = await client.saveAttachmentArchive(item.id, ids, { prompt: false })
+        if (outcome.status === 'saved' || outcome.status === 'downloaded') saved += 1
+        else failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    if (saved === 0 && failed === 0) toast.info(t('mail:batchAttachmentsNone'))
+    else if (failed > 0) toast.error(t('mail:batchAttachmentsPartial', { n: saved, failed }))
+    else toast.success(t('mail:batchAttachmentsDone', { n: saved }))
+  }, [client])
+  // Batch export: one host directory picker, then every selected message is
+  // written there as its own .eml silently (no per-message dialog).
+  const exportEmailsMany = useCallback(async (items: import('@/generated/accounts').SelectedEmail[]) => {
+    try {
+      const report = await client.exportLocalMessages(items.map((item) => item.id))
+      if (!report) return
+      if (report.failed > 0) toast.error(t('mail:batchExportPartial', { n: report.saved, failed: report.failed }))
+      else toast.success(t('mail:batchExportDone', { n: report.saved }))
+    } catch {
+      toast.error(t('mail:batchExportFailed'))
+    }
+  }, [client])
   // Mail already in the local container moves between its folders; copying it
   // there would only make a duplicate.
   const canSaveToLocal = useCallback((email: Pick<EmailSummary, 'accountId'>) => {
@@ -1542,6 +1575,8 @@ export function Workbench({ client }: { client: MailxClient }) {
       if (ids.length > 0) saveLocal.choose(ids)
     },
     canSaveMany: (items) => items.some((item) => canSaveToLocal(item)),
+    downloadAttachmentsMany,
+    exportEmailsMany,
     archiveMany: archiveEmails,
     snoozeMany,
     unsnoozeMany,

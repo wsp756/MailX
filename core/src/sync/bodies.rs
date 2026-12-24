@@ -508,6 +508,26 @@ fn stale() -> AppError {
     AppError::new(ErrorCode::NotFound)
 }
 
+/// Notify the UI when re-applying incoming rules on a freshly cached body
+/// changed tags, flags or folders for that message.
+fn emit_rule_effects(shared: &Arc<Shared>, effects: &crate::storage::rules::IncomingRuleEffects) {
+    if effects.affected.changed_count == 0 {
+        return;
+    }
+    if let Some(events) = &shared.events {
+        events.emit(&CoreEvent::MailStateChanged(
+            crate::events::MailStateChanged {
+                account_ids: effects.affected.account_ids.clone(),
+                email_ids: effects.affected.email_ids.clone(),
+                source: crate::events::MailChangeSource::User,
+                kind: crate::events::MailStateChangeKind::Tags,
+                changed_count: effects.affected.changed_count,
+                undo_token: None,
+            },
+        ));
+    }
+}
+
 fn wake_offline_hook(shared: &Shared, account_id: &str) {
     let hook = shared
         .offline_wake
@@ -2015,7 +2035,10 @@ async fn run(
                 is_partial,
                 pin_offline,
             )? {
-                Ok(())
+                // The body is now cached, so incoming rules with body
+                // conditions can finally be evaluated for this message.
+                Ok(service
+                    .reapply_incoming_rules_for_message(&identity.account_id, &identity.message_id))
             } else {
                 Err(stale())
             }
@@ -2023,7 +2046,8 @@ async fn run(
         .await;
         metrics.process = process_started.elapsed();
         return match committed {
-            Ok(()) => {
+            Ok(effects) => {
+                emit_rule_effects(&shared, &effects);
                 clear_offline_quarantined_for_message(
                     &shared,
                     &token.identity.account_id,
@@ -2314,14 +2338,18 @@ async fn run(
                     is_partial,
                     pin_offline,
                 )? {
-                    Ok(())
+                    Ok(service.reapply_incoming_rules_for_message(
+                        &identity.account_id,
+                        &identity.message_id,
+                    ))
                 } else {
                     Err(stale())
                 }
             })
             .await
             {
-                Ok(()) => {
+                Ok(effects) => {
+                    emit_rule_effects(&shared, &effects);
                     clear_offline_quarantined_for_message(
                         &shared,
                         &token.identity.account_id,

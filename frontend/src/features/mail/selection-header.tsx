@@ -8,8 +8,10 @@ import {
   Cancel01Icon,
   Clock01Icon,
   Delete02Icon,
+  FileExportIcon,
   Folder01Icon,
   FolderExportIcon,
+  FolderZipIcon,
   InboxIcon,
   Mail01Icon,
   MailOpen01Icon,
@@ -85,6 +87,10 @@ export type SelectionActions = {
   onSaveToLocal?: () => void
   /** Whether at least one picked message can be copied to a local folder. */
   canSavePicked: boolean
+  /** Downloads every non-inline attachment of the picked messages. */
+  onDownloadAttachments?: () => void
+  /** Exports each picked message as an `.eml` file. */
+  onExportEmails?: () => void
   /** Local mail tags catalog for batch tagging picked messages. */
   tags?: MailTag[]
   tagBusy?: boolean
@@ -136,12 +142,13 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
   const showUnblock = Boolean(actions.blockedView && actions.onUnblockSenders)
   const showRemoveActiveTag = Boolean(actions.activeTag && actions.onRemoveActiveTag)
   const hasTags = Boolean(actions.tags && actions.onBatchToggleTag && actions.onBatchCreateAndApplyTag)
+  const hasFileActions = Boolean(actions.onDownloadAttachments || actions.onExportEmails)
   const snoozePresets = useMemo(() => buildSnoozePresets(menuOpenedAt), [menuOpenedAt])
 
   // `barWidth === 0` (jsdom / before layout): keep all buttons inline.
   const foldSecondary = barWidth > 0 && barWidth < SELECTION_COMPACT_WIDTH
   const foldTight = barWidth > 0 && barWidth < SELECTION_TIGHT_WIDTH
-  const hasOverflow = foldSecondary
+  const hasOverflow = foldSecondary || hasFileActions
 
   return (
     <div ref={barRef} role="toolbar" aria-label={t('mail:selectionActions')} className="flex min-w-0 flex-1 items-center gap-1">
@@ -379,6 +386,25 @@ export function SelectionHeader({ selection, actions }: { selection: ListSelecti
                     </DropdownMenuItem>
                   )}
                 </DropdownMenuGroup>
+              )}
+              {hasFileActions && (
+                <>
+                  {foldSecondary && <DropdownMenuSeparator />}
+                  <DropdownMenuGroup>
+                    {actions.onDownloadAttachments && (
+                      <DropdownMenuItem disabled={none} onClick={actions.onDownloadAttachments}>
+                        <HugeiconsIcon icon={FolderZipIcon} />
+                        <span>{t('mail:batchDownloadAttachments')}</span>
+                      </DropdownMenuItem>
+                    )}
+                    {actions.onExportEmails && (
+                      <DropdownMenuItem disabled={none} onClick={actions.onExportEmails}>
+                        <HugeiconsIcon icon={FileExportIcon} />
+                        <span>{t('mail:batchExportEmails')}</span>
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuGroup>
+                </>
               )}
             </DropdownMenuContent>
           </DropdownMenu>

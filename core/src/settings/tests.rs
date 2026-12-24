@@ -857,12 +857,13 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                     "trayFlash": false,
                     "priorityOnly": false,
                     "scope": "all",
+                    "toastDurationSeconds": 10,
                     "actions": ["star", "read", "archive"]
                 },
                 "badge": { "enabled": true, "excludedAccounts": [] },
                 "now": { "arrangement": "auto", "order": [], "hidden": [] },
                 "profiles": { "profiles": [], "activeProfileId": null, "shortcutSlots": [] },
-                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
+                "compose": { "defaultAccountId": "", "undoSendSeconds": 0, "openMode": "window", "ccPinned": false, "bccPinned": false, "autoSaveContacts": false, "autoSaveContactsPromptDismissed": false, "collapseHeader": true },
                 "mcp": { "enabled": false, "allowTrash": false },
                 "assistant": {
                     "enabled": true,
@@ -1942,6 +1943,8 @@ fn compose_defaults_apply_to_old_files_and_patches_keep_other_sections() {
             default_account_id: String::new(),
             undo_send_seconds: 0,
             open_mode: ComposeOpenMode::Window,
+            cc_pinned: false,
+            bcc_pinned: false,
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,

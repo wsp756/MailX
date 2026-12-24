@@ -30,6 +30,10 @@ export function ComposePane({ client }: { client: MailxClient }) {
     '30': t('settings:undoThirty'),
   }
   const webHost = !supports('windowChrome')
+  const PINNED_CHOICES: Record<string, string> = {
+    flexible: t('settings:recipientRowsFlexible'),
+    pinned: t('settings:recipientRowsPinned'),
+  }
   const modeOptions: { value: ComposeOpenMode; label: string }[] = webHost
     ? [
         { value: 'floating', label: t('settings:composeOpenFloating') },
@@ -81,7 +85,23 @@ export function ComposePane({ client }: { client: MailxClient }) {
         <Switch id="compose.collapseHeader" checked={compose.collapseHeader ?? true}
           onCheckedChange={(collapseHeader) => update.mutate({ collapseHeader })} />
       </SettingsRow>
-      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader']} />
+      <SettingsRow label={t('settings:ccPinning')} description={t('settings:ccPinningDescription')}>
+        <SettingsSegmentedControl
+          ariaLabel={t('settings:ccPinning')}
+          value={compose.ccPinned ? 'pinned' : 'flexible'}
+          options={Object.entries(PINNED_CHOICES).map(([value, label]) => ({ value, label }))}
+          onChange={(value) => update.mutate({ ccPinned: value === 'pinned' })}
+        />
+      </SettingsRow>
+      <SettingsRow label={t('settings:bccPinning')} description={t('settings:bccPinningDescription')}>
+        <SettingsSegmentedControl
+          ariaLabel={t('settings:bccPinning')}
+          value={compose.bccPinned ? 'pinned' : 'flexible'}
+          options={Object.entries(PINNED_CHOICES).map(([value, label]) => ({ value, label }))}
+          onChange={(value) => update.mutate({ bccPinned: value === 'pinned' })}
+        />
+      </SettingsRow>
+      <SettingsSaveError update={update} fields={['defaultAccountId', 'openMode', 'collapseHeader', 'ccPinned', 'bccPinned']} />
     </SettingsGroup>
     <SettingsGroup title={t('settings:send')}>
       <SettingsRow label={t('settings:undo')} htmlFor="compose.undoSend"

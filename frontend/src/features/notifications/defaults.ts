@@ -2,6 +2,8 @@ import type { BadgeSettings, NotificationAction, NotificationScope, Notification
 
 export const DEFAULT_NOTIFICATION_ACTIONS: NotificationAction[] = ['star', 'read', 'archive']
 export const ALL_NOTIFICATION_ACTIONS: NotificationAction[] = ['star', 'read', 'archive', 'delete']
+/** How long the in-app new-mail digest stays open when not customized. */
+export const DEFAULT_TOAST_DURATION_SECONDS = 10
 
 /** Resolves effective notification scope, preserving legacy `priorityOnly: true` when `scope` is `'all'` or omitted. */
 export function effectiveNotificationScope(
@@ -32,6 +34,7 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   trayFlash: false,
   priorityOnly: false,
   scope: 'all',
+  toastDurationSeconds: DEFAULT_TOAST_DURATION_SECONDS,
   actions: DEFAULT_NOTIFICATION_ACTIONS,
 }
 

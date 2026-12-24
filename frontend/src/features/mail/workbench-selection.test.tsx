@@ -305,6 +305,24 @@ describe('selecting messages in the list', () => {
     }
   })
 
+  it('exports all selected messages in one host call instead of one dialog per message', async () => {
+    const { client, user } = await setup([email('a'), email('b'), email('c')])
+    client.exportLocalMessages.mockResolvedValue({ saved: 3, failed: 0 })
+    await user.click(screen.getByRole('button', { name: '选择' }))
+    await user.click(rows()[0])
+    await user.click(rows()[1])
+    await user.click(rows()[2])
+    expect(await toolbar().findByText('已选 3 封')).toBeInTheDocument()
+
+    fireEvent.pointerDown(toolbar().getByRole('button', { name: '更多操作' }))
+    fireEvent.click(toolbar().getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '导出邮件' }))
+
+    expect(client.exportLocalMessages).toHaveBeenCalledTimes(1)
+    expect(client.exportLocalMessages).toHaveBeenCalledWith(['a', 'b', 'c'])
+    expect(client.exportLocalMessage).not.toHaveBeenCalled()
+  })
+
   it('selects unread messages in one click, deselects individual items by avatar, and marks read or deletes', async () => {
     const { client, user } = await setup([
       email('u1', { isRead: false }),

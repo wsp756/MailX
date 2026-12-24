@@ -93,6 +93,7 @@ import type {
   IdentitySuggestion,
   LocalFolderDeletion,
   LocalFolderSave,
+  NewMail,
   MailCategory,
   MailOverview,
   MailOverviewQuery,
@@ -221,6 +222,7 @@ export function clientFailureCode(error: unknown): ClientFailure['code'] {
 /** Host events (`mailx://...`) that the clients subscribe to. */
 export const HOST_EVENTS = {
   backfill: 'mailx://backfill',
+  newMail: 'mailx://new-mail',
   outbox: 'mailx://outbox',
   sentCopies: 'mailx://sent-copies',
   drafts: 'mailx://drafts',
@@ -424,6 +426,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
       subscribe<AccountBackfillTask[]>(HOST_EVENTS.backfill, listener),
     onSyncState: (listener: (state: AccountSyncState) => void) =>
       subscribe<AccountSyncState>(HOST_EVENTS.syncState, listener),
+    onNewMail: (listener: (mail: NewMail) => void) =>
+      subscribe<NewMail>(HOST_EVENTS.newMail, listener),
 
     // --- Emails & Flags ---
     listEmails: (query: EmailListQuery) => call<EmailPage>('emails_list', { query }),

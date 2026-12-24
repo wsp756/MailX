@@ -122,6 +122,7 @@ import { FolderTransferDialog, type FolderTransferRequest } from './folder-trans
 import { useOfflineDownload } from './use-offline-download'
 import { canManageRemoteFolders, isGmailAccount } from './folder-capabilities'
 import { exportLocalFolder, importIntoLocalFolder } from './local-folder-actions'
+import { SentImportDialog } from './sent-import-dialog'
 import { TagDot } from './tag-badge'
 import { nextTagColor, TAG_COLORS } from './tag-utils'
 import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
@@ -351,6 +352,10 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
   const [deletingFolder, setDeletingFolder] = useState<Folder | null>(null)
   const [emptyingFolder, setEmptyingFolder] = useState<Folder | null>(null)
   const [busyFolder, setBusyFolder] = useState<string | null>(null)
+  // Folder import: the unified Sent / Inbox rows open an account picker, then
+  // import external eml/mbox mail straight into that account's folder.
+  const [sentImportOpen, setSentImportOpen] = useState(false)
+  const [inboxImportOpen, setInboxImportOpen] = useState(false)
   const [showHiddenByAccount, setShowHiddenByAccount] = useState<Set<string>>(() => new Set())
   const [pinnedPreview, setPinnedPreview] = useState<Folder[] | null>(null)
   const [siblingPreview, setSiblingPreview] = useState<{ groupKey: string; ids: string[] } | null>(null)
@@ -909,7 +914,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
     }
     return undefined
   }
-  const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null) => {
+  const roleRow = (role: FolderRole, icon: IconSvgElement, label: string, badge: React.ReactNode = null, viewActions?: React.ReactNode) => {
     const dropTarget: SidebarDropTarget | undefined = (role === 'inbox' || role === 'junk' || role === 'trash')
       ? { kind: 'unifiedRole', role }
       : undefined
@@ -919,6 +924,7 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
         active={isUnified(role)} onSelect={() => onSelect({ kind: 'unified', role })}
         accounts={byAccount(role)} open={isOpen(`role:${role}`)} onOpenChange={(next) => setOpen(`role:${role}`, next)} onSelectChild={onSelect}
         markAllRead={unifiedMarkAllRead(role, label)}
+        viewActions={viewActions}
         dropId={dropTarget ? `drop-top-role:${role}` : undefined}
         dropTarget={dropTarget}
       />
@@ -1027,7 +1033,12 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false))}
+              {roleRow('inbox', InboxIcon, t('mail:inbox'), unifiedCountsKnown ? countBadge(unifiedUnread, true) : countBadge(0, false), (
+                <ContextMenuItem onClick={() => setInboxImportOpen(true)}>
+                  <HugeiconsIcon icon={MailUpload01Icon} />
+                  {t('mail:inboxImport.menuLabel')}
+                </ContextMenuItem>
+              ))}
               <TopRow
                 icon={Mail01Icon}
                 label={t('mail:allUnread')}
@@ -1079,7 +1090,12 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
                 onOpenChange={(next) => setOpen('role:drafts', next)}
                 onSelectChild={onSelect}
               />
-              {roleRow('sent', SentIcon, t('mail:sent'))}
+              {roleRow('sent', SentIcon, t('mail:sent'), null, (
+                <ContextMenuItem onClick={() => setSentImportOpen(true)}>
+                  <HugeiconsIcon icon={MailUpload01Icon} />
+                  {t('mail:sentImport.menuLabel')}
+                </ContextMenuItem>
+              ))}
               {onOpenPlanner && (
                 <>
                   <SidebarMenuItem>
@@ -1796,6 +1812,31 @@ function MailSidebarInner({ profileScopeKey, accounts, folders, loading, syncSta
           }}
         />
       )}
+      {sentImportOpen && (
+        <SentImportDialog
+          open
+          targets={remoteAccounts.flatMap((account) => {
+            const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === 'sent')
+            return folder ? [{ account, folder }] : []
+          })}
+          client={client}
+          refresh={onFoldersChanged ?? (() => {})}
+          onClose={() => setSentImportOpen(false)}
+        />
+      )}
+      {inboxImportOpen && (
+        <SentImportDialog
+          open
+          kind="inbox"
+          targets={remoteAccounts.flatMap((account) => {
+            const folder = folders.find((item) => item.accountId === account.id && item.selectable && item.role === 'inbox')
+            return folder ? [{ account, folder }] : []
+          })}
+          client={client}
+          refresh={onFoldersChanged ?? (() => {})}
+          onClose={() => setInboxImportOpen(false)}
+        />
+      )}
     </div>
   )
 }
@@ -2075,7 +2116,7 @@ function UnreadDot() {
  * the badge slides left to make room rather than being covered. `--show` is set
  * by this row's own button or slot only, since the item holds its children too.
  */
-function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, dropId, dropTarget }: {
+function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: wanted, onOpenChange, onSelectChild, markAllRead, viewActions, dropId, dropTarget }: {
   icon: IconSvgElement
   label: string
   title?: string
@@ -2087,6 +2128,7 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
   onOpenChange: (open: boolean) => void
   onSelectChild: (mailbox: Mailbox) => void
   markAllRead?: MarkAllReadMenuAction
+  viewActions?: React.ReactNode
   dropId?: string
   dropTarget?: SidebarDropTarget
 }) {
@@ -2121,8 +2163,8 @@ function TopRow({ icon, label, title, badge, active, onSelect, accounts, open: w
   )
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} render={<SidebarMenuItem />}>
-      {markAllRead ? (
-        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead}>
+      {markAllRead || viewActions ? (
+        <FolderContextMenu label={label} onOpen={onSelect} markAllRead={markAllRead} viewActions={viewActions}>
           {rowButton}
         </FolderContextMenu>
       ) : rowButton}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { listen } from '@tauri-apps/api/event'
+import { NewMailToasts } from '@/features/mail/new-mail-toast'
 import { AppearanceSync } from '@/features/settings/settings-queries'
 import { InstalledUpdateNotice } from '@/features/updater/installed-update-notice'
 import { UpdaterProvider } from '@/features/updater/updater-provider'
@@ -219,6 +220,7 @@ function AuthenticatedWorkbench({
       {/* Outside the startup gate: appearance applies even when the core failed to start. */}
       <AppearanceSync client={client} />
       {transport === 'http' && <WebNotificationsSync client={client} />}
+      {transport !== 'http' && <NewMailToasts client={client} />}
       <LifecycleProvider client={lifecycle}>
         <ApplicationMenuActions client={client} />
         <TitleBarSlotsProvider>

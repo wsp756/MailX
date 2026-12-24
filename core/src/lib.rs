@@ -190,9 +190,8 @@ pub use settings::{
     OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
     SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThemePalette,
-    ThreadExpand,
-    ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
-    TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
+    ThreadExpand, ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle,
+    TranslationProviderId, TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };
 pub use startup::{StartupMigrationStatus, StartupStatus};
 pub use storage::MigrationProgress;

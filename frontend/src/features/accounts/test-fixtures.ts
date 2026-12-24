@@ -215,6 +215,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     importLocalMessages: vi.fn<MailxClient['importLocalMessages']>().mockResolvedValue(null),
     undoLocalImport: vi.fn<MailxClient['undoLocalImport']>().mockResolvedValue(0),
     exportLocalMessage: vi.fn<MailxClient['exportLocalMessage']>().mockResolvedValue('cancelled'),
+    exportLocalMessages: vi.fn<MailxClient['exportLocalMessages']>().mockResolvedValue(null),
     exportLocalFolder: vi.fn<MailxClient['exportLocalFolder']>().mockResolvedValue('cancelled'),
     exportFolderMbox: vi.fn<MailxClient['exportFolderMbox']>().mockResolvedValue({
       status: 'cancelled',
@@ -479,6 +480,7 @@ export function testClient(rows: Account[] = [], startup: StartupStatus = { stat
     aiTest: vi.fn<MailxClient['aiTest']>().mockRejectedValue(new Error('not configured')),
     aiProviderIcon: vi.fn<MailxClient['aiProviderIcon']>().mockResolvedValue(null),
     onSyncState: vi.fn<MailxClient['onSyncState']>().mockReturnValue(() => undefined),
+    onNewMail: vi.fn<MailxClient['onNewMail']>().mockReturnValue(() => undefined),
     onResync: vi.fn<MailxClient['onResync']>().mockReturnValue(() => undefined),
     listEmails: vi.fn<MailxClient['listEmails']>().mockResolvedValue({ items: [], nextCursor: null, coverage: { headersComplete: true, bodiesComplete: true, indexedBodies: 0, syncedAfter: null, syncedBefore: null, windowCapped: false, historyReachedEnd: false } }),
     listMailTags: vi.fn<MailxClient['listMailTags']>().mockResolvedValue([]),

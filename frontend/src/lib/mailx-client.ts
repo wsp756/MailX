@@ -74,6 +74,7 @@ import type {
   MessagesDeleted,
   EmailMove,
   MessagesMoved,
+  NewMail,
   MailStateChanged,
   PlannerChanged,
   PlannerItem,
@@ -262,6 +263,12 @@ export type NativeAddOutcome = 'added' | 'permissionDenied' | 'unavailable' | 'u
 
 /** The host's native save dialog for an exported file. */
 export type LocalSaveOutcome = 'saved' | 'cancelled'
+
+/** Result of exporting several messages into one host-chosen directory. */
+export interface BatchExportReport {
+  saved: number
+  failed: number
+}
 
 /** One error record in the local diagnostic log, newest first in the overview. */
 export interface DiagnosticsErrorSummary {
@@ -462,11 +469,16 @@ export interface MailxClient {
    * Opens the host's file picker and imports `.eml` / mbox files into a local
    * folder. `null` means the picker was cancelled; the batch can be undone.
    */
-  importLocalMessages(folderId: string): Promise<LocalImportReport | null>
+  importLocalMessages(folderId: string, source?: 'files' | 'folder'): Promise<LocalImportReport | null>
   /** Removes every message an import batch created. */
   undoLocalImport(batchId: string): Promise<number>
   /** Saves one message's exact stored MIME as `.eml` through the host dialog. */
   exportLocalMessage(emailId: string): Promise<LocalSaveOutcome>
+  /**
+   * Saves several messages as individual `.eml` files into one directory chosen
+   * once through the host picker. `null` means the picker was cancelled.
+   */
+  exportLocalMessages(emailIds: string[]): Promise<BatchExportReport | null>
   /** Saves a local folder as one mboxrd file through the host dialog. */
   exportLocalFolder(folderId: string): Promise<LocalSaveOutcome>
   listSyncStates(): Promise<AccountSyncState[]>
@@ -750,6 +762,8 @@ export interface MailxClient {
   aiProviderIcon(providerId: string): Promise<AiProviderIcon | null>
   /** Receives versioned account snapshots, including per-folder progress and cache revisions. */
   onSyncState(listener: (state: AccountSyncState) => void): () => void
+  /** Fires when a sync round found new unread mail, for the in-app bubble. */
+  onNewMail(listener: (mail: NewMail) => void): () => void
   /** Fires when the event transport resumed after a gap, so cached data may have been missed. */
   onResync(listener: () => void): () => void
   listEmails(query: EmailListQuery): Promise<EmailPage>
@@ -1236,8 +1250,9 @@ export function createDesktopClient(): MailxClient {
     finishOAuthReauthorization: (sessionId) => call<Account>('accounts_oauth_reauthorize_finish', { request: { sessionId } }),
 
     // --- Local Import/Export & Attachments (OS dialogs) ---
-    importLocalMessages: (folderId) => call<LocalImportReport | null>('local_import', { folderId }),
+    importLocalMessages: (folderId, source) => call<LocalImportReport | null>('local_import', source ? { folderId, source } : { folderId }),
     exportLocalMessage: (emailId) => call<LocalSaveOutcome>('local_export_message', { emailId }),
+    exportLocalMessages: (emailIds) => call<BatchExportReport | null>('local_export_messages', { emailIds }),
     exportLocalFolder: (folderId) => call<LocalSaveOutcome>('local_export_folder', { folderId }),
     saveContactsVcardFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_vcard_file', contactIds ? { contactIds } : {}),
     saveContactsCsvFile: (contactIds) => call<{ status: LocalSaveOutcome; count: number }>('contacts_save_csv_file', contactIds ? { contactIds } : {}),

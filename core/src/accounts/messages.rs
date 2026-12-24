@@ -833,6 +833,23 @@ impl AccountService {
         }
     }
 
+    /// Re-runs incoming rules for one message after its body is cached.
+    /// Arrival-time evaluation only sees subject and sender, so rules with body
+    /// conditions can only match once the body exists. Actions are idempotent
+    /// (tags use INSERT OR IGNORE, star is set true, moves are guarded), so a
+    /// second pass is safe and also catches pure-subject rules missed earlier.
+    pub(crate) fn reapply_incoming_rules_for_message(
+        &mut self,
+        account_id: &str,
+        message_id: &str,
+    ) -> crate::storage::rules::IncomingRuleEffects {
+        self.apply_incoming_rules_to_message_ids(
+            account_id,
+            &[message_id.to_owned()],
+            chrono::Utc::now(),
+        )
+    }
+
     pub(crate) fn apply_incoming_rules_to_message_ids(
         &mut self,
         account_id: &str,

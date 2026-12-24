@@ -34,6 +34,21 @@ struct EmailGetArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmailBatchArgs {
+    email_ids: Vec<String>,
+}
+
+/// Result of a batch `.eml` export: how many messages were written into the
+/// chosen directory and how many could not be exported.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BatchExportReport {
+    saved: usize,
+    failed: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LinkOpenArgs {
     email_id: String,
     index: usize,
@@ -467,10 +482,59 @@ pub(crate) async fn accounts_open_provider_help(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LocalFolderArgs {
     folder_id: String,
+    /// `files` opens a multi-file picker; `folder` imports every eml/mbox inside
+    /// a chosen directory. Optional so the existing file import stays unchanged.
+    #[serde(default)]
+    source: Option<LocalImportSource>,
 }
 
-/// Picks `.eml` / mbox files in the native dialog and imports them into a local
-/// folder. The request names the folder only; no path crosses the IPC boundary.
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+enum LocalImportSource {
+    Files,
+    Folder,
+}
+
+/// Collects the importable mail files directly inside a folder chosen by the
+/// native picker. Only regular files with a known mail extension are used; the
+/// list is capped at the core import limit. Runs on the blocking pool so no
+/// filesystem walk happens on the async runtime.
+fn collect_mail_files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let is_mail = entry
+            .path()
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "eml" | "mbox" | "mboxrd" | "mbx"
+                )
+            });
+        if is_mail {
+            files.push(entry.path());
+        }
+        if files.len() >= mailx_core::MAX_IMPORT_FILES {
+            break;
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Picks `.eml` / mbox files or a folder of them in the native dialog and
+/// imports them into a local or Sent/Inbox folder. The request names the folder
+/// only; no path crosses the IPC boundary.
 #[tauri::command]
 pub(crate) async fn local_import(
     app: tauri::AppHandle,
@@ -483,26 +547,51 @@ pub(crate) async fn local_import(
         authorize(&window, "local_import").and_then(|_| parse::<LocalFolderArgs>(request.body()));
     let result = async {
         let args = args?;
-        let (reply, answer) = std::sync::mpsc::sync_channel(1);
-        app.dialog()
-            .file()
-            .set_parent(&window)
-            .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
-            .pick_files(move |paths| {
-                let _ = reply.send(paths);
-            });
-        let picked = tauri::async_runtime::spawn_blocking(move || {
-            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
-        })
-        .await
-        .map_err(|_| AppError::new(ErrorCode::Internal))?;
-        let Some(picked) = picked else {
-            return Ok(None);
+        let by_folder = matches!(args.source, Some(LocalImportSource::Folder));
+        let paths: Vec<std::path::PathBuf> = if by_folder {
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .pick_folder(move |folder| {
+                    let _ = reply.send(folder);
+                });
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let Some(folder) = picked else {
+                return Ok(None);
+            };
+            let folder = folder
+                .into_path()
+                .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+            tauri::async_runtime::spawn_blocking(move || collect_mail_files(&folder))
+                .await
+                .map_err(|_| AppError::new(ErrorCode::Internal))?
+        } else {
+            let (reply, answer) = std::sync::mpsc::sync_channel(1);
+            app.dialog()
+                .file()
+                .set_parent(&window)
+                .add_filter("Mail files", &["eml", "mbox", "mboxrd", "mbx"])
+                .pick_files(move |paths| {
+                    let _ = reply.send(paths);
+                });
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+            })
+            .await
+            .map_err(|_| AppError::new(ErrorCode::Internal))?;
+            let Some(picked) = picked else {
+                return Ok(None);
+            };
+            picked
+                .into_iter()
+                .filter_map(|path| path.into_path().ok())
+                .collect()
         };
-        let paths: Vec<std::path::PathBuf> = picked
-            .into_iter()
-            .filter_map(|path| path.into_path().ok())
-            .collect();
         if paths.is_empty() {
             return Ok(None);
         }
@@ -566,6 +655,90 @@ pub(crate) async fn local_export_message(
             .await
             .map_err(|_| AppError::new(ErrorCode::Internal))??;
         Ok(SaveOutcome::Saved)
+    }
+    .await;
+    Ok(respond(result))
+}
+
+/// Exports several messages as `.eml` files into one folder picked once, without
+/// a per-message save dialog; duplicate names are suffixed instead of overwritten.
+#[tauri::command]
+pub(crate) async fn local_export_messages(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<ApiResult<Option<BatchExportReport>>, ()> {
+    use crate::attachment_save::write_unique_in_dir;
+    use tauri_plugin_dialog::DialogExt;
+    let args = authorize(&window, "local_export_messages")
+        .and_then(|_| parse::<EmailBatchArgs>(request.body()));
+    let result = async {
+        let args = args?;
+        if args.email_ids.is_empty() {
+            return Ok(None);
+        }
+        // Ask for the destination directory once, before doing any export work.
+        let (reply, answer) = std::sync::mpsc::sync_channel(1);
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .set_can_create_directories(true)
+            .pick_folder(move |folder| {
+                let _ = reply.send(folder);
+            });
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            answer.recv_timeout(DIALOG_WAIT_TIMEOUT).ok().flatten()
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+        let directory = picked
+            .into_path()
+            .map_err(|_| AppError::new(ErrorCode::StorageUnavailable))?;
+        if !tokio::task::spawn_blocking({
+            let check = directory.clone();
+            move || std::fs::metadata(&check).is_ok_and(|meta| meta.is_dir())
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?
+        {
+            return Err(AppError::new(ErrorCode::StorageUnavailable));
+        }
+
+        // Export bytes on the core side (the webview never sees a path), then
+        // write each file into the chosen directory without overwriting.
+        let mut exported: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut failed = 0usize;
+        for email_id in &args.email_ids {
+            match state.core() {
+                Ok(core) => match core.export_local_message(email_id) {
+                    Ok(pair) => exported.push(pair),
+                    Err(_) => failed += 1,
+                },
+                Err(_) => failed += 1,
+            }
+        }
+        let saved = tauri::async_runtime::spawn_blocking(move || {
+            let mut written = 0usize;
+            let mut lost = 0usize;
+            for (name, bytes) in exported {
+                if write_unique_in_dir(&directory, &name, &bytes).is_ok() {
+                    written += 1;
+                } else {
+                    lost += 1;
+                }
+            }
+            (written, lost)
+        })
+        .await
+        .map_err(|_| AppError::new(ErrorCode::Internal))?;
+        Ok(Some(BatchExportReport {
+            saved: saved.0,
+            failed: failed + saved.1,
+        }))
     }
     .await;
     Ok(respond(result))

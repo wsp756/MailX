@@ -1448,6 +1448,12 @@ priorityOnly?: boolean,
  */
 scope?: NotificationScope,
 /**
+ * How long the in-app new-mail bubble stays open, in seconds. Optional so
+ * saved settings without it keep the 10s default. The host still controls
+ * how long OS notifications last.
+ */
+toastDurationSeconds?: number,
+/**
  * Quick-action buttons shown on single-message Windows notifications
  * (and previewed on test notifications). Defaults to star, read, archive.
  */
@@ -1489,6 +1495,16 @@ undoSendSeconds: number,
  * before the setting existed open a composer window.
  */
 openMode: ComposeOpenMode,
+/**
+ * Keep the Cc row visible even when it has no recipients; when off the
+ * body takes focus. Independent of `bcc_pinned`.
+ */
+ccPinned?: boolean,
+/**
+ * Keep the Bcc row visible even when it has no recipients; when off the
+ * body takes focus. Independent of `cc_pinned`.
+ */
+bccPinned?: boolean,
 /**
  * Automatically add newly messaged UI recipients to the default local
  * contact book once the undo-send window completes. Off by default.

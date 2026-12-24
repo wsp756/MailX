@@ -89,6 +89,7 @@ fn main() {
             "local_import",
             "local_import_undo",
             "local_export_message",
+            "local_export_messages",
             "local_export_folder",
             "emails_list",
             "emails_save_to_local",

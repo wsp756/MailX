@@ -577,6 +577,12 @@ pub struct NotificationSettings {
     #[serde(default)]
     #[ts(as = "Option<NotificationScope>", optional)]
     pub scope: NotificationScope,
+    /// How long the in-app new-mail bubble stays open, in seconds. Optional so
+    /// saved settings without it keep the 10s default. The host still controls
+    /// how long OS notifications last.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub toast_duration_seconds: u32,
     /// Quick-action buttons shown on single-message Windows notifications
     /// (and previewed on test notifications). Defaults to star, read, archive.
     #[serde(default = "default_notification_actions")]
@@ -596,10 +602,14 @@ impl Default for NotificationSettings {
             tray_flash: false,
             priority_only: false,
             scope: NotificationScope::default(),
+            toast_duration_seconds: DEFAULT_TOAST_DURATION_SECONDS,
             actions: default_notification_actions(),
         }
     }
 }
+
+/// Default lifetime of the in-app new-mail digest bubble, in seconds.
+pub const DEFAULT_TOAST_DURATION_SECONDS: u32 = 10;
 
 impl NotificationSettings {
     /// Resolves the effective notification scope while honoring legacy
@@ -1501,6 +1511,16 @@ pub struct ComposeSettings {
     /// Where new mail, replies and continued drafts open. Files written
     /// before the setting existed open a composer window.
     pub open_mode: ComposeOpenMode,
+    /// Keep the Cc row visible even when it has no recipients; when off the
+    /// body takes focus. Independent of `bcc_pinned`.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub cc_pinned: bool,
+    /// Keep the Bcc row visible even when it has no recipients; when off the
+    /// body takes focus. Independent of `cc_pinned`.
+    #[serde(default)]
+    #[ts(as = "Option<bool>", optional)]
+    pub bcc_pinned: bool,
     /// Automatically add newly messaged UI recipients to the default local
     /// contact book once the undo-send window completes. Off by default.
     #[serde(default)]
@@ -1524,6 +1544,8 @@ impl Default for ComposeSettings {
             default_account_id: String::new(),
             undo_send_seconds: 0,
             open_mode: ComposeOpenMode::default(),
+            cc_pinned: false,
+            bcc_pinned: false,
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
@@ -2164,6 +2186,8 @@ impl AppSettings {
                 ComposeOpenMode::Invalid => ComposeOpenMode::Window,
                 mode => mode,
             },
+            cc_pinned: self.compose.cc_pinned,
+            bcc_pinned: self.compose.bcc_pinned,
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
             collapse_header: self.compose.collapse_header,

@@ -252,6 +252,13 @@ pub(crate) fn new_mail(app: &AppHandle, mail: NewMail, accounts: Arc<AccountNoti
                     let deliveries =
                         plan_batch(&mail, &policy.settings, focused, policy.locale, &found);
                     for delivery in deliveries {
+                        // Ordinary new mail relies on the in-app bubble while
+                        // the window is in front; hidden (minimized to tray),
+                        // the native reminder is used. Verification codes
+                        // always take the native path for their copy action.
+                        if bubble_only(&delivery, focused) {
+                            continue;
+                        }
                         let recognition = delivery
                             .shown
                             .email_id
@@ -273,6 +280,16 @@ struct Delivery {
     code: Option<Candidate>,
     sender_address: Option<String>,
     is_priority: bool,
+}
+
+/// Whether an arrival is left to the in-app bubble and must not produce a
+/// native notification. Only ordinary mail while the window is in front: the
+/// page is visible there, so the light bubble is enough and a dark system toast
+/// would just interrupt reading. With the window hidden (minimized to tray),
+/// ordinary mail is announced natively so the user still gets a reminder.
+/// Verification codes always take the native path for their copy action.
+fn bubble_only(delivery: &Delivery, window_in_front: bool) -> bool {
+    delivery.code.is_none() && window_in_front
 }
 
 /// Detected messages leave the ordinary account summary, so each arrival is

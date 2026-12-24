@@ -235,6 +235,7 @@
     "allow-links-request",
     "allow-local-export-folder",
     "allow-local-export-message",
+    "allow-local-export-messages",
     "allow-local-import",
     "allow-local-import-undo",
     "allow-mail-action-item-capabilities",

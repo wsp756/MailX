@@ -169,6 +169,10 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   })
   const settingsQuery = useSettings(client)
   const weekStartsOn = settingsQuery.data?.settings.appearance.weekStartsOn ?? 'monday'
+  const [ccPinOverride, setCcPinOverride] = useState<boolean | null>(null)
+  const [bccPinOverride, setBccPinOverride] = useState<boolean | null>(null)
+  const ccPinned = ccPinOverride ?? settingsQuery.data?.settings.compose.ccPinned ?? false
+  const bccPinned = bccPinOverride ?? settingsQuery.data?.settings.compose.bccPinned ?? false
   const contactDirectory = useContactDirectory()
   const updateContactAutoSave = useUpdateContactAutoSave(client)
 
@@ -190,8 +194,8 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
 
   // A saved draft with Cc or Bcc recipients opens with those rows visible.
   // While the contacts sidebar targets Cc or Bcc, keep that row steadily visible.
-  const ccVisible = showCc || (fields?.cc.length ?? 0) > 0 || (contactsOpen && targetRow === 'cc')
-  const bccVisible = showBcc || (fields?.bcc.length ?? 0) > 0 || (contactsOpen && targetRow === 'bcc')
+  const ccVisible = ccPinned || showCc || (fields?.cc.length ?? 0) > 0 || (contactsOpen && targetRow === 'cc')
+  const bccVisible = bccPinned || showBcc || (fields?.bcc.length ?? 0) > 0 || (contactsOpen && targetRow === 'bcc')
   const toRef = useRef<RecipientFieldHandle>(null)
   const ccRef = useRef<RecipientFieldHandle>(null)
   const bccRef = useRef<RecipientFieldHandle>(null)
@@ -752,7 +756,7 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
   // Settings -> Sending -> Writing; on unless the user turned the fold off.
   // Keep recipient rows open while the contacts sidebar is open or a contact is being dragged.
   const collapseHeader = composePrefs?.collapseHeader ?? true
-  const collapsed = collapseHeader && !contactsOpen && !activeSidebarDrag && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
+  const collapsed = collapseHeader && !ccPinned && !bccPinned && !contactsOpen && !activeSidebarDrag && body.active && recipients.length > 0 && !hasInvalid && !error && !wildcard
   const contactsMode: 'docked' | 'overlay' = composerWidth === 0 || composerWidth >= 680 ? 'docked' : 'overlay'
   const rowByAddress = new Map<string, RecipientRow>()
   for (const item of fields.to) rowByAddress.set(item.address.trim().toLowerCase(), 'to')
@@ -787,6 +791,25 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
       exclude={taken}
       {...extra}
     />
+  )
+  const pinToggle = (row: 'cc' | 'bcc', pinned: boolean, setOverride: (value: boolean) => void) => (
+    <Tooltip>
+      <TooltipTrigger
+        render={(
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 px-1.5 text-xs text-muted-foreground"
+            aria-label={pinned ? t(row === 'cc' ? 'composer:unpinCcRow' : 'composer:unpinBccRow') : t(row === 'cc' ? 'composer:pinCcRow' : 'composer:pinBccRow')}
+            onClick={() => setOverride(!pinned)}
+          />
+        )}
+      >
+        {pinned ? t('composer:unpinRecipientRowsShort') : t('composer:pinRecipientRowsShort')}
+      </TooltipTrigger>
+      <TooltipContent>{pinned ? t(row === 'cc' ? 'composer:unpinCcRow' : 'composer:unpinBccRow') : t(row === 'cc' ? 'composer:pinCcRow' : 'composer:pinBccRow')}</TooltipContent>
+    </Tooltip>
   )
   return (
     <section ref={regionRef} aria-label={t('composer:field.compose')} data-slot="composer" className="relative flex min-h-0 flex-1 flex-row overflow-hidden"
@@ -856,8 +879,12 @@ export function Composer({ client, draftId, accounts, onSubjectChange, onSent, o
                     </>
                   ),
                 })}
-                {ccVisible && recipientRow('cc', t('composer:field.cc'))}
-                {bccVisible && recipientRow('bcc', t('composer:field.bcc'))}
+                {ccVisible && recipientRow('cc', t('composer:field.cc'), {
+                  trailing: pinToggle('cc', ccPinned, setCcPinOverride),
+                })}
+                {bccVisible && recipientRow('bcc', t('composer:field.bcc'), {
+                  trailing: pinToggle('bcc', bccPinned, setBccPinOverride),
+                })}
             </div>
           </div>
           <div className={cn(grid, collapsed ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')}>
