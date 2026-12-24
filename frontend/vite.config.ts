@@ -19,6 +19,11 @@ export default defineConfig({
     warmup: { clientFiles: ['./src/features/composer/mail-body-editor.tsx'] },
   },
   resolve: {
+    // Vite 8 / Rolldown can resolve react (CJS) through both ESM and CJS
+    // require paths, bundling two React instances into separate chunks.
+    // react-i18next hooks then read a null dispatcher and crash on
+    // `useContext`. Dedupe keeps a single React instance for the app.
+    dedupe: ["react", "react-dom", "react-i18next", "i18next"],
     alias: {
       "@": resolve(configDirectory, "./src"),
     },

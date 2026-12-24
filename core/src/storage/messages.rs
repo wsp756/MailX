@@ -617,14 +617,8 @@ impl Storage {
                 }
             }
         }
-        for record in records {
-            super::search_index::refresh_by_uid(
-                &tx,
-                &target.folder_id,
-                target.uid_validity,
-                record.uid,
-            )?;
-        }
+        let uids: Vec<u32> = records.iter().map(|record| record.uid).collect();
+        super::search_index::refresh_by_uids(&tx, &target.folder_id, target.uid_validity, &uids)?;
         super::outbox::reconcile_sent_copies(
             &tx,
             &target.account_id,
@@ -771,9 +765,7 @@ impl Storage {
             ])?;
         }
         drop(statement);
-        for uid in uids {
-            super::search_index::refresh_by_uid(&tx, &target.folder_id, target.uid_validity, *uid)?;
-        }
+        super::search_index::refresh_by_uids(&tx, &target.folder_id, target.uid_validity, uids)?;
         tx.commit()?;
         Ok(Some(changed))
     }
@@ -1276,7 +1268,7 @@ impl Storage {
                 SUMMARY_LEN + 8
             )
         };
-        let mut statement = self.db.prepare(&sql)?;
+        let mut statement = self.db.prepare_cached(&sql)?;
         let mapped = statement
             .query_map(params_from_iter(values), list_summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1410,7 +1402,7 @@ impl Storage {
             snooze_arms.join(" UNION ALL "),
             SUMMARY_LEN + 8
         );
-        let mut statement = self.db.prepare(&sql)?;
+        let mut statement = self.db.prepare_cached(&sql)?;
         let mapped = statement
             .query_map(params_from_iter(all_values), list_summary)?
             .collect::<rusqlite::Result<Vec<_>>>()?;

@@ -197,50 +197,45 @@ fn addresses_text(json: Option<String>, out: &mut Vec<String>) {
 
 fn write_doc(db: &Connection, email_id: &str, doc: &Doc) -> rusqlite::Result<()> {
     let existing: Option<i64> = db
-        .query_row(
-            "SELECT rowid FROM search_docs WHERE email_id = ?1",
-            [email_id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT rowid FROM search_docs WHERE email_id = ?1")?
+        .query_row([email_id], |row| row.get(0))
         .optional()?;
     let rowid = match existing {
         Some(rowid) => {
-            db.execute("DELETE FROM search_fts WHERE rowid = ?1", [rowid])?;
-            db.execute(
-                "UPDATE search_docs SET has_body = ?2 WHERE rowid = ?1",
-                params![rowid, doc.has_body],
-            )?;
+            db.prepare_cached("DELETE FROM search_fts WHERE rowid = ?1")?
+                .execute([rowid])?;
+            db.prepare_cached("UPDATE search_docs SET has_body = ?2 WHERE rowid = ?1")?
+                .execute(params![rowid, doc.has_body])?;
             rowid
         }
         None => {
-            db.execute(
-                "INSERT INTO search_docs (email_id, has_body) VALUES (?1, ?2)",
-                params![email_id, doc.has_body],
-            )?;
+            db.prepare_cached("INSERT INTO search_docs (email_id, has_body) VALUES (?1, ?2)")?
+                .execute(params![email_id, doc.has_body])?;
             db.last_insert_rowid()
         }
     };
-    db.execute(
+    db.prepare_cached(
         "INSERT INTO search_fts (rowid, subject, people, preview, body, attachments)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            rowid,
-            index_text(&doc.subject),
-            index_text(&doc.people),
-            index_text(&doc.preview),
-            index_text(truncate_utf8(&doc.body, BODY_LIMIT)),
-            index_text(&doc.attachments),
-        ],
-    )?;
+    )?
+    .execute(params![
+        rowid,
+        index_text(&doc.subject),
+        index_text(&doc.people),
+        index_text(&doc.preview),
+        index_text(truncate_utf8(&doc.body, BODY_LIMIT)),
+        index_text(&doc.attachments),
+    ])?;
     Ok(())
 }
 
 fn remove_email(db: &Connection, email_id: &str) -> rusqlite::Result<()> {
-    db.execute(
+    db.prepare_cached(
         "DELETE FROM search_fts WHERE rowid IN (SELECT rowid FROM search_docs WHERE email_id = ?1)",
-        [email_id],
-    )?;
-    db.execute("DELETE FROM search_docs WHERE email_id = ?1", [email_id])?;
+    )?
+    .execute([email_id])?;
+    db.prepare_cached("DELETE FROM search_docs WHERE email_id = ?1")?
+        .execute([email_id])?;
     Ok(())
 }
 
@@ -248,27 +243,26 @@ fn remove_email(db: &Connection, email_id: &str) -> rusqlite::Result<()> {
 /// drops the row when the message is gone or no longer `present`.
 pub(crate) fn refresh_message(db: &Connection, message_id: &str) -> rusqlite::Result<()> {
     let row = db
-        .query_row(
+        .prepare_cached(
             "SELECT m.subject, m.from_name, m.from_address, m.to_addresses, m.cc_addresses,
                     m.preview, m.remote_state, m.body_state,
                     substr(b.plain_text, 1, ?2)
              FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
              WHERE m.id = ?1",
-            params![message_id, BODY_LIMIT as i64],
-            |row| {
-                Ok((
-                    row.get::<_, Option<String>>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                ))
-            },
-        )
+        )?
+        .query_row(params![message_id, BODY_LIMIT as i64], |row| {
+            Ok((
+                row.get::<_, Option<String>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })
         .optional()?;
     let Some((subject, from_name, from_address, to, cc, preview, remote_state, body_state, body)) =
         row
@@ -311,11 +305,10 @@ pub(crate) fn refresh_by_uid(
     uid: u32,
 ) -> rusqlite::Result<()> {
     let id: Option<String> = db
-        .query_row(
+        .prepare_cached(
             "SELECT id FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid = ?3",
-            params![folder_id, uid_validity, uid],
-            |row| row.get(0),
-        )
+        )?
+        .query_row(params![folder_id, uid_validity, uid], |row| row.get(0))
         .optional()?;
     match id {
         Some(id) => refresh_message(db, &id),
@@ -335,8 +328,22 @@ pub(crate) fn refresh_by_uids(
     if uids.is_empty() {
         return Ok(());
     }
+    // SQLite's variable limit is 999 on older builds; chunk to stay well under it.
+    const CHUNK: usize = 500;
+    for chunk in uids.chunks(CHUNK) {
+        refresh_by_uids_chunk(db, folder_id, uid_validity, chunk)?;
+    }
+    Ok(())
+}
+
+fn refresh_by_uids_chunk(
+    db: &Connection,
+    folder_id: &str,
+    uid_validity: u32,
+    uids: &[u32],
+) -> rusqlite::Result<()> {
     let placeholders = vec!["?"; uids.len()].join(",");
-    let mut statement = db.prepare(&format!(
+    let mut statement = db.prepare_cached(&format!(
         "SELECT id, uid FROM messages WHERE folder_id = ?1 AND uid_validity = ?2 AND uid IN ({placeholders})",
     ))?;
     let mut param_values: Vec<Value> = vec![
