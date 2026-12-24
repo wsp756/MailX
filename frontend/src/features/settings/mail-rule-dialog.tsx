@@ -298,7 +298,7 @@ export function MailRulePreviewDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[520px]">
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[520px]">
         <DialogHeader>
           <DialogTitle>{t('settings:mailRulesPreviewTitle')}</DialogTitle>
           <DialogDescription>
@@ -306,7 +306,7 @@ export function MailRulePreviewDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           <label className="flex cursor-pointer items-center gap-2 text-sm">
             <Checkbox
               checked={includeArchived}
@@ -328,7 +328,7 @@ export function MailRulePreviewDialog({
               onAction={() => void preview.refetch()}
             />
           ) : preview.data ? (
-            <div className="flex flex-col gap-2.5">
+            <div className="flex min-w-0 flex-col gap-2.5">
               <div className="rounded-lg bg-muted/40 px-3 py-2.5 text-sm">
                 {preview.data.totalMatched === 0 ? (
                   <p className="text-muted-foreground">{t('settings:mailRulesPreviewNoMatches')}</p>
@@ -354,18 +354,18 @@ export function MailRulePreviewDialog({
                   <p className="text-xs font-medium text-muted-foreground">
                     {t('settings:mailRulesPreviewSamplesTitle', { count: preview.data.samples.length })}
                   </p>
-                  <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/60">
+                  <ul className="flex max-h-64 min-w-0 flex-col divide-y divide-border/50 overflow-y-auto rounded-lg border border-border/60">
                     {preview.data.samples.map((sample) => (
-                      <li key={sample.id} className="flex flex-col gap-0.5 px-3 py-2 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-foreground">
+                      <li key={sample.id} className="flex min-w-0 flex-col gap-0.5 overflow-hidden px-3 py-2 text-xs">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
+                          <span className="block min-w-0 truncate font-medium text-foreground">
                             {sample.from.name?.trim() || sample.from.address}
                           </span>
                           <span className="shrink-0 text-muted-foreground tabular-nums">
                             {formatListTime(sample.receivedAt)}
                           </span>
                         </div>
-                        <span className="truncate text-muted-foreground">
+                        <span className="block min-w-0 truncate text-muted-foreground">
                           {sample.subject || t('mail:noSubject')}
                         </span>
                       </li>
