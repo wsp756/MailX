@@ -29,6 +29,7 @@ mod mcp_clients;
 mod mcp_sidecar;
 mod notifications;
 mod openpgp;
+mod portable_data;
 mod rpc_bridge;
 mod secret_split;
 mod secret_store;
@@ -69,6 +70,10 @@ impl mailx_core::EventSink for DesktopEvents {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    // Redirect Tauri's app directories (including the WebView2 cache) into the
+    // install folder when the installer marked it writable.
+    let portable_root = portable_data::configure_directories(&mut context);
     // A copy or undo action reaching a fresh process has nothing to act on;
     // an open action starts MailX normally.
     #[cfg(windows)]
@@ -134,16 +139,24 @@ fn main() {
                 return Ok(());
             }
             action_items::cleanup_stale_ics_temp_files(app.handle());
-            let storage = app
-                .path()
-                .app_data_dir()
-                .map_err(|_| mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable))
-                .and_then(|dir| {
-                    storage_location::storage(
-                        &dir,
-                        std::env::var_os(storage_location::DATA_DIR_OVERRIDE).as_deref(),
-                    )
-                });
+            let override_dir = std::env::var_os(storage_location::DATA_DIR_OVERRIDE);
+            let storage = if let Some(dir) = override_dir.as_deref() {
+                storage_location::storage(std::path::Path::new("/mailx/override"), Some(dir))
+            } else if let Some(root) = &portable_root {
+                let data_dir = root.join(storage_location::DATA_DIR_NAME);
+                let data_dir = match portable_data::legacy_appdata_dir() {
+                    Some(legacy) => portable_data::prepare_data_dir(&data_dir, &legacy),
+                    None => data_dir,
+                };
+                Ok(storage_location::storage_at(data_dir))
+            } else {
+                app.path()
+                    .app_data_dir()
+                    .map_err(|_| {
+                        mailx_core::AppError::new(mailx_core::ErrorCode::StorageUnavailable)
+                    })
+                    .and_then(|dir| storage_location::storage(&dir, None))
+            };
             let secret_service = storage
                 .as_ref()
                 .map(|storage| storage.secret_service.clone())
@@ -765,7 +778,7 @@ fn main() {
             commands::e2ee_backup_preview,
             commands::e2ee_backup_import,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build the MailX desktop host");
     #[cfg(target_os = "macos")]
     let app = {

@@ -79,6 +79,19 @@
   ${If} $R8 != ""
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "com.mailxapp.desktop.autostart" '"$INSTDIR\${MAINBINARYNAME}.exe" --mailx-autostart'
   ${EndIf}
+
+  ; Keep this installation self-contained: mark a writable folder beside the
+  ; executable so MailX stores mail, caches and WebView data under "$INSTDIR\MailX Data".
+  ; Uninstall only deletes listed files and empty $INSTDIR, so this folder survives.
+  CreateDirectory "$INSTDIR\MailX Data"
+  ClearErrors
+  FileOpen $R7 "$INSTDIR\MailX Data\.portable-data" w
+  IfErrors MailXPortableNotWritable
+    FileClose $R7
+    Goto MailXPortableDone
+  MailXPortableNotWritable:
+    RMDir "$INSTDIR\MailX Data"
+  MailXPortableDone:
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

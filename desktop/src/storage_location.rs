@@ -28,6 +28,16 @@ pub(crate) struct Storage {
     pub(crate) secret_service: String,
 }
 
+/// Storage rooted at an explicit directory (install-folder portable mode).
+/// Keeps the original credential service so existing passwords remain readable
+/// after migrating from `%APPDATA%/MailX`.
+pub(crate) fn storage_at(data_dir: PathBuf) -> Storage {
+    Storage {
+        data_dir,
+        secret_service: SECRET_SERVICE.to_owned(),
+    }
+}
+
 /// The storage for a Tauri `app_data_dir()` such as `<base>/<identifier>`.
 ///
 /// `override_dir` is the value of [`DATA_DIR_OVERRIDE`]. It must be an absolute
@@ -53,10 +63,7 @@ pub(crate) fn storage(
         });
     }
     match app_data_dir.parent() {
-        Some(base) if !base.as_os_str().is_empty() => Ok(Storage {
-            data_dir: base.join(DATA_DIR_NAME),
-            secret_service: SECRET_SERVICE.to_owned(),
-        }),
+        Some(base) if !base.as_os_str().is_empty() => Ok(storage_at(base.join(DATA_DIR_NAME))),
         _ => Err(unavailable()),
     }
 }
