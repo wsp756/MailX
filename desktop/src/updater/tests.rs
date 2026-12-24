@@ -45,7 +45,7 @@ fn available() -> Inner {
         update: Some(update),
         ..Default::default()
     };
-    assert!(inner.apply_settings(1, true, UpdateSource::Github, Instant::now()));
+    assert!(inner.apply_settings(1, true, UpdateSource::Github, None, Instant::now()));
     inner
 }
 
@@ -68,7 +68,7 @@ fn a_switch_change_between_scheduling_and_start_prevents_an_automatic_download()
     let now = Instant::now();
     assert!(inner.automatic.may_start("2.0.0", now));
 
-    assert!(inner.apply_settings(2, false, UpdateSource::Github, now));
+    assert!(inner.apply_settings(2, false, UpdateSource::Github, None, now));
     assert!(inner.begin_download(false, now).is_none());
     assert!(matches!(inner.state(), UpdateState::Available { .. }));
     assert!(
@@ -76,7 +76,7 @@ fn a_switch_change_between_scheduling_and_start_prevents_an_automatic_download()
         "turning off downloads must not stop checks"
     );
 
-    assert!(inner.apply_settings(3, true, UpdateSource::Github, now));
+    assert!(inner.apply_settings(3, true, UpdateSource::Github, None, now));
     assert!(inner.automatic.may_start("2.0.0", now));
     inner.automatic.pause("2.0.0");
     assert!(inner.begin_download(false, now).is_none());
@@ -92,7 +92,7 @@ fn switching_off_cancels_automatic_work_but_preserves_manual_downloads() {
     for manual in [false, true] {
         let mut inner = available();
         let (_, generation, _) = inner.begin_download(manual, now).unwrap();
-        assert!(inner.apply_settings(2, false, UpdateSource::Github, now));
+        assert!(inner.apply_settings(2, false, UpdateSource::Github, None, now));
         if manual {
             assert_eq!(inner.generation, generation);
             assert!(matches!(inner.state(), UpdateState::Downloading { .. }));
@@ -114,11 +114,11 @@ fn disabling_prepared_automatic_updates_keeps_the_package_without_quit_install()
     for manual in [false, true] {
         let mut inner = ready(manual);
         let package = inner.package.clone().unwrap();
-        assert!(inner.apply_settings(2, false, UpdateSource::Github, Instant::now()));
+        assert!(inner.apply_settings(2, false, UpdateSource::Github, None, Instant::now()));
         assert!(inner.state().may_restart());
         assert!(Arc::ptr_eq(inner.package.as_ref().unwrap(), &package));
         assert_eq!(inner.install_on_quit, manual);
-        assert!(inner.apply_settings(3, true, UpdateSource::Github, Instant::now()));
+        assert!(inner.apply_settings(3, true, UpdateSource::Github, None, Instant::now()));
         assert!(inner.install_on_quit);
     }
 }
@@ -126,9 +126,9 @@ fn disabling_prepared_automatic_updates_keeps_the_package_without_quit_install()
 #[test]
 fn old_or_duplicate_settings_reads_cannot_reenable_downloads_or_installation() {
     let mut inner = ready(false);
-    assert!(inner.apply_settings(4, false, UpdateSource::Github, Instant::now()));
+    assert!(inner.apply_settings(4, false, UpdateSource::Github, None, Instant::now()));
     for revision in [1, 3, 4] {
-        assert!(!inner.apply_settings(revision, true, UpdateSource::Github, Instant::now()));
+        assert!(!inner.apply_settings(revision, true, UpdateSource::Github, None, Instant::now()));
         assert!(!inner.automatic.enabled);
         assert!(!inner.install_on_quit);
         assert_eq!(inner.settings_revision, Some(4));
@@ -175,7 +175,7 @@ fn a_cancelled_generation_cannot_be_reused_and_manual_retry_gets_a_new_generatio
     assert!(inner.automatic.is_paused("2.0.0"));
     assert!(!inner.install_on_quit);
     assert!(
-        inner.apply_settings(2, true, UpdateSource::Github, now),
+        inner.apply_settings(2, true, UpdateSource::Github, None, now),
         "an unrelated settings revision arrives"
     );
     assert!(
@@ -243,13 +243,13 @@ fn explicitly_reenabling_updates_resumes_cancelled_or_failed_manual_downloads() 
                 .begin_download(false, now + next_wait(false))
                 .is_none()
         );
-        assert!(inner.apply_settings(2, false, UpdateSource::Github, now));
+        assert!(inner.apply_settings(2, false, UpdateSource::Github, None, now));
         assert!(
             inner
                 .begin_download(false, now + next_wait(false))
                 .is_none()
         );
-        assert!(inner.apply_settings(3, true, UpdateSource::Github, now));
+        assert!(inner.apply_settings(3, true, UpdateSource::Github, None, now));
         assert!(!inner.automatic.is_paused("2.0.0"));
         inner.begin_download(false, now).unwrap();
         assert!(!inner.download_manual);
@@ -266,7 +266,7 @@ fn explicit_download_waits_for_the_check_and_cannot_be_consumed_as_automatic_wor
     assert!(inner.pending_manual);
     assert!(matches!(inner.state(), UpdateState::Checking));
 
-    assert!(inner.apply_settings(2, false, UpdateSource::Github, now));
+    assert!(inner.apply_settings(2, false, UpdateSource::Github, None, now));
     assert!(
         inner.pending_manual,
         "turning off automatic work preserves the explicit request"
@@ -277,7 +277,7 @@ fn explicit_download_waits_for_the_check_and_cannot_be_consumed_as_automatic_wor
         version: update.version.clone(),
         details: release_details(update),
     });
-    assert!(inner.apply_settings(3, true, UpdateSource::Github, now));
+    assert!(inner.apply_settings(3, true, UpdateSource::Github, None, now));
     assert!(inner.automatic.may_start("2.0.0", now));
     assert!(inner.begin_download(false, now).is_none());
     assert!(inner.pending_manual);
@@ -302,7 +302,7 @@ fn an_explicit_download_promotes_an_existing_automatic_transfer_without_restarti
     assert!(inner.download_manual);
     assert!(!inner.pending_manual);
 
-    assert!(inner.apply_settings(2, false, UpdateSource::Github, now));
+    assert!(inner.apply_settings(2, false, UpdateSource::Github, None, now));
     assert_eq!(inner.generation, generation);
     assert!(matches!(inner.state(), UpdateState::Downloading { .. }));
     assert!(inner.download_manual);
@@ -353,7 +353,7 @@ fn initial_settings_hydration_with_cnb_keeps_startup_schedule() {
         schedule: Some(CheckSchedule::new(start)),
         ..Default::default()
     };
-    assert!(inner.apply_settings(0, true, UpdateSource::Cnb, start));
+    assert!(inner.apply_settings(0, true, UpdateSource::Cnb, None, start));
     assert_eq!(inner.source, UpdateSource::Cnb);
     assert!(!inner.recheck_requested);
     assert_eq!(
@@ -373,7 +373,7 @@ fn switching_update_source_cancels_active_download_resets_retry_and_rechecks() {
     assert!(matches!(inner.state(), UpdateState::Downloading { .. }));
 
     let switch_at = start + Duration::from_secs(1);
-    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, switch_at));
+    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, None, switch_at));
     assert_eq!(inner.source, UpdateSource::Cnb);
     assert!(inner.generation > generation);
     assert!(!inner.checking);
@@ -388,7 +388,7 @@ fn switching_update_source_keeps_an_already_ready_package() {
     let mut inner = ready(false);
     let package = inner.package.clone().unwrap();
     let generation = inner.generation;
-    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, Instant::now()));
+    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, None, Instant::now()));
     assert_eq!(inner.source, UpdateSource::Cnb);
     assert_eq!(inner.generation, generation);
     assert!(!inner.recheck_requested);
@@ -408,7 +408,7 @@ fn switching_update_source_during_inflight_check_aborts_check_and_avoids_spuriou
     inner.check_cancel = Some(tx);
 
     let switch_at = start + Duration::from_secs(1);
-    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, switch_at));
+    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, None, switch_at));
     assert!(
         rx.try_recv().is_ok(),
         "in-flight check must be cancelled immediately"
@@ -429,7 +429,13 @@ fn switching_update_source_during_install_failure_retry_preserves_install_failur
     let (_, generation, _) = inner.begin_download(true, start).unwrap();
     assert!(matches!(inner.state(), UpdateState::Downloading { .. }));
 
-    assert!(inner.apply_settings(2, true, UpdateSource::Cnb, start + Duration::from_secs(1)));
+    assert!(inner.apply_settings(
+        2,
+        true,
+        UpdateSource::Cnb,
+        None,
+        start + Duration::from_secs(1)
+    ));
     assert!(inner.generation > generation);
     assert!(inner.update.is_some());
     assert!(!inner.recheck_requested);
@@ -464,4 +470,22 @@ async fn stall_timeout_completes_while_progress_arrives_and_aborts_when_idle() {
     let stalled = std::future::pending::<Result<&str, &str>>();
     let result = await_with_stall_timeout(stalled, stalled_rx, Duration::from_millis(30)).await;
     assert_eq!(result, None);
+}
+
+#[test]
+fn ignoring_a_version_clears_notice_and_resumes_when_removed() {
+    let now = Instant::now();
+    let mut inner = available();
+    assert!(inner.apply_settings(2, true, UpdateSource::Github, Some("2.0.0".into()), now));
+    assert!(matches!(inner.state(), UpdateState::Idle));
+    assert!(inner.update.is_none());
+    assert!(inner.package.is_none());
+    assert!(!inner.automatic.may_start("2.0.0", now));
+
+    let mut resumed = available();
+    assert!(resumed.apply_settings(2, true, UpdateSource::Github, Some("2.0.0".into()), now));
+    assert!(!resumed.automatic.may_start("2.0.0", now));
+    assert!(resumed.apply_settings(3, true, UpdateSource::Github, None, now));
+    assert!(resumed.automatic.may_start("2.0.0", now));
+    assert!(resumed.recheck_requested);
 }

@@ -21,6 +21,7 @@ afterEach(() => {
   localStorage.clear()
   root().className = ''
   root().removeAttribute('style')
+  root().removeAttribute('data-theme-palette')
 })
 
 describe('font families', () => {
@@ -84,6 +85,22 @@ describe('applyAppearance', () => {
     expect(root().style.fontSize).toBe('')
   })
 
+  it('applies and clears the curated theme palette', () => {
+    applyAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'nord' })
+    expect(root().getAttribute('data-theme-palette')).toBe('nord')
+    applyAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'pine' })
+    expect(root().getAttribute('data-theme-palette')).toBe('pine')
+    applyAppearance(DEFAULT_APPEARANCE)
+    expect(root().hasAttribute('data-theme-palette')).toBe(false)
+  })
+
+  it('keeps a cached palette across first-paint reads and rejects unknown values', () => {
+    cacheAppearance({ ...DEFAULT_APPEARANCE, themePalette: 'nord' })
+    expect(cachedAppearance().themePalette).toBe('nord')
+    localStorage.setItem('mailx.appearance', JSON.stringify({ themePalette: 'unknown' }))
+    expect(cachedAppearance().themePalette).toBe('default')
+  })
+
   it('picks readable text for light and dark accents', () => {
     expect(accentForeground('#1d4ed8')).toBe('#ffffff')
     expect(accentForeground('#fde047')).toBe('#171717')
@@ -109,7 +126,7 @@ describe('applyAppearance', () => {
 
 describe('first-paint cache', () => {
   it('round-trips, migrates legacy fontSize presets, and tolerates corrupt or out-of-range data', () => {
-    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const }
+    const appearance = { ...DEFAULT_APPEARANCE, theme: 'light' as const, themePalette: 'dracula' as const, interfaceFont: 'Georgia', interfaceFontSize: 18, mailFontSize: 15, attachmentPosition: 'top' as const, listDividers: true, threadExpand: 'unreadAndLatest' as const, groupByDate: false, weekStartsOn: 'sunday' as const }
     cacheAppearance(appearance)
     expect(cachedAppearance()).toEqual(appearance)
 

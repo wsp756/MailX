@@ -826,6 +826,7 @@ fn snapshot_serializes_as_camel_case_for_the_frontend() {
                 "mail": { "offlineWindow": "off", "autoCopyVerificationCodes": false, "trashVerificationMailAfterCopy": false, "syncWindow": "days30", "detectActionItems": true, "quickReplyBar": true, "swipeLeft": "archive", "swipeRight": "read", "autoMarkAsRead": true, "markReadOnArchiveOrDelete": false, "inboxView": "focused", "unreadCountsMainListOnly": false },
                 "appearance": {
                     "theme": "system",
+                    "themePalette": "default",
                     "accentColor": "",
                     "interfaceFont": "",
                     "mailFont": "",
@@ -2359,6 +2360,7 @@ fn saved_background_preferences_recover_independently() {
             GeneralSettings {
                 language: language.into(),
                 auto_update,
+                ignored_update_version: None,
                 update_source: UpdateSource::Github,
                 close_behavior,
                 release_ui_in_background: false,
@@ -2380,6 +2382,7 @@ fn saved_background_preferences_recover_independently() {
         general: GeneralSettings {
             language: "invalid".into(),
             auto_update: false,
+            ignored_update_version: None,
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Quit,
             release_ui_in_background: true,

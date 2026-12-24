@@ -73,6 +73,25 @@ pub enum ThemeMode {
     Dark,
 }
 
+/// A curated color palette, applied on top of the light/dark appearance mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ThemePalette {
+    /// MailX's built-in graphite palette.
+    #[default]
+    Default,
+    Pine,
+    Github,
+    Vscode,
+    Dracula,
+    Catppuccin,
+    Solarized,
+    Nord,
+    Tokyo,
+    Blue,
+    Sand,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AttachmentDisplay {
@@ -223,6 +242,7 @@ impl<'de> Deserialize<'de> for ThreadExpand {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppearanceSettings {
     pub theme: ThemeMode,
+    pub theme_palette: ThemePalette,
     /// `""` or a lowercase `#rrggbb` color.
     pub accent_color: String,
     /// `""` or comma-separated font families, tried in order.
@@ -256,6 +276,7 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            theme_palette: ThemePalette::default(),
             accent_color: String::new(),
             interface_font: String::new(),
             mail_font: String::new(),
@@ -1604,6 +1625,11 @@ pub struct GeneralSettings {
     /// Download new versions automatically and install on a normal application
     /// exit. Update checks always run; the desktop never restarts by itself.
     pub auto_update: bool,
+    /// Release version the user chose to skip. The desktop updater suppresses
+    /// notices and automatic preparation only for this exact version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ignored_update_version: Option<String>,
     /// Preferred host for desktop update checks and downloads (`github` by
     /// default, or `cnb` mirror); the other source acts as fallback.
     pub update_source: UpdateSource,
@@ -1858,6 +1884,7 @@ impl Default for GeneralSettings {
         Self {
             language: "system".into(),
             auto_update: true,
+            ignored_update_version: None,
             update_source: UpdateSource::Github,
             close_behavior: CloseBehavior::Ask,
             release_ui_in_background: false,
@@ -1882,6 +1909,15 @@ fn normalize_download_directory(value: Option<String>) -> Option<String> {
         return None;
     }
     Some(path)
+}
+
+fn normalize_ignored_update_version(value: Option<String>) -> Option<String> {
+    let version = value?;
+    let version = version.trim();
+    if version.is_empty() || version.len() > 64 || version.contains('\0') {
+        return None;
+    }
+    Some(version.to_owned())
 }
 
 fn valid_language(value: &str) -> bool {
@@ -2069,7 +2105,12 @@ impl AppSettings {
             ..self.compose
         };
         Ok(Self {
-            general: self.general,
+            general: GeneralSettings {
+                ignored_update_version: normalize_ignored_update_version(
+                    self.general.ignored_update_version,
+                ),
+                ..self.general
+            },
             network: self.network.normalized()?,
             mail: self.mail,
             security: self.security.normalized()?,
@@ -2145,6 +2186,9 @@ impl AppSettings {
                     download_directory: normalize_download_directory(
                         self.general.download_directory,
                     ),
+                    ignored_update_version: normalize_ignored_update_version(
+                        self.general.ignored_update_version,
+                    ),
                     ..self.general
                 }
             } else {
@@ -2152,6 +2196,9 @@ impl AppSettings {
                     language: GeneralSettings::default().language,
                     download_directory: normalize_download_directory(
                         self.general.download_directory,
+                    ),
+                    ignored_update_version: normalize_ignored_update_version(
+                        self.general.ignored_update_version,
                     ),
                     ..self.general
                 }
@@ -2875,6 +2922,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 {
                     appearance.remove(key);
                 }
+            }
+            if appearance
+                .get("themePalette")
+                .is_some_and(|v| serde_json::from_value::<ThemePalette>(v.clone()).is_err())
+            {
+                appearance.remove("themePalette");
             }
             if appearance
                 .get("attachmentDisplay")

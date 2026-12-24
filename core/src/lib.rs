@@ -189,7 +189,8 @@ pub use settings::{
     NotificationScope, NotificationSettings, NotificationSound, NowArrangement, NowSettings,
     OfflineWindow, PreviewLines, ProfilesSettings, ProfilesSettingsPatch, ReadingMode,
     RemoteImagePolicy, SecuritySettings, ServiceRoute, SettingsChanged, SettingsPatch,
-    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThreadExpand,
+    SettingsSnapshot, SettingsStore, StartupView, SwipeAction, SyncWindow, ThemeMode, ThemePalette,
+    ThreadExpand,
     ThreadOrder, TranslationComparisonLayout, TranslationComparisonStyle, TranslationProviderId,
     TranslationSettings, UpdateSource, WeekStartsOn, mail_body_css,
 };

@@ -96,6 +96,27 @@ export function AutoUpdateRow({ client }: { client: MailxClient }) {
   )
 }
 
+/** Shows the version the user asked MailX to stop reminding about. */
+export function IgnoredUpdateRow({ client }: { client: MailxClient }) {
+  useTranslation()
+  const settings = useSettings(client)
+  const update = useUpdateGeneral(client)
+  const ignored = settings.data?.settings.general.ignoredUpdateVersion
+  return (
+    <SettingsRow
+      label={t('updater:ignoredVersion')}
+      description={ignored ? t('updater:ignoredVersionDescription', { version: ignored }) : t('updater:ignoredVersionNone')}
+    >
+      {ignored && (
+        <Button variant="outline" size="sm" disabled={!settings.data || update.isPending}
+          onClick={() => update.mutate({ ignoredUpdateVersion: undefined })}>
+          {t('updater:resumeReminders')}
+        </Button>
+      )}
+    </SettingsRow>
+  )
+}
+
 /** Preferred mirror for update checks and package downloads; stays enabled for notify-only builds. */
 export function UpdateSourceRow({ client }: { client: MailxClient }) {
   useTranslation()

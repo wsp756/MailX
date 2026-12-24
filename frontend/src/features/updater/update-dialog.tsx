@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatSize } from '@/features/mail/format'
+import { useUpdateGeneral } from '@/features/settings/settings-queries'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
 import { failureText, releaseDate, releaseUrl, restartBlockedText, retry as retryUpdate } from './details'
@@ -36,6 +37,7 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
 }) {
   const { i18n } = useTranslation()
   const [restartRefusal, setRestartRefusal] = useState<string | null>(null)
+  const updateGeneral = useUpdateGeneral(client)
   const version = updateVersion(snapshot)
   if (!version) return null
   const percent = downloadPercent(snapshot)
@@ -102,14 +104,28 @@ export function UpdateDialog({ client, snapshot, open, onOpenChange }: {
           </div>
         )}
         <DialogFooter className="flex-row items-center justify-between gap-2 border-t px-5 py-3">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-2 text-muted-foreground hover:text-foreground"
-            onClick={() => openLink(releaseUrl(version))}
-          >
-            {t('updater:viewOnGitHub')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="-ml-2 text-muted-foreground hover:text-foreground"
+              onClick={() => openLink(releaseUrl(version))}
+            >
+              {t('updater:viewOnGitHub')}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={updateGeneral.isPending}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                updateGeneral.mutate({ ignoredUpdateVersion: version })
+                handleOpenChange(false)
+              }}
+            >
+              {t('updater:ignoreThisVersion')}
+            </Button>
+          </div>
           <div className="ml-auto flex items-center gap-2">
             <Actions
               client={client}

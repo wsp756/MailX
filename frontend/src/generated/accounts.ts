@@ -1270,6 +1270,8 @@ export type SyncWindow = "days30" | "days90" | "year1" | "all";
 
 export type ThemeMode = "system" | "light" | "dark";
 
+export type ThemePalette = "default" | "pine" | "github" | "vscode" | "dracula" | "catppuccin" | "solarized" | "nord" | "tokyo" | "blue" | "sand";
+
 export type MailTheme = "follow" | "light";
 
 export type WeekStartsOn = "sunday" | "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday";
@@ -1278,7 +1280,7 @@ export type ThreadOrder = "oldestFirst" | "newestFirst";
 
 export type ThreadExpand = "all" | "unreadAndLatest";
 
-export type AppearanceSettings = { theme: ThemeMode,
+export type AppearanceSettings = { theme: ThemeMode, themePalette: ThemePalette,
 /**
  * `""` or a lowercase `#rrggbb` color.
  */
@@ -1530,7 +1532,7 @@ export type GeneralSettings = { language: LanguagePreference,
  * Download new versions automatically and install on a normal application
  * exit. Update checks always run; the desktop never restarts by itself.
  */
-autoUpdate: boolean,
+autoUpdate: boolean, ignoredUpdateVersion?: string,
 /**
  * Preferred host for desktop update checks and downloads (`github` by
  * default, or `cnb` mirror); the other source acts as fallback.
