@@ -193,6 +193,7 @@
     "allow-assistant-email-summary",
     "allow-assistant-clear-email-summaries",
     "allow-assistant-email-action-items",
+    "allow-mail-format-action-item-text",
     "allow-mail-get-calendar-items",
     "allow-mail-list-document-actions",
     "allow-mail-set-action-item-status",

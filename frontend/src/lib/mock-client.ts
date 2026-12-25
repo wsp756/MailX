@@ -3,6 +3,8 @@ import { normalizeSidebarSettings } from '@/features/mail/sidebar-layout'
 import { resolveEffectiveSignatureId } from '@/features/settings/signature-defaults'
 import { createMockOpenPgp } from './mock-openpgp'
 import { matchNameRange } from './pinyin-match'
+import { writeClipboardText } from './clipboard'
+import { randomUuid } from './uuid'
 import type {
   AiCatalogProvider,
   AiConnectionState,
@@ -298,7 +300,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           ['appearance', 'security', 'layout', 'notifications', 'compose'].every((key) =>
             typeof value.settings[key as keyof typeof value.settings] === 'object')) {
         // Like the core, fields a stored copy lacks (saved by an older preview) take their defaults.
-        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', pop3PollIntervalSeconds: typeof value.settings.mail?.pop3PollIntervalSeconds === 'number' && Number.isFinite(value.settings.mail.pop3PollIntervalSeconds) ? Math.max(15, Math.min(3600, Math.round(value.settings.mail.pop3PollIntervalSeconds))) : 60, detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
+        settings = { ...value, settings: { ...value.settings, network: value.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(value.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(value.settings.mail?.offlineWindow as never) ? value.settings.mail!.offlineWindow : ((value.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: value.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: value.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: value.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: value.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(value.settings.mail?.syncInterval as never) ? value.settings.mail!.syncInterval : 'minute1', pop3PollIntervalSeconds: typeof value.settings.mail?.pop3PollIntervalSeconds === 'number' && Number.isFinite(value.settings.mail.pop3PollIntervalSeconds) ? Math.max(15, Math.min(3600, Math.round(value.settings.mail.pop3PollIntervalSeconds))) : 60, detectActionItems: value.settings.mail?.detectActionItems !== false, quickReplyBar: value.settings.mail?.quickReplyBar !== false, swipeLeft: value.settings.mail?.swipeLeft ?? 'archive', swipeRight: value.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: value.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: value.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: value.settings.mail?.inboxView === 'simple' || value.settings.mail?.inboxView === 'focused' ? value.settings.mail.inboxView : ((value.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: value.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: value.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...value.settings.notifications, scope: value.settings.notifications?.scope ?? (value.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, translation: value.settings.translation ?? settings.settings.translation,
           assistant: { ...settings.settings.assistant, ...value.settings.assistant },
           appearance: {
             ...DEFAULT_APPEARANCE,
@@ -663,7 +665,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const placeTemplateFiles = (draft: Draft, template: Template | null) => {
     draft.attachments = [
       ...draft.attachments.filter((item) => !item.fromTemplate),
-      ...(template?.attachments ?? []).map((file) => ({ id: crypto.randomUUID(), fileName: file.fileName, mediaType: file.mediaType, size: file.size, origin: 'user' as const, inline: false, contentId: null, fromTemplate: true })),
+      ...(template?.attachments ?? []).map((file) => ({ id: randomUuid(), fileName: file.fileName, mediaType: file.mediaType, size: file.size, origin: 'user' as const, inline: false, contentId: null, fromTemplate: true })),
     ]
   }
   const draftsByMutation = new Map<string, string>()
@@ -740,12 +742,12 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     async draftToSend() {
       const draft = await client.createDraft({
         accountId: null, to: [{ name: 'Alex Chen', address: 'alex@example.test' }], cc: [], bcc: [],
-        subject: 'Meeting notes', bodyHtml: '<p>Here are the notes from today.</p>', clientMutationId: crypto.randomUUID(),
+        subject: 'Meeting notes', bodyHtml: '<p>Here are the notes from today.</p>', clientMutationId: randomUuid(),
       })
       const account = accounts.find((row) => row.id === draft.accountId) ?? accounts[0]
       return { draft, accountName: account.displayName, accountAddress: account.emailAddress }
     },
-    send: (draft) => client.queueSend({ draftId: draft.id, expectedRevision: draft.revision, clientMutationId: crypto.randomUUID() }),
+    send: (draft) => client.queueSend({ draftId: draft.id, expectedRevision: draft.revision, clientMutationId: randomUuid() }),
     email(id) {
       const found = emails.find((row) => row.summary.id === id)
       return found ? { subject: found.summary.subject, sender: found.summary.from.name || found.summary.from.address } : null
@@ -913,7 +915,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     const total = draft.attachments.reduce((sum, a) => sum + a.size, 0)
     if (draft.attachments.length >= 20) throw new MailxClientError({ code: 'tooManyAttachments', message: '附件最多 20 个。', field: null })
     if (total + size > MOCK_ATTACHMENT_LIMIT) throw new MailxClientError({ code: 'attachmentTooLarge', message: '附件总大小超过 20 MB。', field: null })
-    draft.attachments.push({ id: crypto.randomUUID(), fileName, mediaType, size, origin: 'user', inline: false, contentId: null, fromTemplate: false })
+    draft.attachments.push({ id: randomUuid(), fileName, mediaType, size, origin: 'user', inline: false, contentId: null, fromTemplate: false })
     return touchDraft(draft)
   }
 
@@ -922,7 +924,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   const MOCK_PIXEL = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='), (c) => c.charCodeAt(0))
   function addMockInline(draft: Draft, fileName: string, bytes: Uint8Array) {
     const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
-    const image: InlineImage = { attachmentId: crypto.randomUUID(), contentId: `${hex}@example.com`, fileName }
+    const image: InlineImage = { attachmentId: randomUuid(), contentId: `${hex}@example.com`, fileName }
     draft.attachments.push({ id: image.attachmentId, fileName, mediaType: 'image/png', size: bytes.byteLength, origin: 'user', inline: true, contentId: image.contentId, fromTemplate: false })
     inlineBytes.set(image.attachmentId, bytes)
     return image
@@ -962,7 +964,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
   }
   function newDraft(draft: Omit<Draft, 'id' | 'createdAt' | 'updatedAt' | 'revision' | 'attachments' | 'templateId' | 'untouchedFingerprint' | 'senderAddress' | 'sourceSubject' | 'threadDetached'> & Partial<Pick<Draft, 'templateId' | 'untouchedFingerprint' | 'senderAddress' | 'sourceSubject' | 'threadDetached'>>, signature?: Signature | null) {
     const now = new Date().toISOString()
-    const created: Draft = { templateId: null, untouchedFingerprint: null, senderAddress: null, threadDetached: false, ...draft, id: crypto.randomUUID(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
+    const created: Draft = { templateId: null, untouchedFingerprint: null, senderAddress: null, threadDetached: false, ...draft, id: randomUuid(), createdAt: now, updatedAt: now, revision: 1, attachments: [] }
     if (signature?.images.length) {
       const html = document.createElement('template')
       html.innerHTML = created.bodyHtml
@@ -1108,7 +1110,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       touchedFolders.add(email.summary.folderId)
     }
     for (const folderId of touchedFolders) recomputeInboxSnoozeCounts(folderId)
-    const undoToken = changed.length > 0 ? crypto.randomUUID() : null
+    const undoToken = changed.length > 0 ? randomUuid() : null
     if (undoToken) {
       if (snoozeReceipts.size >= 100) snoozeReceipts.delete(snoozeReceipts.keys().next().value!)
       snoozeReceipts.set(undoToken, { entries: snapshots, expires: Date.now() + 10 * 60 * 1000 })
@@ -1162,7 +1164,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         folder.unreadCount = Math.max(0, folder.unreadCount - sign)
       }
     }
-    const undoToken = changed.length > 0 && !undo ? crypto.randomUUID() : null
+    const undoToken = changed.length > 0 && !undo ? randomUuid() : null
     if (undoToken) {
       if (archiveReceipts.size >= 100) archiveReceipts.delete(archiveReceipts.keys().next().value!)
       archiveReceipts.set(undoToken, { emailIds: changed.map((email) => email.summary.id), before: !archived, expires: Date.now() + 10 * 60 * 1000 })
@@ -1640,7 +1642,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         if (secret.action !== 'replace' || !secret.value) throw new MailxClientError({ code: 'validation', message: '', field })
       }
       const verified = { status: 'verified' as const, stage: 'complete' as const, code: null }
-      return { verificationId: crypto.randomUUID(), imap: { ...verified }, smtp: { ...verified }, ...('ews' in connection ? { ews: { ...verified } } : {}) }
+      return { verificationId: randomUuid(), imap: { ...verified }, smtp: { ...verified }, ...('ews' in connection ? { ews: { ...verified } } : {}) }
     },
     async openProviderHelp(providerId) {
       const url = PROVIDER_HELP_URLS.get(providerId)
@@ -1648,7 +1650,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       window.open(url, '_blank', 'noopener,noreferrer')
     },
     async createAccount({ config }) {
-      const account = accountFromConfig(crypto.randomUUID(), 1, config)
+      const account = accountFromConfig(randomUuid(), 1, config)
       accounts.push(account)
       folders.push(...buildFolders(account.id, emails, dataset.customFolders))
       return structuredClone(account)
@@ -1709,7 +1711,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (session.mailbox === null) throw new MailxClientError({ code: 'oauthMailboxRefused', message: '', field: null })
       const displayName = profile.displayName.trim()
       if (!displayName) throw new MailxClientError({ code: 'validation', message: '', field: 'displayName' })
-      const account = oauthAccountFromSession(crypto.randomUUID(), session, { ...profile, displayName })
+      const account = oauthAccountFromSession(randomUuid(), session, { ...profile, displayName })
       accounts.push(account)
       folders.push(...buildFolders(account.id, emails, dataset.customFolders))
       oauthSessions.cancel(sessionId)
@@ -1847,7 +1849,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'folderAlreadyExists', message: '同一位置已有同名文件夹。', field: null })
       }
       const folder: Folder = {
-        id: `remote-${crypto.randomUUID()}`, accountId, parentId, name: clean, role: 'other', origin: 'remote',
+        id: `remote-${randomUuid()}`, accountId, parentId, name: clean, role: 'other', origin: 'remote',
         selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
       }
       folders.push(folder)
@@ -2224,7 +2226,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         throw new MailxClientError({ code: 'validation', message: '同一位置已有同名文件夹。', field: null })
       }
       const folder: Folder = {
-        id: `local-${crypto.randomUUID()}`, accountId: account.id, parentId, name: clean, role: 'other', origin: 'local',
+        id: `local-${randomUuid()}`, accountId: account.id, parentId, name: clean, role: 'other', origin: 'local',
         selectable: true, countsKnown: true, unreadCount: 0, totalCount: 0, archivedCount: 0, archivedUnreadCount: 0,
       }
       folders.push(folder)
@@ -2282,7 +2284,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       for (const source of sources as EmailDetail[]) {
         const copy = structuredClone(source)
         copy.summary = {
-          ...copy.summary, id: crypto.randomUUID(), accountId: target.accountId, folderId: target.id,
+          ...copy.summary, id: randomUuid(), accountId: target.accountId, folderId: target.id,
           localOnly: true, archived: false,
         }
         emails.push(copy)
@@ -2321,7 +2323,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         const copy = structuredClone(email)
         copy.summary = {
           ...copy.summary,
-          id: crypto.randomUUID(),
+          id: randomUuid(),
           accountId: target.accountId,
           folderId: target.id,
           localOnly: true,
@@ -3351,7 +3353,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       const timestamp = new Date().toISOString()
       const sortOrder = mailTags.reduce((max, tag) => Math.max(max, tag.sortOrder), -1) + 1
-      const created = { id: crypto.randomUUID(), name, color, sortOrder, createdAt: timestamp, updatedAt: timestamp }
+      const created = { id: randomUuid(), name, color, sortOrder, createdAt: timestamp, updatedAt: timestamp }
       mailTags.push(created)
       emitTagChange()
       return { ...created, unreadCount: 0, totalCount: 0 }
@@ -3422,7 +3424,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       }
       const timestamp = new Date().toISOString()
       const created: PlannerItem = {
-        id: crypto.randomUUID(),
+        id: randomUuid(),
         kind: request.kind as PlannerKind,
         title,
         startAt: request.startAt ?? null,
@@ -3492,7 +3494,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         return structuredClone(existing)
       }
       const created: MailRule = {
-        id: request.id ?? crypto.randomUUID(),
+        id: request.id ?? randomUuid(),
         name,
         enabled: request.enabled,
         direction: request.direction,
@@ -3710,7 +3712,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         }
       }
       for (const { email } of plans) emails.splice(emails.indexOf(email), 1)
-      const batchId = crypto.randomUUID()
+      const batchId = randomUuid()
       const timer = setTimeout(() => {
         pendingDeletions.delete(batchId)
         for (const { email, trash } of plans) {
@@ -3733,13 +3735,18 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!email || !verificationCodes.has(emailId) || recognitionId !== `mock-code:${emailId}`) throw notFound()
       // Browser demonstration only: this acknowledges the synthetic copy without
       // reading or writing the visitor's real clipboard.
-      const base = { emailId, accountId: email.summary.accountId }
-      if (!settings.settings.mail.trashVerificationMailAfterCopy) return { ...base, cleanup: 'disabled', deletion: null }
       const source = folders.find((folder) => folder.id === email.summary.folderId)
+      let markedRead = false
+      if (settings.settings.mail.markVerificationMailReadAfterCopy && !email.summary.localOnly && !email.summary.isRead) {
+        applyFlag(email.summary.id, 'read', true)
+        markedRead = true
+      }
+      const base = { emailId, accountId: email.summary.accountId, markedRead }
+      if (!settings.settings.mail.trashVerificationMailAfterCopy) return { ...base, cleanup: 'disabled', deletion: null }
       const trash = source?.role === 'trash' ? undefined : folders.find((folder) => folder.accountId === email.summary.accountId && folder.role === 'trash' && folder.selectable)
       if (!trash) return { ...base, cleanup: 'unavailable', deletion: null }
       emails.splice(emails.indexOf(email), 1)
-      const batchId = crypto.randomUUID()
+      const batchId = randomUuid()
       verificationDeletions.add(batchId)
       const timer = setTimeout(() => {
         pendingDeletions.delete(batchId)
@@ -3784,7 +3791,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         if (email.summary.accountId !== target.accountId) throw new MailxClientError({ code: 'validation', message: '只能移动同一账号的邮件。', field: null })
         return email
       })
-      const batchId = crypto.randomUUID()
+      const batchId = randomUuid()
       const moved = picked.map((email) => ({ email, source: email.summary.folderId }))
       for (const { email } of moved) {
         email.summary.folderId = targetFolderId
@@ -4005,9 +4012,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
     }),
     copyBodyImageUrl: async () => undefined,
     copyText: async (text) => {
-      if (globalThis.navigator?.clipboard?.writeText) {
-        await globalThis.navigator.clipboard.writeText(text)
-      }
+      await writeClipboardText(text)
     },
     revealSavedAttachment: async () => undefined,
     clearImageCache: async () => undefined,
@@ -4091,7 +4096,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       if (!request.name.trim() || !/^https?:\/\/[^/\s]+/.test(request.baseUrl)) throw new MailxClientError({ code: 'validation', message: '配置参数无效。', field: 'baseUrl' })
       if (request.id !== null && !aiConnections.some((connection) => connection.id === request.id)) throw aiFailure('aiNotConfigured')
       if (request.verify) { await aiDelay(); aiCheckKey(request.id, request.apiKey) }
-      const id = request.id ?? crypto.randomUUID()
+      const id = request.id ?? randomUuid()
       const existing = aiConnections.find((connection) => connection.id === id)
       const headerNames = request.headers !== undefined ? request.headers.map((entry) => entry.name.trim()).filter(Boolean) : existing?.headerNames ?? []
       const saved = {
@@ -4214,17 +4219,17 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       ? { mimeType: 'image/svg+xml', data: btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2 22 20H2z"/></svg>') } : null,
     prepareBody: async (emailId, _images, translation) => {
       if (translation !== undefined && !translations.has(translationKey(emailId, translation))) throw notFound()
-      return { documentToken: crypto.randomUUID() }
+      return { documentToken: randomUuid() }
     },
     prepareDraftBody: async (draftId, expectedRevision) => {
       const draft = requireDraft(draftId)
       if (draft.revision !== expectedRevision) throw new MailxClientError({ code: 'conflict', message: '草稿已被修改，请重新加载后重试。', field: null })
-      return { documentToken: crypto.randomUUID() }
+      return { documentToken: randomUuid() }
     },
     releaseBody: async () => undefined,
     bodyDelivered: async () => true,
     imageStatus: async () => [],
-    retryImages: async () => ({ documentToken: crypto.randomUUID() }),
+    retryImages: async () => ({ documentToken: randomUuid() }),
     bodyLinks: async (_emailId, documentToken) => ({ documentToken, links: [] }),
     requestLink: async () => { throw notFound() },
     openLink: async () => { throw notFound() },
@@ -4461,7 +4466,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
         Object.assign(existing, fields)
       } else {
         if (aliases.filter((alias) => alias.accountId === account.id).length >= 100) throw invalidIdentity('address')
-        aliases.push({ id: crypto.randomUUID(), accountId: account.id, smtp: null, isPrimary: false, isDefault: false, ...fields })
+        aliases.push({ id: randomUuid(), accountId: account.id, smtp: null, isPrimary: false, isDefault: false, ...fields })
       }
       return emitIdentities()
     },
@@ -4539,7 +4544,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const name = request.name.trim()
       if (!name) throw new MailxClientError({ code: 'validation', message: '请输入签名名称。', field: 'signature.name' })
       const nowIso = new Date().toISOString()
-      const id = request.id ?? crypto.randomUUID()
+      const id = request.id ?? randomUuid()
       const existing = request.id ? signatures.get(request.id) : undefined
       if (request.id && !existing) throw notFound()
       // Resolve the mode first: an omitted mode keeps the stored one (or starts visual), and the
@@ -4630,14 +4635,14 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return currentSignaturesState()
     },
     async addSignatureImages() {
-      const id = crypto.randomUUID()
+      const id = randomUuid()
       const contentId = `${id.replaceAll('-', '')}@signature.mailx.local`
       signatureImageBytes.set(id, MOCK_PIXEL)
       const staged: StagedSignatureImage = { id, fileName: 'signature.png', mediaType: 'image/png', size: MOCK_PIXEL.byteLength, contentId, blobHash: id }
       return [staged]
     },
     async addSignatureImageBytes(fileName, bytes) {
-      const id = crypto.randomUUID()
+      const id = randomUuid()
       const contentId = `${id.replaceAll('-', '')}@signature.mailx.local`
       signatureImageBytes.set(id, bytes)
       return { id, fileName: fileName || 'image.png', mediaType: 'image/png', size: bytes.byteLength, contentId, blobHash: id }
@@ -4665,7 +4670,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       const name = request.name.trim()
       if (!name) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
       const nowIso = new Date().toISOString()
-      const id = request.id ?? crypto.randomUUID()
+      const id = request.id ?? randomUuid()
       const existing = request.id ? templates.get(request.id) : undefined
       if (request.id && !existing) throw notFound()
       const body = mockDraftBody(request.bodyHtml)
@@ -4683,19 +4688,19 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
       return currentTemplatesState()
     },
     async addTemplateAttachments() {
-      const id = crypto.randomUUID()
+      const id = randomUuid()
       return [{ id, fileName: '周报模板.xlsx', mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', size: 48_213, blobHash: id }]
     },
     async saveTemplateFromDraft({ draftId, name, includeAttachments, includeRecipients }) {
       const draft = requireDraft(draftId)
       if (!name.trim()) throw new MailxClientError({ code: 'validation', message: '请输入模板名称。', field: 'template.name' })
-      const id = crypto.randomUUID()
+      const id = randomUuid()
       const nowIso = new Date().toISOString()
       const body = mockDraftBody(mockToTemplate(mockUserRegion(draft.bodyHtml, draft.kind)))
       const recipients = includeRecipients ? cleanTemplateRecipients(draft.to, draft.cc, draft.bcc) : { to: [], cc: [], bcc: [] }
       templates.set(id, {
         id, name: name.trim(), subject: draft.kind === 'new' ? draft.subject.trim() : '', ...recipients, bodyHtml: body.bodyHtml, bodyText: body.bodyText, images: [],
-        attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: crypto.randomUUID(), fileName, mediaType, size })) : [],
+        attachments: includeAttachments ? draft.attachments.filter((file) => !file.inline && file.origin !== 'forwarded').map(({ fileName, mediaType, size }) => ({ id: randomUuid(), fileName, mediaType, size })) : [],
         variables: mockTemplateVariables('', body.bodyHtml), createdAt: nowIso, updatedAt: nowIso,
       })
       emitTemplates()
@@ -5274,7 +5279,7 @@ export function createMockClient(options: MockClientOptions = {}): MailxClient {
           const next = JSON.parse(event.newValue) as typeof settings
           if (typeof next.revision === 'number' && next.revision > settings.revision &&
               (next.effectiveLocale === 'en' || next.effectiveLocale === 'zh-CN') && next.settings?.general) {
-            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', pop3PollIntervalSeconds: typeof next.settings.mail?.pop3PollIntervalSeconds === 'number' && Number.isFinite(next.settings.mail.pop3PollIntervalSeconds) ? Math.max(15, Math.min(3600, Math.round(next.settings.mail.pop3PollIntervalSeconds))) : 60, detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
+            settings = { ...next, settings: { ...next.settings, network: next.settings.network ?? { route: { kind: 'system' } }, profiles: mergeMockProfiles(next.settings.profiles), mail: { offlineWindow: (['off', 'days7', 'days30', 'days90', 'year1', 'all'] as const).includes(next.settings.mail?.offlineWindow as never) ? next.settings.mail!.offlineWindow : ((next.settings.mail as { prefetchInboxBodies?: unknown } | undefined)?.prefetchInboxBodies === true ? 'days30' : 'off'), autoCopyVerificationCodes: next.settings.mail?.autoCopyVerificationCodes === true, markVerificationMailReadAfterCopy: next.settings.mail?.markVerificationMailReadAfterCopy === true, trashVerificationMailAfterCopy: next.settings.mail?.trashVerificationMailAfterCopy === true, syncWindow: next.settings.mail?.syncWindow ?? 'days30', syncInterval: (['seconds30', 'minute1', 'minutes3', 'minutes5', 'minutes15', 'manual'] as const).includes(next.settings.mail?.syncInterval as never) ? next.settings.mail!.syncInterval : 'minute1', pop3PollIntervalSeconds: typeof next.settings.mail?.pop3PollIntervalSeconds === 'number' && Number.isFinite(next.settings.mail.pop3PollIntervalSeconds) ? Math.max(15, Math.min(3600, Math.round(next.settings.mail.pop3PollIntervalSeconds))) : 60, detectActionItems: next.settings.mail?.detectActionItems !== false, quickReplyBar: next.settings.mail?.quickReplyBar !== false, swipeLeft: next.settings.mail?.swipeLeft ?? 'archive', swipeRight: next.settings.mail?.swipeRight ?? 'read', autoMarkAsRead: next.settings.mail?.autoMarkAsRead !== false, markReadOnArchiveOrDelete: next.settings.mail?.markReadOnArchiveOrDelete === true, inboxView: next.settings.mail?.inboxView === 'simple' || next.settings.mail?.inboxView === 'focused' ? next.settings.mail.inboxView : ((next.settings.mail as { focusedInbox?: unknown } | undefined)?.focusedInbox === false ? 'simple' : 'focused'), unreadCountsMainListOnly: next.settings.mail?.unreadCountsMainListOnly === true, subjectChangeThreading: next.settings.mail?.subjectChangeThreading === 'split' ? 'split' : 'keep' }, notifications: { ...DEFAULT_NOTIFICATIONS, ...next.settings.notifications, scope: next.settings.notifications?.scope ?? (next.settings.notifications?.priorityOnly ? 'priorityOnly' : 'all') }, now: { ...DEFAULT_NOW, ...next.settings.now }, layout: { ...DEFAULT_LAYOUT, ...next.settings.layout, sidebar: normalizeSidebarSettings(next.settings.layout?.sidebar) } } }
             listener({ revision: settings.revision })
           }
         } catch { /* Ignore an invalid preview cache. */ }
@@ -5564,7 +5569,7 @@ function createOAuthSessions() {
   const expired = () => new MailxClientError({ code: 'oauthSessionExpired', message: '', field: null })
   return {
     begin(session: OAuthSession): OAuthSessionHandle {
-      const sessionId = crypto.randomUUID()
+      const sessionId = randomUuid()
       sessions.set(sessionId, { session, abort: () => undefined })
       return { sessionId }
     },
@@ -6334,18 +6339,18 @@ function mockContactSuggestions(
 export async function seedPreviewOutbox(client: MailxClient) {
   const make = async (to: string, subject: string, bodyText: string) => {
     const draft = await client.createDraft({
-      accountId: null, to: [{ name: null, address: to }], cc: [], bcc: [], subject, bodyHtml: mockPlainToHtml(bodyText), clientMutationId: crypto.randomUUID(),
+      accountId: null, to: [{ name: null, address: to }], cc: [], bcc: [], subject, bodyHtml: mockPlainToHtml(bodyText), clientMutationId: randomUuid(),
     })
     return draft
   }
   const preview = await client.createDraft({
-    accountId: null, to: [{ name: null, address: 'team@example.com' }], cc: [], bcc: [], subject: '周会纪要（草稿）', clientMutationId: crypto.randomUUID(),
+    accountId: null, to: [{ name: null, address: 'team@example.com' }], cc: [], bcc: [], subject: '周会纪要（草稿）', clientMutationId: randomUuid(),
     bodyHtml: '<h2>本周进展</h2><p>各位好，</p><p>本周已完成 <strong>邮件卡片优化</strong> 和 <span data-color="blue">草稿富文本预览</span>。</p><p><br></p><ul><li><p>状态点与常用操作保持紧凑</p></li><li><p>阅读时保留标题、列表和引用</p></li></ul><p><br></p><blockquote><p>下周重点：<mark data-highlight="yellow">完善阅读体验</mark></p></blockquote><p><br></p><p data-align="right"><em>林伟</em></p>',
   })
   await client.addAttachments(preview.id, preview.revision)
   for (const [to, subject] of [['fail@example.com', '报价单'], ['unknown@example.com', '合同终稿'], ['retry@example.com', '会议邀请']] as const) {
     const draft = await make(to, subject, '正文')
-    await client.queueSend({ draftId: draft.id, expectedRevision: draft.revision, clientMutationId: crypto.randomUUID() })
+    await client.queueSend({ draftId: draft.id, expectedRevision: draft.revision, clientMutationId: randomUuid() })
   }
 }
 
@@ -6417,7 +6422,7 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
     },
     queue(input: QueueInput) {
       const now = new Date()
-      const id = crypto.randomUUID()
+      const id = randomUuid()
       const scheduledAt = input.scheduledAt ? new Date(input.scheduledAt).toISOString() : null
       const delayMs = scheduledAt ? Math.max(0, Date.parse(scheduledAt) - now.getTime()) : input.undoMs
       const item: OutboxItem = {
@@ -6525,7 +6530,7 @@ function createMockOutbox(stepMs: number, senderIssue: (item: OutboxItem) => str
       }
       item.resolution = 'resent'
       const next = api.queue({
-        clientMutationId: crypto.randomUUID(), draftId: item.draftId ?? '', accountId: item.accountId, senderEmailAddress: item.senderEmailAddress, subject: item.subject,
+        clientMutationId: randomUuid(), draftId: item.draftId ?? '', accountId: item.accountId, senderEmailAddress: item.senderEmailAddress, subject: item.subject,
         recipients: item.recipients, recipientCount: item.recipientCount, fromWildcard: wildcardItems.has(item.id), undoMs: 0, simulate: { kind: 'accept' },
         copyFolder: copyFolders.get(id),
       })

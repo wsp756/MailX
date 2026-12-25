@@ -8,6 +8,7 @@ import { AutoUpdateRow, IgnoredUpdateRow, InstalledReleaseNotesButton, UpdateSou
 import { appLogoUrl, cachedAppearance } from '@/lib/appearance'
 import { supports } from '@/lib/host'
 import type { MailxClient } from '@/lib/mailx-client'
+import { writeClipboardText } from '@/lib/clipboard'
 import { SETTINGS_CARD_CLASS, SettingsPage } from './settings-layout'
 import { useSettings } from './settings-queries'
 
@@ -130,8 +131,8 @@ function ProjectLink({ client, link, externalId }: {
   const copyLink = async () => {
     setCopyState('copying')
     try {
-      await navigator.clipboard.writeText(link.url)
-      setCopyState('copied')
+      if (await writeClipboardText(link.url)) setCopyState('copied')
+      else setCopyState('failed')
     } catch {
       setCopyState('failed')
     }
