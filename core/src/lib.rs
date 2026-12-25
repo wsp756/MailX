@@ -66,7 +66,7 @@ pub use app::{
     OpenPgpBodyBinding, OpenedAttachmentStore, OverviewActionItem, OverviewActivity, OverviewCode,
     OverviewContact, OverviewSender, OverviewSnoozes, ProtocolVerification, REGULAR_RETENTION_DAYS,
     RecentAttachment, RemoteImageStatus, RemoveAiModel, SaveAiConnection, SaveAiModel,
-    SavedAiConnection, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
+    SavedAiConnection, SetAsideOutcome, SnoozeOutcome, StageRequest, StagedCopy, TodayActivity,
     TranslationCacheStats, TranslationInfo, TranslationKeyState, TranslationProxyPasswordState,
     TranslationStatus, TranslationTest, VerificationCodeCleanup, VerificationCodeCopyOutcome,
     VerificationCodeCopyPolicy, VerificationCodeState, VerificationCodeStatus,
@@ -89,8 +89,8 @@ pub use assistant::{
     ConversationsChanged, TurnState,
 };
 pub use contacts::{
-    AiContactSignatureResult, CollectedContact, Contact, ContactEmail, ContactEmailInput,
-    ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
+    AiContactSignatureResult, CollectedContact, CollectedContactSort, Contact, ContactEmail,
+    ContactEmailInput, ContactGroup, ContactInteractionStats, ContactSource, ContextParticipant,
     ContextParticipantRole, CorrespondentAttachment, CorrespondentAttachmentsPage, CsvExportResult,
     CsvImportResult, EmailContextSnapshot, ExtractedContactProfile, LOCAL_DEFAULT_BOOK_ID,
     MAX_CONTACT_DISPLAY_NAME_CHARS, MAX_CONTACT_EMAIL_LABEL_CHARS, MAX_CONTACT_EMAILS,
@@ -140,7 +140,7 @@ pub use error::{ApiFailure, ApiResult, ApiSuccess, AppError, ErrorCode};
 pub use events::{
     BodyDownloadProgress, CoreEvent, EmailPreviewItem, EmailPreviews, EventSink, Events,
     MailChangeSource, MailStateChangeKind, MailStateChanged, NewMail, NewMailMessage,
-    PlannerChanged, PlannerReminderDue, SentCopiesChanged, SnoozeDue, SnoozeDueItem,
+    PlannerChanged, PlannerReminderDue, RemindersDue, SentCopiesChanged, SnoozeDue, SnoozeDueItem,
 };
 pub use fonts::SystemFont;
 pub use identities::{

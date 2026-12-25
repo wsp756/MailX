@@ -16,6 +16,7 @@ export function useMailStateChanges(client: MailxClient) {
     void queryClient.invalidateQueries({ queryKey: tagKeys.all })
     void queryClient.invalidateQueries({ queryKey: mailKeys.conversations() })
     void queryClient.invalidateQueries({ queryKey: mailKeys.overviews() })
+    void queryClient.invalidateQueries({ queryKey: mailKeys.reminders() })
     // A shared Message-ID can affect more rows than fit in the event's ID
     // sample; always refresh cached details as well as lists and counts.
     void queryClient.invalidateQueries({
@@ -34,22 +35,38 @@ export function useMailStateChanges(client: MailxClient) {
       void queryClient.invalidateQueries({ queryKey: contactKeys.senderRules() })
     }
 
-    // UI actions already show their own notice. Only actual agent archive
+    // UI actions already show their own notice. Only actual agent archive / set-aside
     // changes need another explanation for messages leaving the current list.
-    if (change.source === 'user' || change.changedCount === 0
-      || (change.kind !== 'archive' && change.kind !== 'unarchive')) return
+    if (change.source === 'user' || change.changedCount === 0) return
     const undoToken = change.undoToken
-    toast.info(t(change.kind === 'archive' ? 'mail:agentArchived' : 'mail:agentUnarchived', {
-      source: change.source === 'mcp' ? 'MCP' : 'AI',
-      count: change.changedCount,
-    }), {
-      timeout: 9000,
-      action: undoToken ? {
-        label: t('mail:undo'),
-        onClick: () => void client.undoArchive(undoToken).catch((error: unknown) => {
-          toast.error(t('mail:undoArchiveFailed'), { description: errorText(error) })
-        }),
-      } : undefined,
-    })
+    if (change.kind === 'archive' || change.kind === 'unarchive') {
+      toast.info(t(change.kind === 'archive' ? 'mail:agentArchived' : 'mail:agentUnarchived', {
+        source: change.source === 'mcp' ? 'MCP' : 'AI',
+        count: change.changedCount,
+      }), {
+        timeout: 9000,
+        action: undoToken ? {
+          label: t('mail:undo'),
+          onClick: () => void client.undoArchive(undoToken).catch((error: unknown) => {
+            toast.error(t('mail:undoArchiveFailed'), { description: errorText(error) })
+          }),
+        } : undefined,
+      })
+      return
+    }
+    if (change.kind === 'setAside' || change.kind === 'unsetAside') {
+      toast.info(t(change.kind === 'setAside' ? 'mail:agentSetAside' : 'mail:agentUnsetAside', {
+        source: change.source === 'mcp' ? 'MCP' : 'AI',
+        count: change.changedCount,
+      }), {
+        timeout: 9000,
+        action: undoToken ? {
+          label: t('mail:undo'),
+          onClick: () => void client.undoSetAside(undoToken).catch((error: unknown) => {
+            toast.error(t('mail:undoSetAsideFailed'), { description: errorText(error) })
+          }),
+        } : undefined,
+      })
+    }
   }), [client, queryClient])
 }

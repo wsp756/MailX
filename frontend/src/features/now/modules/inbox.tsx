@@ -138,12 +138,14 @@ export const inboxModule: NowModule = {
                 >
                   <AccountBar color={account.color} className="ml-0.5 h-3 w-[2px]" />
                   <AccountAvatar
+                    accountId={account.id}
                     displayName={account.displayName}
                     color={account.color}
                     providerId={account.providerId}
                     useProviderIcon={account.useProviderIcon}
+                    icon={account.icon}
                     showColorRing={false}
-                    className="size-[16px] text-[9px]"
+                    className="size-[18px] text-[10px]"
                   />
                   <span className="truncate">{account.displayName}</span>
                   <span className={cn('shrink-0 font-semibold tabular-nums', !account.color && 'text-foreground')}>{count}</span>

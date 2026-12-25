@@ -8,6 +8,8 @@ export type SidebarItemId =
   | 'starred'
   | 'drafts'
   | 'sent'
+  | 'plannerEvent'
+  | 'plannerTask'
   | 'contacts'
   | 'archived'
   | 'junk'
@@ -33,6 +35,8 @@ export const SIDEBAR_ITEM_SPECS: readonly SidebarItemSpec[] = [
   { id: 'starred', defaultZone: 'main' },
   { id: 'drafts', defaultZone: 'main' },
   { id: 'sent', defaultZone: 'main' },
+  { id: 'plannerEvent', defaultZone: 'main' },
+  { id: 'plannerTask', defaultZone: 'main' },
   { id: 'contacts', defaultZone: 'main' },
   { id: 'archived', defaultZone: 'more' },
   { id: 'junk', defaultZone: 'more' },
@@ -50,7 +54,7 @@ export const EMPTY_SIDEBAR_SETTINGS: SidebarSettings = {
 
 export const DEFAULT_RESOLVED_SIDEBAR_LAYOUT: ResolvedSidebarLayout = {
   header: ['now', 'inbox'],
-  main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+  main: ['unread', 'starred', 'drafts', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
   more: ['archived', 'junk', 'trash'],
   hidden: [],
 }
@@ -120,7 +124,16 @@ export function resolveSidebarLayout(settings?: SidebarSettings | null): Resolve
   }
   for (const spec of SIDEBAR_ITEM_SPECS) {
     if (!seen.has(spec.id)) {
-      result[spec.defaultZone].push(spec.id)
+      const zone = result[spec.defaultZone]
+      const sentIndex = zone.indexOf('sent')
+      const eventIndex = zone.indexOf('plannerEvent')
+      if (spec.id === 'plannerTask' && eventIndex >= 0) {
+        zone.splice(eventIndex + 1, 0, spec.id)
+      } else if ((spec.id === 'plannerEvent' || spec.id === 'plannerTask') && sentIndex >= 0) {
+        zone.splice(sentIndex + 1, 0, spec.id)
+      } else {
+        zone.push(spec.id)
+      }
     }
   }
   return result
@@ -271,6 +284,7 @@ export function mailboxToSidebarItemId(mailbox: Mailbox): SidebarItemId | null {
       return null
     case 'folder':
     case 'snoozed':
+    case 'setAside':
     case 'outbox':
     case 'blocked':
     case 'tag':

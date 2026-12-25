@@ -17,7 +17,7 @@ describe('sidebar-layout', () => {
     const resolved = resolveSidebarLayout(undefined)
     expect(resolved).toEqual(DEFAULT_RESOLVED_SIDEBAR_LAYOUT)
     expect(resolved.header).toEqual(['now', 'inbox'])
-    expect(resolved.main).toEqual(['unread', 'starred', 'drafts', 'sent', 'contacts'])
+    expect(resolved.main).toEqual(['unread', 'starred', 'drafts', 'sent', 'plannerEvent', 'plannerTask', 'contacts'])
     expect(resolved.more).toEqual(['archived', 'junk', 'trash'])
     expect(resolved.hidden).toEqual([])
     expect(isDefaultSidebarLayout(resolved)).toBe(true)
@@ -26,7 +26,7 @@ describe('sidebar-layout', () => {
   it('keeps an explicitly emptied header empty while assigning unseen items to their defaults', () => {
     const resolved = resolveSidebarLayout({
       header: [],
-      main: ['inbox', 'unread', 'starred', 'drafts', 'sent', 'contacts'],
+      main: ['inbox', 'unread', 'starred', 'drafts', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
       more: ['archived', 'trash'],
       hidden: ['now'],
     })

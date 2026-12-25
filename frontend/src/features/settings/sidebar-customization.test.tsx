@@ -33,6 +33,8 @@ describe('AppearancePane sidebar customization', () => {
       'starred',
       'drafts',
       'sent',
+      'plannerEvent',
+      'plannerTask',
       'contacts',
     ])
     expect(Array.from(moreZone.querySelectorAll('[data-sidebar-item]')).map((el) => el.getAttribute('data-sidebar-item'))).toEqual([
@@ -60,7 +62,7 @@ describe('AppearancePane sidebar customization', () => {
       layout: {
         sidebar: {
           header: ['now', 'inbox', 'junk'],
-          main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+          main: ['unread', 'starred', 'drafts', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
           more: ['archived', 'trash'],
           hidden: [],
         },
@@ -73,7 +75,7 @@ describe('AppearancePane sidebar customization', () => {
       layout: {
         sidebar: {
           header: ['inbox', 'junk'],
-          main: ['unread', 'starred', 'drafts', 'sent', 'contacts'],
+          main: ['unread', 'starred', 'drafts', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
           more: ['archived', 'trash'],
           hidden: ['now'],
         },
@@ -86,7 +88,7 @@ describe('AppearancePane sidebar customization', () => {
       layout: {
         sidebar: {
           header: ['inbox', 'junk'],
-          main: ['unread', 'starred', 'sent', 'contacts'],
+          main: ['unread', 'starred', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
           more: ['archived', 'trash', 'drafts'],
           hidden: ['now'],
         },
@@ -99,7 +101,7 @@ describe('AppearancePane sidebar customization', () => {
       layout: {
         sidebar: {
           header: ['inbox', 'junk', 'unread'],
-          main: ['starred', 'sent', 'contacts'],
+          main: ['starred', 'sent', 'plannerEvent', 'plannerTask', 'contacts'],
           more: ['archived', 'trash', 'drafts'],
           hidden: ['now'],
         },

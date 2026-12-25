@@ -2,6 +2,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type {
   ActionItemExportInput,
+  AccountCustomIconData,
+  SetAccountIconRequest,
   DeleteOpenPgpKeyRequest,
   ExportOpenPgpSecretKeyRequest,
   GenerateOpenPgpKeyRequest,
@@ -102,8 +104,11 @@ import type {
   ArchiveInboxCategoryRequest,
   ArchiveOutcome,
   MailCategory,
+  SetAsideOutcome,
   SnoozeOutcome,
   SnoozeDue,
+  RemindersDue,
+  RemindersSnapshot,
   CreateAccountRequest,
   CreateDraftFromRequest,
   CreateDraftRequest,
@@ -175,6 +180,7 @@ import type {
   ContactSenderPreview,
   ContactSuggestion,
   CollectedContact,
+  CollectedContactSort,
   CorrespondentAttachmentsPage,
   CsvExportResult,
   CsvImportResult,
@@ -406,6 +412,10 @@ export interface MailxClient {
   updateConnection(request: UpdateConnectionRequest): Promise<Account>
   /** Renames or recolors the account; sync keeps running. */
   updateProfile(request: UpdateProfileRequest): Promise<Account>
+  /** Sets or clears an account's custom icon (preset, emoji, or normalized upload). */
+  setAccountIcon(request: SetAccountIconRequest): Promise<Account>
+  /** Loads normalized custom uploaded icon bytes for an account, or `null` if none. */
+  getAccountIcon(accountId: string): Promise<AccountCustomIconData | null>
   /** Replaces only the account's network route (works for OAuth2, IMAP/SMTP, POP3 and EWS). */
   updateAccountRoute(request: UpdateAccountRouteRequest): Promise<Account>
   /** Removes local data only. A sending item blocks removal; retries return the same receipt. */
@@ -571,8 +581,13 @@ export interface MailxClient {
   upsertContactGroup(request: UpsertContactGroupInput): Promise<ContactGroup>
   /** Deletes a contact group by ID. */
   deleteContactGroup(id: string): Promise<boolean>
-  /** Automatically collected correspondents not yet saved or suppressed. */
-  listCollectedContacts(options?: { query?: string; limit?: number }): Promise<CollectedContact[]>
+  /** Automatically collected correspondents (optionally including saved contacts and recent-first ranking). */
+  listCollectedContacts(options?: {
+    query?: string
+    limit?: number
+    includeSaved?: boolean
+    sort?: CollectedContactSort
+  }): Promise<CollectedContact[]>
   /** Addresses explicitly suppressed from autocomplete and collected contacts. */
   listSuppressedSuggestions(): Promise<string[]>
   /** Suppresses or restores an address in autocomplete and collected contacts. */
@@ -662,6 +677,12 @@ export interface MailxClient {
   suggestContacts(query: string, limit?: number, includeGroups?: boolean): Promise<ContactSuggestion[]>
   /** Restores only an archive operation's changes; newer changes are never overwritten. */
   undoArchive(undoToken: string): Promise<void>
+  /** Parks inbox emails locally outside the inbox without a reminder; the server is not touched. */
+  setAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Returns set-aside emails back to the inbox immediately. */
+  unsetAsideEmails(emailIds: string[], partial?: boolean): Promise<SetAsideOutcome>
+  /** Restores only a set-aside operation's changes; newer changes are never overwritten. */
+  undoSetAside(undoToken: string): Promise<void>
   /** Snoozes inbox emails locally until `snoozedUntil`; the server is not touched. */
   snoozeEmails(emailIds: string[], snoozedUntil: string, partial?: boolean): Promise<SnoozeOutcome>
   /** Cancels snooze and returns inbox emails immediately. */
@@ -670,11 +691,25 @@ export interface MailxClient {
   undoSnooze(undoToken: string): Promise<void>
   /** Dismisses the pending-reminder badge on awakened inbox emails without moving them. */
   acknowledgeSnooze(emailIds: string[]): Promise<void>
+  /** Enables or updates Watch-for-Reply tracking on sent/own-sent messages. */
+  watchReplyEmails(emailIds: string[], dueAt: string, partial?: boolean): Promise<SnoozeOutcome>
+  /** Cancels or ends Watch-for-Reply tracking on sent/own-sent messages. */
+  unwatchReplyEmails(emailIds: string[], partial?: boolean): Promise<SnoozeOutcome>
+  /** Restores only a Watch-for-Reply operation's changes. */
+  undoWatchReply(undoToken: string): Promise<void>
+  /** Lists currently due reminders and upcoming counts across the given accounts (or all). */
+  listReminders(accountIds?: string[] | null): Promise<RemindersSnapshot>
+  /** Dismisses due snooze reminders and/or ends watched reply reminders. */
+  dismissReminders(request: { reminderIds?: string[]; emailIds?: string[] }): Promise<void>
+  /** Reschedules any due or upcoming reminder by reminder id. */
+  snoozeReminder(reminderId: string, dueAt: string): Promise<void>
   setReplyDismissed(emailIds: string[], dismissed: boolean): Promise<void>
   /** Fires when one or more snoozed emails reach their reminder time. */
   onSnoozeDue(listener: (due: SnoozeDue) => void): () => void
   /** Local planner items changed by the agent, MCP or another view; refetch lists. */
   onPlannerChanged(listener: (changed: PlannerChanged) => void): () => void
+  /** Fires when one or more unified reminders (snooze, watch-for-reply, etc.) become due. */
+  onRemindersDue(listener: (due: RemindersDue) => void): () => void
   /** Committed local flag/archive changes, including those made by agents. */
   onMailStateChanged(listener: (change: MailStateChanged) => void): () => void
   /** Hears when deletions reached the server or came back (`givenBack`). */
@@ -717,7 +752,7 @@ export interface MailxClient {
   hydrateBodyImage?(request: { emailId: string; documentToken: string; source: Exclude<BodyImageSource, { kind: 'data' }> }): Promise<HydratedBodyImage>
   /** Main window. Copies a validated body image (decoded RGBA bitmap) to the OS clipboard. */
   copyBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<void>
-  /** Main window. Always prompts with the native Save As dialog to save a validated body image. */
+  /** Main window. Always prompts with the native Save As dialog to save a validated body image, or the original of an embedded one too large to show. */
   saveBodyImage?(request: { emailId: string; documentToken: string; source: BodyImageSource }): Promise<AttachmentSaveOutcome>
   /** Main window. Copies the original http(s) URL of a remote image slot strictly from local cache. */
   copyBodyImageUrl?(request: { emailId: string; documentToken: string; index: number }): Promise<void>

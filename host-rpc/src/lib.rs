@@ -218,13 +218,15 @@ pub trait HostRpcContext: Send + Sync {
 
 /// Complete list of host-agnostic domain RPC commands handled by [`dispatch`].
 pub const SHARED_RPC_COMMANDS: &[&str] = &[
-    // accounts (12)
+    // accounts (14)
     "accounts_list",
     "accounts_get",
     "accounts_create",
     "accounts_remove",
     "accounts_update_connection",
     "accounts_update_profile",
+    "accounts_set_icon",
+    "accounts_get_icon",
     "accounts_update_route",
     "accounts_verify_connection",
     "accounts_cancel_verification",
@@ -276,10 +278,19 @@ pub const SHARED_RPC_COMMANDS: &[&str] = &[
     "emails_archive_category",
     "emails_unarchive",
     "emails_undo_archive",
+    "emails_set_aside",
+    "emails_unset_aside",
+    "emails_undo_set_aside",
     "emails_snooze",
     "emails_unsnooze",
     "emails_undo_snooze",
     "emails_acknowledge_snooze",
+    "emails_watch_reply",
+    "emails_unwatch_reply",
+    "emails_undo_watch_reply",
+    "reminders_list",
+    "reminders_dismiss",
+    "reminders_snooze",
     "emails_set_reply_dismissed",
     "emails_set_flags",
     "emails_set_tags",
@@ -512,6 +523,8 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "accounts_remove"
         | "accounts_update_connection"
         | "accounts_update_profile"
+        | "accounts_set_icon"
+        | "accounts_get_icon"
         | "accounts_update_route"
         | "accounts_verify_connection"
         | "accounts_cancel_verification"
@@ -563,10 +576,19 @@ fn domain_for_command(command: &str) -> Option<RpcDomain> {
         | "emails_archive_category"
         | "emails_unarchive"
         | "emails_undo_archive"
+        | "emails_set_aside"
+        | "emails_unset_aside"
+        | "emails_undo_set_aside"
         | "emails_snooze"
         | "emails_unsnooze"
         | "emails_undo_snooze"
         | "emails_acknowledge_snooze"
+        | "emails_watch_reply"
+        | "emails_unwatch_reply"
+        | "emails_undo_watch_reply"
+        | "reminders_list"
+        | "reminders_dismiss"
+        | "reminders_snooze"
         | "emails_set_reply_dismissed"
         | "emails_set_flags"
         | "emails_set_tags"

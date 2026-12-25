@@ -58,16 +58,19 @@ describe('receiving settings', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '检查新邮件频率' })).toHaveTextContent('每 30 秒'))
   })
 
-  it('persists the dedicated POP3 polling interval', async () => {
+  it('offers the union of POP3 and standard check frequencies and persists them through syncInterval', async () => {
     const { client } = show()
-    const interval = await screen.findByRole('combobox', { name: 'POP3 轮询间隔' })
+    const interval = await screen.findByRole('combobox', { name: '检查新邮件频率' })
     await waitFor(() => expect(interval).toBeEnabled())
-    expect(interval).toHaveTextContent('1 分钟')
+    expect(interval).toHaveTextContent('每 1 分钟')
 
     await userEvent.click(interval)
-    await userEvent.click(await screen.findByRole('option', { name: '15 秒' }))
+    for (const name of ['每 15 秒', '每 30 秒', '每 2 分钟', '每 10 分钟']) {
+      expect(await screen.findByRole('option', { name })).toBeInTheDocument()
+    }
+    await userEvent.click(await screen.findByRole('option', { name: '每 15 秒' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      mail: { ...DEFAULT_MAIL_SETTINGS, pop3PollIntervalSeconds: 15 },
+      mail: { ...DEFAULT_MAIL_SETTINGS, syncInterval: 'seconds15' },
     }))
   })
 
@@ -154,7 +157,7 @@ describe('receiving settings', () => {
     const modeGroup = screen.getByRole('radiogroup', { name: '对话视图' })
     await userEvent.click(within(modeGroup).getByRole('radio', { name: '关闭' }))
     await waitFor(() => expect(collapseSwitch).toHaveAttribute('aria-disabled', 'true'))
-    await userEvent.click(within(modeGroup).getByRole('radio', { name: '仅阅读区' }))
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
     await waitFor(() => expect(collapseSwitch).not.toHaveAttribute('aria-disabled', 'true'))
 
     const posGroup = screen.getByRole('radiogroup', { name: '附件位置' })
@@ -231,12 +234,12 @@ describe('receiving settings', () => {
     const orderGroup = screen.getByRole('radiogroup', { name: '对话内的邮件顺序' })
     const expandGroup = screen.getByRole('radiogroup', { name: '默认展开邮件' })
 
-    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '仅阅读区' })).toBeChecked())
+    await waitFor(() => expect(within(modeGroup).getByRole('radio', { name: '列表和阅读区' })).toBeChecked())
     expect(within(subjectGroup).getByRole('radio', { name: '保持同一对话' })).toBeChecked()
 
-    await userEvent.click(within(modeGroup).getByRole('radio', { name: '列表和阅读区' }))
+    await userEvent.click(within(modeGroup).getByRole('radio', { name: '仅阅读区' }))
     await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
-      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'listAndReader' },
+      appearance: { ...DEFAULT_APPEARANCE, conversationMode: 'readerOnly' },
     }))
 
     await userEvent.click(within(subjectGroup).getByRole('radio', { name: '拆分为新对话' }))

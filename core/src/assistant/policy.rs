@@ -60,6 +60,7 @@ const READ_TOOLS: &[&str] = &[
 const ORGANIZE_TOOLS: &[&str] = &[
     "mail_flags",
     "mail_archive",
+    "mail_set_aside",
     "mail_tags",
     "accounts_refresh_sync",
     "planner_create",

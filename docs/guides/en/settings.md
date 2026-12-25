@@ -27,7 +27,8 @@ Under **Settings → Notifications**:
 - **POP3 polling interval**: under **Settings → Mail → Receiving**, choose how often POP3 accounts check for new mail. The default is one minute, with choices from 15 seconds to 10 minutes. A shorter interval finds mail sooner but signs in to the mail server more often; this setting affects POP3 accounts only.
 - **Inbox view and unread count scope**: under **Settings → Mail → Receiving**, choose between **Focused List** (default) and **Simple List**, and optionally turn on **Count only main-list mail in unread badges** (off by default) to exclude folded Notifications and Newsletters from sidebar Inbox unread counts and the app icon badge.
 - **Check for new mail interval**: under **Settings → Mail → Receiving**, choose the global **Check for new mail** interval (Every 30 seconds, Every 1 minute by default, Every 3 / 5 / 15 minutes, or Manual only), or override it per account under **Settings → Accounts**. While running in the background, your inbox stays on the chosen cadence for new mail and cross-device read state convergence; choosing **Manual only** turns off automatic polling and push until you refresh or open a folder.
-- **App icon badge**: shows the unified inbox unread count. Turn it off or pick which accounts count under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count. In the self-hosted Web app, you can enable browser notifications and display the unread count in the browser tab title (for example, `(3) MailX`).
+- **App icon badge**: shows the unified inbox unread count. Turn it off, pick which accounts count, or choose whether to **Include due reminders** (on by default without double-counting unread mail) under **Settings → Notifications → App icon badge**. On macOS it appears on the Dock icon and on supported Linux desktops on the launcher icon. On Windows it appears on the taskbar button ("9+" past nine), and the tray icon gets a blue dot; hover over it to see the count. In the self-hosted Web app, you can enable browser notifications and display the unread count in the browser tab title (for example, `(3) MailX`).
+- **Reminders & follow-ups**: due snoozed messages and overdue reply watches are reminders you scheduled yourself, so they bypass priority-only filters, muted accounts/senders, and foreground suppression. Under **Settings → Notifications → Reminders & follow-ups**, toggle **Send system notifications** (including startup catch-up if missed while closed; Windows native notifications also include **Snooze 1 hour** and **Got it / End watch** quick actions), **In-app top reminder banner**, and Windows **Flash tray icon**.
 - **Flash the tray icon (Windows)**: off by default. When on, the tray icon flashes when new mail arrives while MailX is in the background, and stops once you open the main window or handle those new messages from notifications (or once they are read, archived, moved out of Inbox, or deleted on another device and synced). Windows 11 hides tray icons by default; to see the dot and the flashing at a glance, turn MailX on under **Windows Settings → Personalization → Taskbar → Other system tray icons**.
 - **Notification quick actions (Windows)**: **Star**, **Mark read**, and **Archive** are enabled by default; you can also add **Delete** or uncheck any button. Buttons appear only on single new-mail notifications when **Show notification contents** is enabled (and are previewed by **Send test notification** without touching real mail). **Delete** only moves mail to Trash and never deletes permanently.
 
@@ -57,7 +58,7 @@ Under **Settings → General**:
 
 When you create or edit a signature under **Settings → Sending**, you can pick one of two editing modes:
 
-- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures.
+- **Visual**: the same simple editor you use when writing, good for text, links and ordinary pictures. A short light-blue divider is added above visual signatures by default (skipped if one is already present); you can turn this off under **Settings → Sending → Global default signatures**.
 - **HTML source**: write or paste HTML directly, good for layouts from an online signature generator or copied from another mail app. Tables and common inline styles (colors, fonts, spacing, borders and so on) are kept, so the sent message looks the way you wrote it.
 
 A few things to know about source signatures:
@@ -137,6 +138,7 @@ When you are not typing in a text box in the main window, press `?` anytime to s
 | `⌘K` (Mac) · `Ctrl+K` (Windows and Linux) | Open the command palette to search mail or switch profiles |
 | `⌘1–6` (Mac) · `Ctrl+1–6` (Windows and Linux) | Switch to the profile assigned to that number in the desktop app |
 | `E` | Archive (or move back to inbox) |
+| `P` | Set aside (or return to inbox) |
 | `V` | Move to folder |
 | `L` | Tag message |
 | `S` | Add or remove star |

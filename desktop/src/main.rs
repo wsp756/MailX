@@ -313,6 +313,20 @@ fn main() {
                             notification_accounts.clone(),
                         );
                     }
+                    mailx_core::CoreEvent::RemindersDue(due) => {
+                        badge::refresh(&handle);
+                        tray::reminders_due(&handle, due);
+                        let _ = handle.emit_to(
+                            EventTarget::webview_window(window_chrome::MAIN_WINDOW),
+                            event.wire_name(),
+                            due,
+                        );
+                        notifications::reminders_due(
+                            &handle,
+                            due.clone(),
+                            notification_accounts.clone(),
+                        );
+                    }
                     // Run state, text, tools and confirmation requests; the
                     // main window is the only one that can answer them. A
                     // compose run's events go only to the window that has its
@@ -463,6 +477,8 @@ fn main() {
             commands::accounts_remove,
             commands::accounts_update_connection,
             commands::accounts_update_profile,
+            commands::accounts_set_icon,
+            commands::accounts_get_icon,
             commands::accounts_update_route,
             commands::accounts_oauth_reauthorize,
             commands::accounts_oauth_begin,
@@ -596,10 +612,19 @@ fn main() {
             commands::contacts_set_sender_rule,
             commands::contacts_suggest,
             commands::emails_undo_archive,
+            commands::emails_set_aside,
+            commands::emails_unset_aside,
+            commands::emails_undo_set_aside,
             commands::emails_snooze,
             commands::emails_unsnooze,
             commands::emails_undo_snooze,
             commands::emails_acknowledge_snooze,
+            commands::emails_watch_reply,
+            commands::emails_unwatch_reply,
+            commands::emails_undo_watch_reply,
+            commands::reminders_list,
+            commands::reminders_dismiss,
+            commands::reminders_snooze,
             commands::emails_set_reply_dismissed,
             commands::attachments_save,
             commands::attachments_reveal,

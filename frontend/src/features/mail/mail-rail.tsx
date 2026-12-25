@@ -5,6 +5,7 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Bookmark02Icon,
   Calendar03Icon,
   CheckmarkCircle02Icon,
   Clock01Icon,
@@ -69,11 +70,16 @@ import { TagDot } from './tag-badge'
 import { WebSidebarUserMenu } from '@/features/web-auth/web-account-security'
 
 /** A small number on an icon; past 99 it stops growing. */
-function RailCount({ count }: { count: number }) {
+function RailCount({ count, tone = 'default' }: { count: number; tone?: 'default' | 'amber' }) {
   return (
     <span
       aria-hidden
-      className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-medium tabular-nums text-primary-foreground ring-2 ring-sidebar"
+      className={cn(
+        'pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-none font-medium tabular-nums ring-2 ring-sidebar',
+        tone === 'amber'
+          ? 'bg-amber-500 text-amber-950 dark:bg-amber-400 dark:text-amber-950'
+          : 'bg-primary text-primary-foreground',
+      )}
     >
       {count > 99 ? '99+' : count}
     </span>
@@ -90,7 +96,7 @@ function RailDot({ alert = false }: { alert?: boolean }) {
   )
 }
 
-const railBase = 'relative flex size-8 items-center justify-center rounded-[calc(var(--radius-sm)+2px)] outline-hidden ring-sidebar-ring focus-visible:ring-2 [&_svg]:size-4 [&_svg]:shrink-0'
+const railBase = "relative flex size-8 items-center justify-center rounded-[calc(var(--radius-sm)+2px)] outline-hidden ring-sidebar-ring focus-visible:ring-2 [&_svg:not([class*='size-'])]:size-4 [&_svg]:shrink-0"
 
 /**
  * A row's own state decides its colours; hover adds only to the idle one. Mixing
@@ -171,7 +177,7 @@ function flatten(nodes: FolderNode[], depth = 0): { node: FolderNode; depth: num
  * 更多 and each account open a menu rather than a tree, so the rail stays one
  * column wide.
  */
-export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
+export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailbox, onSelect, onOpenPlanner, plannerTab = null, onOpenAccounts, onOpenSettings, onOpenWebAccount, onCompose, draftCount, outboxCount, reminders, showBlocked = false, onRefresh, onChangeAccountColor, notificationsEnabled, mutedAccountIds, onToggleAccountMute, onMarkScopeRead, tags = [], sidebar, onUpdateSidebar, onCustomizeSidebar, sidebarMotion = 'full' }: Omit<MailSidebarProps, 'loading'>) {
   useTranslation()
   const { activeMailDrag } = useMailDnd()
   const reducedMotion = usePrefersReducedMotion()
@@ -188,7 +194,16 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
   const unifiedCountsKnown = inboxes.every((folder) => folder.countsKnown)
   const archivedUnread = inboxes.reduce((total, folder) => total + folder.archivedUnreadCount, 0)
   const snoozedTotal = inboxes.reduce((total, folder) => total + (folder.snoozedCount ?? 0), 0)
-  const showSnoozed = snoozedTotal > 0 || mailbox.kind === 'snoozed'
+  const setAsideTotal = inboxes.reduce((total, folder) => total + (folder.setAsideCount ?? 0), 0)
+  const setAsideUnread = inboxes.reduce((total, folder) => total + (folder.setAsideUnreadCount ?? 0), 0)
+  const remindersDue = reminders?.due.length ?? 0
+  const remindersTotal = Math.max(snoozedTotal, remindersDue + (reminders?.upcomingCount ?? 0))
+  const remindersByAccount = useMemo(
+    () => new Map((reminders?.accounts ?? []).map((entry) => [entry.accountId, entry])),
+    [reminders?.accounts],
+  )
+  const showSnoozed = remindersTotal > 0 || mailbox.kind === 'snoozed'
+  const showSetAside = setAsideTotal > 0 || mailbox.kind === 'setAside'
   const showOutbox = outboxCount > 0 || mailbox.kind === 'outbox'
   const junkFolders = folders.filter((folder) => folder.selectable && folder.origin === 'remote' && folder.role === 'junk')
   const junkUnreadCount = junkFolders.reduce((total, folder) => total + folder.unreadCount, 0)
@@ -208,6 +223,8 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
       case 'starred': return mailbox.kind === 'starred' && !mailbox.accountId
       case 'drafts': return mailbox.kind === 'drafts' && !mailbox.accountId
       case 'sent': return isUnified('sent')
+      case 'plannerEvent': return mailbox.kind === 'planner' && mailbox.tab === 'event'
+      case 'plannerTask': return mailbox.kind === 'planner' && mailbox.tab === 'task'
       case 'archived': return mailbox.kind === 'archived' && !mailbox.accountId
       case 'junk': return isUnified('junk')
       case 'trash': return isUnified('trash')
@@ -382,6 +399,18 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         const open = choose({ kind: 'unified', role: 'sent' })
         return wrap(label, open, <RailItem icon={SentIcon} label={label} active={isItemActive('sent')} onClick={open} />)
       }
+      case 'plannerEvent': {
+        const label = t('mail:plannerSchedule')
+        return onOpenPlanner
+          ? <RailItem icon={Calendar03Icon} label={label} active={plannerTab === 'event'} onClick={() => onOpenPlanner('event')} />
+          : null
+      }
+      case 'plannerTask': {
+        const label = t('mail:plannerTodos')
+        return onOpenPlanner
+          ? <RailItem icon={CheckmarkCircle02Icon} label={label} active={plannerTab === 'task'} onClick={() => onOpenPlanner('task')} />
+          : null
+      }
       case 'archived': {
         const label = t('mail:archive')
         const open = choose({ kind: 'archived', accountId: null })
@@ -438,6 +467,14 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
         return <MenuRow icon={File01Icon} label={t('mail:drafts')} active={isItemActive('drafts')} onClick={choose({ kind: 'drafts' })} />
       case 'sent':
         return <MenuRow icon={SentIcon} label={t('mail:sent')} active={isItemActive('sent')} onClick={choose({ kind: 'unified', role: 'sent' })} />
+      case 'plannerEvent':
+        return onOpenPlanner
+          ? <MenuRow icon={Calendar03Icon} label={t('mail:plannerSchedule')} active={plannerTab === 'event'} onClick={() => onOpenPlanner('event')} />
+          : null
+      case 'plannerTask':
+        return onOpenPlanner
+          ? <MenuRow icon={CheckmarkCircle02Icon} label={t('mail:plannerTodos')} active={plannerTab === 'task'} onClick={() => onOpenPlanner('task')} />
+          : null
       case 'archived':
         return <MenuRow icon={Archive03Icon} label={t('mail:archive')} count={archivedUnread} active={isItemActive('archived')} onClick={choose({ kind: 'archived', accountId: null })} />
       case 'junk':
@@ -450,12 +487,47 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
     <RailItem
       icon={Clock01Icon}
       label={t('mail:snoozedView')}
-      name={snoozedTotal > 0 ? `${t('mail:snoozedView')} · ${t('mail:snoozedCount', { count: snoozedTotal })}` : t('mail:snoozedView')}
+      name={remindersTotal > 0 ? `${t('mail:snoozedView')} · ${t('mail:snoozedCount', { count: remindersTotal })}` : t('mail:snoozedView')}
       active={mailbox.kind === 'snoozed' && !mailbox.accountId}
       onClick={choose({ kind: 'snoozed', accountId: null })}
-      mark={snoozedTotal > 0 && <RailCount count={snoozedTotal} />}
+      mark={remindersTotal > 0 && <RailCount count={remindersTotal} tone={remindersDue > 0 ? 'amber' : 'default'} />}
     />
   )
+  const renderSetAsideRail = () => {
+    const label = t('mail:setAsideView')
+    const open = choose({ kind: 'setAside', accountId: null })
+    const item = (
+      <RailItem
+        icon={Bookmark02Icon}
+        label={label}
+        name={setAsideTotal > 0 ? `${label} · ${t('mail:setAsideCount', { count: setAsideTotal })}` : label}
+        active={mailbox.kind === 'setAside' && !mailbox.accountId}
+        onClick={open}
+        mark={setAsideTotal > 0 && <RailCount count={setAsideTotal} />}
+        dropId="drop-rail:set-aside"
+        dropTarget={{ kind: 'setAside', accountId: null }}
+      />
+    )
+    if (!onMarkScopeRead) return item
+    return (
+      <FolderContextMenu
+        label={label}
+        onOpen={open}
+        markAllRead={{
+          enabled: setAsideUnread > 0,
+          onTrigger: () => onMarkScopeRead({
+            scope: { kind: 'setAside', accountId: null },
+            label,
+            unreadCount: setAsideUnread,
+            countsKnown: true,
+            alwaysConfirm: true,
+          }),
+        }}
+      >
+        <div className="flex items-center justify-center">{item}</div>
+      </FolderContextMenu>
+    )
+  }
   const renderOutboxRail = () => (
     <RailItem
       icon={MailUpload01Icon} label={t('mail:outbox')} name={outboxCount > 0 ? `${t('mail:outbox')} · ${t('mail:outboxCount', { count: outboxCount })}` : t('mail:outbox')}
@@ -473,32 +545,24 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
     : resolvedSidebar.main.includes('drafts')
       ? 'drafts'
       : null
-  const plannerRailNodes: [string, () => React.ReactNode][] = onOpenPlanner ? [
-    ['planner-event', () => (
-      <RailItem icon={Calendar03Icon} label={t('mail:plannerSchedule')} active={plannerTab === 'event'} onClick={() => onOpenPlanner('event')} />
-    )],
-    ['planner-task', () => (
-      <RailItem icon={CheckmarkCircle02Icon} label={t('mail:plannerTodos')} active={plannerTab === 'task'} onClick={() => onOpenPlanner('task')} />
-    )],
-  ] : []
   const mainRailNodes: [string, () => React.ReactNode][] = []
   if (showSnoozed && snoozedAnchor === null) {
     mainRailNodes.push(['snoozed', renderSnoozedRail])
+  }
+  if (showSetAside && snoozedAnchor === null) {
+    mainRailNodes.push(['setAside', renderSetAsideRail])
   }
   for (const id of resolvedSidebar.main) {
     mainRailNodes.push([id, () => renderRailStaticItem(id, 'main')])
     if (showSnoozed && id === snoozedAnchor) {
       mainRailNodes.push(['snoozed', renderSnoozedRail])
     }
+    if (showSetAside && id === snoozedAnchor) {
+      mainRailNodes.push(['setAside', renderSetAsideRail])
+    }
     if (showOutbox && id === outboxAnchor) {
       mainRailNodes.push(['outbox', renderOutboxRail])
     }
-    if (id === 'sent') {
-      mainRailNodes.push(...plannerRailNodes)
-    }
-  }
-  if (plannerRailNodes.length > 0 && !resolvedSidebar.main.includes('sent')) {
-    mainRailNodes.push(...plannerRailNodes)
   }
   if (showOutbox && outboxAnchor === null) {
     mainRailNodes.push(['outbox', renderOutboxRail])
@@ -637,7 +701,7 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                         />
                       )}
                     >
-                      <AccountAvatar displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} showColorRing={false} className="size-[18px] text-[10px]" />
+                      <AccountAvatar accountId={account.id} displayName={account.displayName} color={account.color} providerId={account.providerId} useProviderIcon={account.useProviderIcon} icon={account.icon} showColorRing={false} className="size-[22px] text-[11px]" />
                       {(failure || unread > 0) && <RailDot alert={failure} />}
                     </TooltipTrigger>
                     <TooltipContent side="right">{name}</TooltipContent>
@@ -664,16 +728,31 @@ export function MailRail({ profileScopeKey, accounts, folders, syncStates, mailb
                         if (folder.role !== 'inbox' || !folder.selectable) return [row]
                         // Locally archived & snoozed inbox mail, right after the inbox as in the full sidebar.
                         const items = [row]
-                        if ((folder.snoozedCount ?? 0) > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
+                        const acctRem = remindersByAccount.get(account.id)
+                        const acctRemTotal = Math.max(folder.snoozedCount ?? 0, (acctRem?.dueCount ?? 0) + (acctRem?.upcomingCount ?? 0))
+                        if (acctRemTotal > 0 || (mailbox.kind === 'snoozed' && mailbox.accountId === account.id)) {
                           items.push(
                             <MenuRow
                               key={`${folder.id}:snoozed`}
                               icon={Clock01Icon}
                               label={t('mail:snoozedFolder')}
                               depth={depth}
-                              count={folder.snoozedCount ?? 0}
+                              count={acctRemTotal}
                               active={mailbox.kind === 'snoozed' && mailbox.accountId === account.id}
                               onClick={choose({ kind: 'snoozed', accountId: account.id })}
+                            />,
+                          )
+                        }
+                        if ((folder.setAsideCount ?? 0) > 0 || (mailbox.kind === 'setAside' && mailbox.accountId === account.id)) {
+                          items.push(
+                            <MenuRow
+                              key={`${folder.id}:setAside`}
+                              icon={Bookmark02Icon}
+                              label={t('mail:setAsideFolder')}
+                              depth={depth}
+                              count={folder.setAsideCount ?? 0}
+                              active={mailbox.kind === 'setAside' && mailbox.accountId === account.id}
+                              onClick={choose({ kind: 'setAside', accountId: account.id })}
                             />,
                           )
                         }

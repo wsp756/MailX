@@ -9,6 +9,8 @@ import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react'
 import {
   Archive03Icon,
   ArrowDown01Icon,
+  Calendar03Icon,
+  CheckmarkCircle02Icon,
   ArrowUp01Icon,
   Delete02Icon,
   DragDropVerticalIcon,
@@ -63,6 +65,8 @@ const ITEM_ICONS: Record<SidebarItemId, IconSvgElement> = {
   starred: StarIcon,
   drafts: File01Icon,
   sent: SentIcon,
+  plannerEvent: Calendar03Icon,
+  plannerTask: CheckmarkCircle02Icon,
   contacts: UserMultiple02Icon,
   archived: Archive03Icon,
   junk: SpamIcon,
@@ -77,6 +81,8 @@ function itemLabel(id: SidebarItemId): string {
     case 'starred': return t('mail:starredView')
     case 'drafts': return t('mail:drafts')
     case 'sent': return t('mail:sent')
+    case 'plannerEvent': return t('mail:plannerSchedule')
+    case 'plannerTask': return t('mail:plannerTodos')
     case 'contacts': return t('mail:contactsView')
     case 'archived': return t('mail:archive')
     case 'junk': return t('mail:junk')

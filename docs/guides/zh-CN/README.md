@@ -20,7 +20,7 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 ## 安装与添加账号
 
 1. 在 Releases 选择对应平台的安装包，按该版本安装说明打开。macOS 区分 Apple 芯片与 Intel，也可以通过 Homebrew 运行 `brew install --cask mailx` 安装；Windows 提供 x64 安装程序。Linux 的 x64 和 ARM64 安装包以各版本的发布文件为准，支持 Ubuntu 22.04、Debian 12、Deepin 23、openKylin 2.0 或更新版本。macOS 安装包已签名并公证，可以直接打开；Windows 与 Linux 安装包尚未做代码签名。可用同一版本的 `SHA256SUMS.txt` 核对下载文件。
-2. 在**添加账号**中选择服务商。Gmail、iCloud、QQ / Foxmail、163、126、yeah.net、139、189、新浪邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱和 Yandex 邮箱需要按服务商要求开启客户端访问，并取得客户端密码或授权码。Outlook 和 Microsoft 365 在浏览器中登录。其他 IMAP / SMTP 服务可选手动配置，填写服务器与端口；只提供 POP3 的旧邮箱也可以手动添加，默认只收信，需要时再填发信服务器。
+2. 在**添加账号**中选择服务商。Gmail、iCloud、QQ / Foxmail、163、126、yeah.net、LINUX DO、139、189、新浪邮箱、飞书邮箱、Lark 邮箱、阿里云邮箱、阿里企业邮箱、Yahoo 邮箱和 Yandex 邮箱需要按服务商要求开启客户端访问，并取得客户端密码或授权码。Outlook 和 Microsoft 365 在浏览器中登录。其他 IMAP / SMTP 服务可选手动配置，填写服务器与端口；只提供 POP3 的旧邮箱也可以手动添加，默认只收信，需要时再填发信服务器。
 3. 在 MailX 添加账号，填写地址与客户端凭证；需要代理时，为该账号设置 SOCKS5 或 HTTP CONNECT。可在保存前测试收发登录并分别查看结果。登录测试成功只表示可以认证，实际投递仍需用自己的测试收件人确认。
 4. 保存后等待同步。侧栏顶部默认固定写邮件、此刻与收件箱，下方汇总所有账号的未读、星标、草稿、已发送与联系人，归档、垃圾邮件和已删除收在“更多”里（可在侧栏右键条目或在“设置 → 外观 → 侧边栏”自定义位置、显隐与顺序）；有多个账号时，悬停某一行并点它的箭头可按账号分别列出。下方的各账号默认折叠，展开后可以看到该账号的全部文件夹，包括收件箱和已发送。账号的未读数是收件箱和其他普通文件夹之和：垃圾邮件、已删除、草稿和已发送里的未读不计入，这几类文件夹也不显示未读数字，垃圾邮件有未读时只显示一个圆点。选择某个账号的文件夹后，邮件列表标题旁会显示该邮箱的名称。想给邮件更多空间时，用标题栏按钮或 Cmd/Ctrl+B 收起侧栏：它会变成一列图标，入口与自定义布局不变，悬停显示名称和未读数，“更多”和账号改为弹出菜单；选择会被记住。服务商拒绝连接时，检查客户端协议是否开启、授权码是否有效以及网络路由。
 
@@ -28,7 +28,7 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 
 先为 Google 账号开启[两步验证](https://support.google.com/accounts/answer/185839)，再到 Google 账号的“应用专用密码”页面生成[应用专用密码](https://support.google.com/accounts/answer/185833)。Google 显示的是分组的 16 位密码，粘贴到 MailX 时去掉中间的空格。个人 Gmail 的 IMAP 始终开启；Google Workspace 企业 / 学校账号需管理员允许第三方客户端 IMAP 访问与应用专用密码。
 
-`@gmail.com`、`@googlemail.com` 以及由 Google Workspace 托管的企业 / 学校自定义域名地址都可选择 Gmail 入口。MailX 默认预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址；如果当前网络无法连接 `smtp.gmail.com:465`（隐式 TLS），可在“高级设置”中将 SMTP 改为端口 `587` 与 `STARTTLS`。
+`@gmail.com`、`@googlemail.com` 以及由 Google Workspace 托管的企业 / 学校自定义域名地址都可选择 Gmail 入口。MailX 默认预填 `imap.gmail.com:993` 与 `smtp.gmail.com:465`，均为隐式 TLS，收发共享应用专用密码，用户名都是完整邮箱地址；如果当前网络无法连接 `smtp.gmail.com:465`（隐式 TLS），可在“高级设置”中将 SMTP 改为端口 `587` 与 `STARTTLS`。若浏览器能正常打开网页版 Gmail 但 MailX 无法连接或中途断连，常见原因是代理节点封禁了 `993` / `465` / `587` 邮件端口，或代理分流规则将其判为直连 / 拒绝（开启 TUN 模式时系统流量均由代理接管）；可先在代理软件中切换放行邮件端口的节点并核对连接日志，再用账号详情中的「验证连接」测试，详见[常见问题与排查](troubleshooting.md)。
 
 修改 Google 账号密码后，所有应用专用密码都会失效，需要重新生成并在 MailX 的账号连接设置中更新。如果两步验证只用了安全密钥、开启了高级保护，或组织策略未开放应用专用密码（含仅使用外部单点登录），桌面端可以在 Gmail 添加界面切换为“浏览器登录（自建 OAuth）”，导入或填写你自己在 Google Cloud Console 创建的桌面应用客户端凭据后在浏览器完成登录（个人 External 项目建议点击 Publish App 以避免 Testing 状态 7 天过期）。Gmail 用标签管理邮件，同一封邮件可能出现在多个文件夹中，它在 MailX 中的表现尚未用真实账号完整验证。
 
@@ -39,6 +39,10 @@ macOS 使用屏幕顶部的菜单栏。Windows 点击标题栏最小化按钮左
 `@icloud.com`、`@me.com` 和 `@mac.com` 地址可选择 iCloud 入口。MailX 预填 `imap.mail.me.com:993` 隐式 TLS 与 `smtp.mail.me.com:587` STARTTLS，收发共享应用专用密码。两端用户名默认使用完整邮箱地址；收信登录失败时，可按 [Apple 服务器指南](https://support.apple.com/en-us/102525)，在高级设置中仅将 IMAP 用户名改为 `@` 前的部分，SMTP 保持完整地址。
 
 修改或重置 Apple 账号主密码会撤销全部应用专用密码，需重新生成并在 MailX 的账号连接设置中更新。MailX 尚未提供 Apple 账号授权登录。iCloud+ 自定义域请使用手动 IMAP / SMTP 入口；别名没有独立的发件人选择器，指向同一邮箱的多个地址也不会自动合并。Mail Drop 尚不可用，附件与内嵌图片仍受 Apple 普通邮件大小限制。
+
+### LINUX DO 邮箱
+
+`@linux.do` 邮箱选择 **LINUX DO 邮箱**（预填 `mail.linux.do:993` 与 `mail.linux.do:465`，隐式 TLS）。填写完整 `@linux.do` 地址和邮箱密码（若开启了两步验证，使用应用专用密码；不要填论坛主站密码）。如网络环境无法连接 465 端口，可在**高级设置**中将 SMTP 切换为 `587` 与 `STARTTLS`。
 
 ### 189 邮箱
 

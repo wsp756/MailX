@@ -250,9 +250,9 @@ pub enum WeekStartsOn {
 #[serde(rename_all = "camelCase")]
 pub enum ConversationMode {
     /// Mail list shows individual messages; reader opens conversations by default.
-    #[default]
     ReaderOnly,
     /// Both the mail list and the reading pane collapse messages into conversations.
+    #[default]
     ListAndReader,
     /// Conversations disabled: mail list is flat and reader defaults to single-message view.
     Off,
@@ -657,6 +657,10 @@ impl NotificationAction {
     pub const ALL: [Self; 4] = [Self::Star, Self::Read, Self::Archive, Self::Delete];
 }
 
+fn default_setting_true() -> bool {
+    true
+}
+
 fn default_notification_actions() -> Vec<NotificationAction> {
     NotificationAction::DEFAULT_ACTIONS.to_vec()
 }
@@ -732,6 +736,20 @@ pub struct NotificationSettings {
     #[serde(default = "default_notification_actions")]
     #[ts(as = "Option<Vec<NotificationAction>>", optional)]
     pub actions: Vec<NotificationAction>,
+    /// System/browser notifications when user-scheduled reminders (snooze,
+    /// watch-for-reply, etc.) become due. Independent of passive new-mail mutes
+    /// and foreground suppression.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_enabled: bool,
+    /// Persistent top-center in-app reminder banner when reminders become due.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_in_app_banner: bool,
+    /// Flash the Windows tray icon when reminders become due while MailX is not focused.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub reminders_tray_flash: bool,
 }
 
 impl Default for NotificationSettings {
@@ -748,6 +766,9 @@ impl Default for NotificationSettings {
             scope: NotificationScope::default(),
             toast_duration_seconds: DEFAULT_TOAST_DURATION_SECONDS,
             actions: default_notification_actions(),
+            reminders_enabled: true,
+            reminders_in_app_banner: true,
+            reminders_tray_flash: true,
         }
     }
 }
@@ -821,7 +842,14 @@ fn repair_notifications(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" | "showPreview" | "whenFocused" | "trayFlash" | "priorityOnly" => v.is_boolean(),
+        "enabled"
+        | "showPreview"
+        | "whenFocused"
+        | "trayFlash"
+        | "priorityOnly"
+        | "remindersEnabled"
+        | "remindersInAppBanner"
+        | "remindersTrayFlash" => v.is_boolean(),
         "sound" => serde_json::from_value::<NotificationSound>(v.clone()).is_ok(),
         "scope" => serde_json::from_value::<NotificationScope>(v.clone()).is_ok(),
         "actions" => v.as_array().is_some_and(|a| {
@@ -869,6 +897,11 @@ pub struct BadgeSettings {
     pub enabled: bool,
     /// Accounts whose unread mail is left out of the number.
     pub excluded_accounts: Vec<String>,
+    /// Include unacknowledged due reminders (awakened read snoozes and overdue
+    /// watch-for-reply messages) in the app badge count.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub include_reminders: bool,
 }
 
 impl Default for BadgeSettings {
@@ -876,6 +909,7 @@ impl Default for BadgeSettings {
         Self {
             enabled: true,
             excluded_accounts: Vec::new(),
+            include_reminders: true,
         }
     }
 }
@@ -893,7 +927,7 @@ fn repair_badge(value: &mut serde_json::Value) {
         return;
     };
     section.retain(|key, v| match key.as_str() {
-        "enabled" => v.is_boolean(),
+        "enabled" | "includeReminders" => v.is_boolean(),
         "excludedAccounts" => v
             .as_array()
             .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
@@ -1687,6 +1721,10 @@ pub struct ComposeSettings {
     /// it off keeps the full header expanded while writing.
     #[ts(as = "Option<bool>", optional)]
     pub collapse_header: bool,
+    /// Automatically insert a short light-blue horizontal divider above visual
+    /// signatures when creating or switching a draft's signature. On by default.
+    #[ts(as = "Option<bool>", optional)]
+    pub signature_divider: bool,
 }
 
 impl Default for ComposeSettings {
@@ -1700,6 +1738,7 @@ impl Default for ComposeSettings {
             auto_save_contacts: false,
             auto_save_contacts_prompt_dismissed: false,
             collapse_header: true,
+            signature_divider: true,
         }
     }
 }
@@ -1839,11 +1878,14 @@ pub struct GeneralSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncInterval {
+    Seconds15,
     Seconds30,
     #[default]
     Minute1,
+    Minutes2,
     Minutes3,
     Minutes5,
+    Minutes10,
     Minutes15,
     Manual,
     /// Retained until validation or sanitization runs.
@@ -1856,10 +1898,13 @@ pub enum SyncInterval {
 impl SyncInterval {
     pub fn as_db_str(self) -> &'static str {
         match self {
+            Self::Seconds15 => "seconds15",
             Self::Seconds30 => "seconds30",
             Self::Minute1 | Self::Invalid => "minute1",
+            Self::Minutes2 => "minutes2",
             Self::Minutes3 => "minutes3",
             Self::Minutes5 => "minutes5",
+            Self::Minutes10 => "minutes10",
             Self::Minutes15 => "minutes15",
             Self::Manual => "manual",
         }
@@ -1867,10 +1912,13 @@ impl SyncInterval {
 
     pub fn from_db_str(value: &str) -> Option<Self> {
         match value {
+            "seconds15" => Some(Self::Seconds15),
             "seconds30" => Some(Self::Seconds30),
             "minute1" => Some(Self::Minute1),
+            "minutes2" => Some(Self::Minutes2),
             "minutes3" => Some(Self::Minutes3),
             "minutes5" => Some(Self::Minutes5),
+            "minutes10" => Some(Self::Minutes10),
             "minutes15" => Some(Self::Minutes15),
             "manual" => Some(Self::Manual),
             _ => None,
@@ -1881,13 +1929,35 @@ impl SyncInterval {
         matches!(self, Self::Manual)
     }
 
+    /// Maps a legacy dedicated POP3 polling interval (seconds) onto the nearest
+    /// unified check-frequency option.
+    pub fn from_legacy_pop3_seconds(seconds: u64) -> Self {
+        match seconds {
+            30 => Self::Seconds30,
+            120 => Self::Minutes2,
+            300 => Self::Minutes5,
+            600 => Self::Minutes10,
+            0..=22 => Self::Seconds15,
+            23..=44 => Self::Seconds30,
+            45..=89 => Self::Minute1,
+            90..=149 => Self::Minutes2,
+            150..=239 => Self::Minutes3,
+            240..=419 => Self::Minutes5,
+            420..=749 => Self::Minutes10,
+            _ => Self::Minutes15,
+        }
+    }
+
     pub fn poll_duration(self) -> Option<std::time::Duration> {
         use std::time::Duration;
         match self {
+            Self::Seconds15 => Some(Duration::from_secs(15)),
             Self::Seconds30 => Some(Duration::from_secs(30)),
             Self::Minute1 | Self::Invalid => Some(Duration::from_secs(60)),
+            Self::Minutes2 => Some(Duration::from_secs(2 * 60)),
             Self::Minutes3 => Some(Duration::from_secs(3 * 60)),
             Self::Minutes5 => Some(Duration::from_secs(5 * 60)),
+            Self::Minutes10 => Some(Duration::from_secs(10 * 60)),
             Self::Minutes15 => Some(Duration::from_secs(15 * 60)),
             Self::Manual => None,
         }
@@ -1897,10 +1967,13 @@ impl SyncInterval {
 impl<'de> Deserialize<'de> for SyncInterval {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(value) if value == "seconds15" => Self::Seconds15,
             serde_json::Value::String(value) if value == "seconds30" => Self::Seconds30,
             serde_json::Value::String(value) if value == "minute1" => Self::Minute1,
+            serde_json::Value::String(value) if value == "minutes2" => Self::Minutes2,
             serde_json::Value::String(value) if value == "minutes3" => Self::Minutes3,
             serde_json::Value::String(value) if value == "minutes5" => Self::Minutes5,
+            serde_json::Value::String(value) if value == "minutes10" => Self::Minutes10,
             serde_json::Value::String(value) if value == "minutes15" => Self::Minutes15,
             serde_json::Value::String(value) if value == "manual" => Self::Manual,
             _ => Self::Invalid,
@@ -2043,17 +2116,12 @@ pub enum SwipeAction {
     Read,
     Archive,
     Snooze,
+    SetAside,
     Delete,
     Star,
     Summary,
     AiTranslate,
 }
-
-/// Shortest and longest POP3 polling interval a user may choose.
-pub const POP3_POLL_INTERVAL_MIN_SECONDS: u32 = 15;
-pub const POP3_POLL_INTERVAL_MAX_SECONDS: u32 = 3600;
-/// Built-in POP3 cadence before the user chooses one.
-pub const POP3_POLL_INTERVAL_DEFAULT_SECONDS: u32 = 60;
 
 /// Inbox list presentation mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -2088,10 +2156,6 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<SyncInterval>", optional)]
     pub sync_interval: SyncInterval,
-    /// Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts
-    /// and replaces the frontend/background split for POP3.
-    #[serde(default)]
-    pub pop3_poll_interval_seconds: u32,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
     /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
@@ -2115,6 +2179,10 @@ pub struct MailSettings {
     /// Exclude folded non-main-list categories from Inbox folder unread counts and badge.
     #[ts(as = "Option<bool>", optional)]
     pub unread_counts_main_list_only: bool,
+    /// Resurface overdue Watch-for-Reply sent messages at the top of Inbox.
+    #[serde(default = "default_setting_true")]
+    #[ts(as = "Option<bool>", optional)]
+    pub resurface_overdue_watch_in_inbox: bool,
 }
 
 impl Default for MailSettings {
@@ -2126,7 +2194,6 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             sync_interval: SyncInterval::default(),
-            pop3_poll_interval_seconds: POP3_POLL_INTERVAL_DEFAULT_SECONDS,
             detect_action_items: true,
             quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
@@ -2136,6 +2203,7 @@ impl Default for MailSettings {
             inbox_view: InboxView::default(),
             subject_change_threading: SubjectChangeThreading::default(),
             unread_counts_main_list_only: false,
+            resurface_overdue_watch_in_inbox: true,
         }
     }
 }
@@ -2297,11 +2365,6 @@ impl AppSettings {
         if self.mail.sync_interval == SyncInterval::Invalid {
             return Err(AppError::validation("mail.syncInterval"));
         }
-        if !(POP3_POLL_INTERVAL_MIN_SECONDS..=POP3_POLL_INTERVAL_MAX_SECONDS)
-            .contains(&self.mail.pop3_poll_interval_seconds)
-        {
-            return Err(AppError::validation("mail.pop3PollIntervalSeconds"));
-        }
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
         }
@@ -2460,6 +2523,7 @@ impl AppSettings {
             auto_save_contacts: self.compose.auto_save_contacts,
             auto_save_contacts_prompt_dismissed: self.compose.auto_save_contacts_prompt_dismissed,
             collapse_header: self.compose.collapse_header,
+            signature_divider: self.compose.signature_divider,
         };
         Self {
             network: self.network.sanitized(),
@@ -2472,10 +2536,6 @@ impl AppSettings {
                     SyncInterval::Invalid => SyncInterval::Minute1,
                     interval => interval,
                 },
-                pop3_poll_interval_seconds: self.mail.pop3_poll_interval_seconds.clamp(
-                    POP3_POLL_INTERVAL_MIN_SECONDS,
-                    POP3_POLL_INTERVAL_MAX_SECONDS,
-                ),
                 offline_window: match self.mail.offline_window {
                     OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
@@ -2649,8 +2709,9 @@ const QUOTE_FOLD_CSS: &str = concat!(
     "details.mailx-quote[open]>summary{margin-bottom:12px}",
 );
 
-/// Passive, layout-preserving placeholders for locally blocked remote images
-/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`).
+/// Layout-preserving placeholders for locally blocked remote images
+/// (`render::bind_resources` / `bind_resources_with_prefix` / `bind_numbered_resources`)
+/// and for embedded images that are too large to show.
 /// Uses translucent neutral surfaces so both light mode and `DARK_BODY_CSS`
 /// inversion remain subtle and readable.
 const BLOCKED_IMAGE_CSS: &str = concat!(
@@ -2680,6 +2741,15 @@ const BLOCKED_IMAGE_CSS: &str = concat!(
     "min-width:0!important;max-width:100%!important;overflow:hidden!important;text-overflow:ellipsis!important;overflow-wrap:break-word!important;",
     "color:inherit!important;font-size:12px!important;line-height:16px!important;text-decoration:none!important}",
     ".mailx-blocked-image--tall>.mailx-blocked-image__alt,.mailx-blocked-image--unsized>.mailx-blocked-image__alt{-webkit-line-clamp:2!important}",
+    // Embedded images too large to show (`BodySource::explain_oversized_images`)
+    // say why, so their text takes as many lines as there is room for, and may
+    // be a button that saves the file.
+    ".mailx-oversized-image>.mailx-blocked-image__alt{display:block!important;max-block-size:100%!important}",
+    ".mailx-oversized-image__save{display:inline-block!important;max-width:100%!important;color:inherit!important;font-size:12px!important;",
+    "line-height:16px!important;font-weight:500!important;text-decoration:underline!important;text-underline-offset:2px!important}",
+    ".mailx-oversized-image[role=button]{cursor:pointer!important}",
+    ".mailx-oversized-image[role=button]:hover{background-color:rgba(100,116,139,0.16)!important}",
+    ".mailx-oversized-image[role=button]:focus-visible{outline:2px solid #1a73e8!important;outline-offset:2px!important}",
 );
 
 /// Base style for the message document: only what the message itself does not
@@ -2720,7 +2790,7 @@ pub fn mail_body_css(appearance: &AppearanceSettings) -> String {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "#2563eb".to_owned());
     format!(
-        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}.mailx-tr{{display:block;margin:0.35em 0 0.2em}}.mailx-tr--quote{{border-left:2px solid color-mix(in srgb,{accent} 55%,transparent);padding-left:8px}}.mailx-tr--dashed{{text-decoration:underline dashed 1px;text-decoration-color:color-mix(in srgb,{accent} 45%,currentColor 15%);text-underline-offset:3px}}.mailx-tr--dashed a{{text-decoration:underline solid}}.mailx-tr--tint{{background-color:color-mix(in srgb,{accent} 7%,transparent);border-radius:4px;padding:3px 8px}}.mailx-tr--plain{{opacity:0.86}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
+        "html{{background:white;color:black;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}}body{{margin:0;{font};font-size:{size}px;line-height:1.5}}.mailx-page{{display:flow-root;box-sizing:border-box;min-height:100vh;padding:16px;overflow-wrap:break-word}}.mailx-body{{display:flow-root;box-sizing:border-box;min-height:100vh;margin:-16px;padding:16px}}img{{max-width:100%;height:auto}}img.mailx-zoomable{{cursor:zoom-in}}.mailx-detected-action{{color:inherit;text-decoration:underline dashed 1.5px;text-decoration-color:{accent};text-underline-offset:3px;background-color:color-mix(in srgb,{accent} 7%,transparent);padding:0 2px;border-radius:3px;cursor:pointer}}.mailx-detected-action:hover,.mailx-detected-action:focus-visible{{text-decoration-style:solid;background-color:color-mix(in srgb,{accent} 15%,transparent);outline:none}}.mailx-tr{{display:block;margin:0.35em 0 0.2em}}.mailx-tr--quote{{border-left:2px solid color-mix(in srgb,{accent} 55%,transparent);padding-left:8px}}.mailx-tr--dashed{{text-decoration:underline dashed 1px;text-decoration-color:color-mix(in srgb,{accent} 45%,currentColor 15%);text-underline-offset:3px}}.mailx-tr--dashed a{{text-decoration:underline solid}}.mailx-tr--tint{{background-color:color-mix(in srgb,{accent} 7%,transparent);border-radius:4px;padding:3px 8px}}.mailx-tr--plain{{opacity:0.86}}{QUOTE_FOLD_CSS}{BLOCKED_IMAGE_CSS}"
     )
 }
 
@@ -3301,6 +3371,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoMarkAsRead",
                     "markReadOnArchiveOrDelete",
                     "unreadCountsMainListOnly",
+                    "resurfaceOverdueWatchInInbox",
                 ] {
                     if mail.get(key).is_some_and(|value| !value.is_boolean()) {
                         mail.remove(key);
@@ -3360,11 +3431,26 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                 }) {
                     mail.remove("subjectChangeThreading");
                 }
-                if mail
-                    .get("pop3PollIntervalSeconds")
-                    .is_some_and(|value| !value.is_u64())
-                {
-                    mail.remove("pop3PollIntervalSeconds");
+                // Legacy fork setting: fold a custom POP3 interval into the
+                // unified `syncInterval` (dropdown options are the union of
+                // both former option sets) before dropping the old key.
+                if let Some(legacy) = mail.remove("pop3PollIntervalSeconds") {
+                    if let Some(seconds) = legacy.as_u64() {
+                        let current = mail
+                            .get("syncInterval")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("minute1");
+                        if current == "minute1" {
+                            mail.insert(
+                                "syncInterval".into(),
+                                serde_json::Value::String(
+                                    SyncInterval::from_legacy_pop3_seconds(seconds)
+                                        .as_db_str()
+                                        .into(),
+                                ),
+                            );
+                        }
+                    }
                 }
                 if mail.get("syncInterval").is_some_and(|value| {
                     matches!(
@@ -3384,6 +3470,7 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     "autoSaveContacts",
                     "autoSaveContactsPromptDismissed",
                     "collapseHeader",
+                    "signatureDivider",
                 ] {
                     if compose.get(key).is_some_and(|value| !value.is_boolean()) {
                         compose.remove(key);

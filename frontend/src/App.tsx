@@ -43,6 +43,7 @@ import { McpOAuthConsentPage } from '@/features/web-auth/mcp-oauth-consent-page'
 import { WebUserSessionContext } from '@/features/web-auth/web-instance-security-context'
 import { WebAuthGate } from '@/features/web-auth/web-auth-gate'
 import { WebNotificationsSync } from '@/features/notifications/web-notifications'
+import { AccountIconSourceProvider } from '@/features/accounts/account-avatar'
 
 // A plain browser in development gets synthetic data so the UI can be designed without the desktop host.
 // `?composer=<id>` previews a composer window: that tab's own mock has no such draft, so it
@@ -181,14 +182,16 @@ function App() {
   if (role.kind === 'composer') {
     return (
       <QueryClientProvider client={queryClient}>
-        <SettingsSync client={client} />
-        <AppearanceSync client={client} importLegacy={false} />
-        <Toaster />
-        <TitleBarSlotsProvider>
-          <TooltipProvider>
-            <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
-          </TooltipProvider>
-        </TitleBarSlotsProvider>
+        <AccountIconSourceProvider client={client}>
+          <SettingsSync client={client} />
+          <AppearanceSync client={client} importLegacy={false} />
+          <Toaster />
+          <TitleBarSlotsProvider>
+            <TooltipProvider>
+              <ComposerApp client={client} draftId={role.draftId} fresh={role.fresh} initialScheduledAt={composerScheduledAt()} host={windowHost} />
+            </TooltipProvider>
+          </TitleBarSlotsProvider>
+        </AccountIconSourceProvider>
       </QueryClientProvider>
     )
   }
@@ -215,7 +218,8 @@ function AuthenticatedWorkbench({
     [webUser, oidcProviderName, onWebLoggedOut],
   )
   return (
-    <WebUserSessionContext.Provider value={webSession}>
+    <AccountIconSourceProvider client={client}>
+      <WebUserSessionContext.Provider value={webSession}>
       <SettingsSync client={client} />
       {/* Outside the startup gate: appearance applies even when the core failed to start. */}
       <AppearanceSync client={client} />
@@ -252,6 +256,7 @@ function AuthenticatedWorkbench({
         </TitleBarSlotsProvider>
       </LifecycleProvider>
     </WebUserSessionContext.Provider>
+    </AccountIconSourceProvider>
   )
 }
 

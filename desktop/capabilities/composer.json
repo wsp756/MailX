@@ -51,6 +51,7 @@
     "allow-links-open-external",
     "allow-diagnostics-report-ui-failure",
     "core:event:allow-listen",
-    "core:event:allow-unlisten"
+    "core:event:allow-unlisten",
+    "allow-accounts-get-icon"
   ]
 }

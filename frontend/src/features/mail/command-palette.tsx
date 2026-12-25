@@ -5,8 +5,10 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import {
   Archive03Icon,
   AtSignIcon,
+  Bookmark02Icon,
   Calendar03Icon,
   Cancel01Icon,
+  CheckmarkCircle02Icon,
   CircleArrowUp01Icon,
   Clock01Icon,
   Delete02Icon,
@@ -16,6 +18,7 @@ import {
   LanguagesIcon,
   Layers01Icon,
   Mail01Icon,
+  MailReply01Icon,
   News01Icon,
   Notification03Icon,
   PaintBoardIcon,
@@ -58,7 +61,7 @@ import { contactKeys, mailKeys } from '@/lib/query-client'
 import { AccountBar } from '@/features/accounts/account-mark'
 import { displayName, emailQuery, formatListTime } from './format'
 import { useContactDirectory, withContactName } from '@/features/contacts/contact-directory'
-import { folderLabel, totalSnoozedCount, type Mailbox } from './mailbox'
+import { folderLabel, totalSetAsideCount, totalSnoozedCount, type Mailbox } from './mailbox'
 import { resolveSidebarLayout, type SidebarItemId } from './sidebar-layout'
 import { pinnedFolderLabel } from './folder-tree'
 import { cn } from '@/lib/utils'
@@ -118,6 +121,16 @@ export type CommandPaletteProps = {
   onSnoozeCurrent?: () => void
   /** Cancels snooze on the currently open snoozed email. */
   onUnsnoozeCurrent?: () => void
+  /** Sets aside the currently open/selected inbox email. */
+  onSetAsideCurrent?: () => void
+  /** Returns the currently open set-aside email back to Inbox. */
+  onUnsetAsideCurrent?: () => void
+  /** Opens Watch-for-Reply picker for the currently open sent/own-sent email. */
+  onWatchReplyCurrent?: () => void
+  /** Cancels Watch-for-Reply on the currently open watched email. */
+  onUnwatchReplyCurrent?: () => void
+  /** Total active/due reminders across the current workspace scope. */
+  remindersTotal?: number
   /** Opens the currently open message as a brand-new draft ("Edit as New"). */
   onEditAsNewCurrent?: () => void
   /** "连接 AI": offered while the assistant is enabled but no model is configured yet. */
@@ -154,7 +167,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 
 function PaletteBody({
   client, open, onOpenChange, scope, search, now, scopeQuery, sourceIdentity, allScope, allScopeQuery, allSourceIdentity, preferCurrentScope = false, preferredScope, onPreferredScopeChange, accounts, folders,
-  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
+  onApplySearch, onOpenEmail, onSelectMailbox, onOpenCategory, onOpenAccounts, onAddAccount, onOpenSettings, onCompose, onComposeTo, onComposeToGroup, onOpenContact, onAskAi, onSnoozeCurrent, onUnsnoozeCurrent, onSetAsideCurrent, onUnsetAsideCurrent, onWatchReplyCurrent, onUnwatchReplyCurrent, remindersTotal, onEditAsNewCurrent, onConnectAi, translation, showBlocked = false, tags = [], profileCommands = [], syncAccounts = accounts,
 }: CommandPaletteProps) {
   const { i18n } = useTranslation()
   const [text, setText] = useState('')
@@ -245,6 +258,7 @@ function PaletteBody({
     ...previewScope.query,
     archive: previewScope.query.archive ?? 'include',
     snooze: previewScope.query.snooze ?? 'include',
+    setAside: previewScope.query.setAside ?? 'include',
     text: primary.text || null,
     ...resolveDateSearch(primary.date, now, weekStartsOn),
     limit: RESULT_LIMIT,
@@ -288,7 +302,8 @@ function PaletteBody({
     .sort((left, right) => ((left.pinnedPosition ?? 0) - (right.pinnedPosition ?? 0)) || left.id.localeCompare(right.id))
   const orderedFolders = [...folders].sort((left, right) =>
     (accountPosition.get(left.accountId) ?? accounts.length) - (accountPosition.get(right.accountId) ?? accounts.length))
-  const snoozedTotal = totalSnoozedCount(folders)
+  const snoozedTotal = Math.max(totalSnoozedCount(folders), remindersTotal ?? 0)
+  const setAsideTotal = totalSetAsideCount(folders)
   // The same views, in the same order, as the top of the sidebar (hidden views remain jumpable at the end).
   const resolvedSidebar = resolveSidebarLayout(settings.data?.settings.layout.sidebar)
   const viewById: Record<SidebarItemId, [string, string, Entry['icon'], Mailbox]> = {
@@ -298,6 +313,8 @@ function PaletteBody({
     starred: ['starred', t('mail:starredView'), StarIcon, { kind: 'starred' }],
     drafts: ['drafts', t('mail:drafts'), File01Icon, { kind: 'drafts' }],
     sent: ['sent', t('mail:allSent'), SentIcon, { kind: 'unified', role: 'sent' }],
+    plannerEvent: ['planner-event', t('mail:plannerSchedule'), Calendar03Icon, { kind: 'planner', tab: 'event' }],
+    plannerTask: ['planner-task', t('mail:plannerTodos'), CheckmarkCircle02Icon, { kind: 'planner', tab: 'task' }],
     contacts: ['contacts', t('mail:contactsView'), UserMultiple02Icon, { kind: 'contacts' }],
     archived: ['archived', t('mail:allArchived'), Archive03Icon, { kind: 'archived', accountId: null }],
     junk: ['junk', t('mail:allJunk'), SpamIcon, { kind: 'unified', role: 'junk' }],
@@ -314,10 +331,16 @@ function PaletteBody({
   if (snoozedTotal > 0 && snoozedAnchor === null) {
     views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
   }
+  if (setAsideTotal > 0 && snoozedAnchor === null) {
+    views.push(['setAside', t('mail:allSetAside'), Bookmark02Icon, { kind: 'setAside', accountId: null }])
+  }
   for (const id of resolvedSidebar.main) {
     views.push(viewById[id])
     if (snoozedTotal > 0 && id === snoozedAnchor) {
       views.push(['snoozed', t('mail:allSnoozed'), Clock01Icon, { kind: 'snoozed', accountId: null }])
+    }
+    if (setAsideTotal > 0 && id === snoozedAnchor) {
+      views.push(['setAside', t('mail:allSetAside'), Bookmark02Icon, { kind: 'setAside', accountId: null }])
     }
   }
   for (const id of resolvedSidebar.more) {
@@ -333,7 +356,13 @@ function PaletteBody({
     ...views.map(([id, title, icon, mailbox]): Entry => ({
       id: `jump:view:${id}`,
       title,
-      keywords: id === 'now' ? undefined : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
+      keywords: id === 'now'
+        ? undefined
+        : id === 'snoozed'
+          ? 'reminder reminders follow up watch snooze 提醒 跟进 延后 已延后 关注回复'
+          : id === 'setAside'
+            ? 'set aside park reference later 暂放 搁置 备查 稍后看'
+          : `全部${title} 所有${title} all${id === 'trash' ? ' deleted' : ''}`,
       icon,
       run: () => onSelectMailbox(mailbox),
     })),
@@ -434,6 +463,10 @@ function PaletteBody({
     ...(!assistant.usable && (settings.data?.settings.assistant.enabled ?? true) && onConnectAi ? [{ id: 'cmd:connect-ai', title: t('mail:connectAi'), keywords: 'ai ask assistant chat connect setup 助手 连接 配置', icon: SparklesIcon, run: onConnectAi }] : []),
     ...(onSnoozeCurrent ? [{ id: 'cmd:snooze', title: t('mail:snoozeCommand'), keywords: 'snooze remind later 延后 稍后提醒', icon: Clock01Icon, run: onSnoozeCurrent }] : []),
     ...(onUnsnoozeCurrent ? [{ id: 'cmd:unsnooze', title: t('mail:unsnooze'), keywords: 'unsnooze cancel snooze 取消延后 移回收件箱', icon: Cancel01Icon, run: onUnsnoozeCurrent }] : []),
+    ...(onSetAsideCurrent ? [{ id: 'cmd:set-aside', title: t('mail:setAsideCommand'), keywords: 'set aside park reference later 暂放 搁置 备查', icon: Bookmark02Icon, run: onSetAsideCurrent }] : []),
+    ...(onUnsetAsideCurrent ? [{ id: 'cmd:unset-aside', title: t('mail:unsetAside'), keywords: 'unset aside return inbox 取消暂放 移回收件箱', icon: InboxIcon, run: onUnsetAsideCurrent }] : []),
+    ...(onWatchReplyCurrent ? [{ id: 'cmd:watch-reply', title: t('mail:watchReplyCommand'), keywords: 'watch reply follow up remind 关注回复 跟进 提醒', icon: MailReply01Icon, run: onWatchReplyCurrent }] : []),
+    ...(onUnwatchReplyCurrent ? [{ id: 'cmd:unwatch-reply', title: t('mail:watchReplyClear'), keywords: 'unwatch cancel watch reply 取消关注回复 结束关注', icon: Cancel01Icon, run: onUnwatchReplyCurrent }] : []),
     ...(onEditAsNewCurrent ? [{ id: 'cmd:edit-as-new', title: t('mail:editAsNew'), keywords: 'edit as new reuse resend copy 作为新邮件编辑 复用 重新发送', icon: PencilEdit02Icon, run: onEditAsNewCurrent }] : []),
     ...translationCommand,
     ...(accounts.length > 0 ? [{ id: 'cmd:compose', title: t('mail:compose'), keywords: 'compose new mail 新邮件 撰写 发信', icon: PencilEdit02Icon, run: onCompose }] : []),

@@ -36,10 +36,14 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   scope: 'all',
   toastDurationSeconds: DEFAULT_TOAST_DURATION_SECONDS,
   actions: DEFAULT_NOTIFICATION_ACTIONS,
+  remindersEnabled: true,
+  remindersInAppBanner: true,
+  remindersTrayFlash: true,
 }
 
 /** Same as the core's defaults: the app icon counts every account. */
 export const DEFAULT_BADGE: BadgeSettings = {
   enabled: true,
   excludedAccounts: [],
+  includeReminders: true,
 }

@@ -357,6 +357,17 @@
     "allow-planner-create",
     "allow-planner-delete",
     "allow-planner-list",
-    "allow-planner-update"
+    "allow-planner-update",
+    "allow-accounts-set-icon",
+    "allow-accounts-get-icon",
+    "allow-emails-set-aside",
+    "allow-emails-unset-aside",
+    "allow-emails-undo-set-aside",
+    "allow-emails-watch-reply",
+    "allow-emails-unwatch-reply",
+    "allow-emails-undo-watch-reply",
+    "allow-reminders-list",
+    "allow-reminders-dismiss",
+    "allow-reminders-snooze"
   ]
 }
