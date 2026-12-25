@@ -314,6 +314,7 @@
     "allow-rules-reorder",
     "allow-rules-preview",
     "allow-rules-run",
+    "allow-rules-run-all",
     "allow-updater-get-state",
     "allow-updater-acknowledge-installed",
     "allow-updater-check",

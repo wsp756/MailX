@@ -102,7 +102,9 @@ import type {
   MailRule,
   MailRulePreview,
   MailRuleRunOutcome,
+  MailRulesRunAllOutcome,
   UpsertMailRuleRequest,
+  RunAllMailRulesRequest,
   RunMailRuleRequest,
   OfflineDownload,
   PlannerChanged,
@@ -496,6 +498,8 @@ export function createCoreRpcMethods({ call, subscribe }: RpcTransport) {
     reorderMailRules: (ruleIds: string[]) => call<MailRule[]>('rules_reorder', { request: { ruleIds } }),
     previewMailRule: (request: RunMailRuleRequest) => call<MailRulePreview>('rules_preview', { request }),
     runMailRule: (request: RunMailRuleRequest) => call<MailRuleRunOutcome>('rules_run', { request }),
+    runAllMailRules: (request: RunAllMailRulesRequest) =>
+      call<MailRulesRunAllOutcome>('rules_run_all', { request }),
     getAvatar: (accountId: string, address: string) =>
       call<AvatarImage | null>('avatars_get', { accountId, address }),
     clearImageCache: () => call<void>('image_cache_clear'),

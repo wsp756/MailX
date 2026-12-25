@@ -25,17 +25,27 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Delayed } from '@/components/ui/delayed'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { toast } from '@/components/ui/toast'
+import { ErrorNotice } from '@/components/error-notice'
 import { formatListTime } from '@/features/mail/format'
 import { useMailTags } from '@/features/mail/use-mail-tags'
 import { t } from '@/i18n'
 import { errorText } from '@/i18n/errors'
 import type { MailxClient } from '@/lib/mailx-client'
-import { ruleKeys } from '@/lib/query-client'
+import { mailKeys, ruleKeys, tagKeys } from '@/lib/query-client'
 import { MailRuleDialog, MailRulePreviewDialog } from './mail-rule-dialog'
 import { isLocalContainerAccount, type MailRulePrefill } from './mail-rule-utils'
 import { SettingsGroup, SettingsLoadError } from './settings-layout'
@@ -127,6 +137,10 @@ export function IncomingRulesTab({
   const [appliedDraftNonce, setAppliedDraftNonce] = useState<number | null>(null)
   const [previewTarget, setPreviewTarget] = useState<MailRule | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MailRule | null>(null)
+  const [runAllOpen, setRunAllOpen] = useState(false)
+  const [runAllIncludeArchived, setRunAllIncludeArchived] = useState(false)
+  const [runAllBusy, setRunAllBusy] = useState(false)
+  const [runAllError, setRunAllError] = useState<unknown>(null)
 
   if (pendingDraft && pendingDraft.nonce !== appliedDraftNonce) {
     setAppliedDraftNonce(pendingDraft.nonce)
@@ -205,6 +219,33 @@ export function IncomingRulesTab({
   }
 
   const busy = toggleMutation.isPending || reorderMutation.isPending || deleteMutation.isPending
+  const enabledRules = rules.filter((rule) => rule.enabled)
+
+  const handleRunAll = async () => {
+    if (runAllBusy) return
+    setRunAllBusy(true)
+    setRunAllError(null)
+    try {
+      const outcome = await client.runAllMailRules({ includeArchived: runAllIncludeArchived })
+      void queryClient.invalidateQueries({ queryKey: ruleKeys.all })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.emailLists() })
+      void queryClient.invalidateQueries({ queryKey: mailKeys.tree() })
+      void queryClient.invalidateQueries({ queryKey: tagKeys.all })
+      toast.success(
+        outcome.capped
+          ? t('settings:mailRulesRunSuccessCapped', {
+              applied: outcome.appliedCount,
+              matched: outcome.matchedCount,
+            })
+          : t('settings:mailRulesRunSuccess', { applied: outcome.appliedCount }),
+      )
+      setRunAllOpen(false)
+    } catch (error) {
+      setRunAllError(error)
+    } finally {
+      setRunAllBusy(false)
+    }
+  }
 
   return (
     <>
@@ -221,7 +262,30 @@ export function IncomingRulesTab({
         </Button>
       </div>
 
-      <SettingsGroup title={t('settings:mailRulesTitle')}>
+      <SettingsGroup
+        title={
+          <span className="flex w-full items-center justify-between gap-2">
+            <span>{t('settings:mailRulesTitle')}</span>
+            {rules.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={busy || enabledRules.length === 0}
+                onClick={() => {
+                  setRunAllIncludeArchived(false)
+                  setRunAllError(null)
+                  setRunAllOpen(true)
+                }}
+              >
+                <HugeiconsIcon icon={PlayIcon} className="size-3.5" />
+                {t('settings:mailRulesRunAllButton')}
+              </Button>
+            )}
+          </span>
+        }
+      >
         {rulesQuery.isPending ? (
           <Delayed>
             <div className="flex justify-center p-6">
@@ -386,6 +450,44 @@ export function IncomingRulesTab({
           draft={null}
         />
       )}
+
+      <Dialog open={runAllOpen} onOpenChange={(open) => { if (!runAllBusy) setRunAllOpen(open) }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle>{t('settings:mailRulesRunAllTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('settings:mailRulesRunAllDescription', { count: enabledRules.length })}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex min-w-0 flex-col gap-3">
+            <label className="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox
+                checked={runAllIncludeArchived}
+                onCheckedChange={(checked) => setRunAllIncludeArchived(checked === true)}
+              />
+              <span>{t('settings:mailRulesPreviewIncludeArchived')}</span>
+            </label>
+            {runAllError != null && (
+              <ErrorNotice message={t('settings:mailRulesRunFailed')} detail={errorText(runAllError)} />
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setRunAllOpen(false)} disabled={runAllBusy}>
+              {t('settings:mailRulesCancel')}
+            </Button>
+            <Button
+              type="button"
+              disabled={runAllBusy || enabledRules.length === 0}
+              onClick={() => void handleRunAll()}
+            >
+              <HugeiconsIcon icon={PlayIcon} className="size-3.5" />
+              {runAllBusy ? t('settings:mailRulesRunning') : t('settings:mailRulesRunAllApply')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null) }}>
         <AlertDialogContent>

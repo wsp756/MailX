@@ -156,6 +156,7 @@ fn main() {
             "rules_reorder",
             "rules_preview",
             "rules_run",
+            "rules_run_all",
             "contacts_list",
             "contacts_upsert",
             "contacts_delete",

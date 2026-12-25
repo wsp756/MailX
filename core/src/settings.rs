@@ -2049,6 +2049,12 @@ pub enum SwipeAction {
     AiTranslate,
 }
 
+/// Shortest and longest POP3 polling interval a user may choose.
+pub const POP3_POLL_INTERVAL_MIN_SECONDS: u32 = 15;
+pub const POP3_POLL_INTERVAL_MAX_SECONDS: u32 = 3600;
+/// Built-in POP3 cadence before the user chooses one.
+pub const POP3_POLL_INTERVAL_DEFAULT_SECONDS: u32 = 60;
+
 /// Inbox list presentation mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -2080,6 +2086,10 @@ pub struct MailSettings {
     #[serde(default)]
     #[ts(as = "Option<SyncInterval>", optional)]
     pub sync_interval: SyncInterval,
+    /// Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts
+    /// and replaces the frontend/background split for POP3.
+    #[serde(default)]
+    pub pop3_poll_interval_seconds: u32,
     /// Highlight detected dates and high-signal action phrases in the reader body.
     pub detect_action_items: bool,
     /// Show the reply / reply all / forward strip at the bottom of a message card in the reader.
@@ -2113,6 +2123,7 @@ impl Default for MailSettings {
             trash_verification_mail_after_copy: false,
             sync_window: SyncWindow::default(),
             sync_interval: SyncInterval::default(),
+            pop3_poll_interval_seconds: POP3_POLL_INTERVAL_DEFAULT_SECONDS,
             detect_action_items: true,
             quick_reply_bar: true,
             swipe_left: SwipeAction::Archive,
@@ -2282,6 +2293,11 @@ impl AppSettings {
         }
         if self.mail.sync_interval == SyncInterval::Invalid {
             return Err(AppError::validation("mail.syncInterval"));
+        }
+        if !(POP3_POLL_INTERVAL_MIN_SECONDS..=POP3_POLL_INTERVAL_MAX_SECONDS)
+            .contains(&self.mail.pop3_poll_interval_seconds)
+        {
+            return Err(AppError::validation("mail.pop3PollIntervalSeconds"));
         }
         if self.mail.offline_window == OfflineWindow::Invalid {
             return Err(AppError::validation("mail.offlineWindow"));
@@ -2453,6 +2469,10 @@ impl AppSettings {
                     SyncInterval::Invalid => SyncInterval::Minute1,
                     interval => interval,
                 },
+                pop3_poll_interval_seconds: self.mail.pop3_poll_interval_seconds.clamp(
+                    POP3_POLL_INTERVAL_MIN_SECONDS,
+                    POP3_POLL_INTERVAL_MAX_SECONDS,
+                ),
                 offline_window: match self.mail.offline_window {
                     OfflineWindow::Invalid => OfflineWindow::Off,
                     window => window,
@@ -3335,6 +3355,12 @@ fn read_file(path: &Path, metadata: &fs::Metadata) -> Option<AppSettings> {
                     )
                 }) {
                     mail.remove("subjectChangeThreading");
+                }
+                if mail
+                    .get("pop3PollIntervalSeconds")
+                    .is_some_and(|value| !value.is_u64())
+                {
+                    mail.remove("pop3PollIntervalSeconds");
                 }
                 if mail.get("syncInterval").is_some_and(|value| {
                     matches!(

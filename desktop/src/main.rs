@@ -564,6 +564,7 @@ fn main() {
             commands::rules_reorder,
             commands::rules_preview,
             commands::rules_run,
+            commands::rules_run_all,
             commands::contacts_list,
             commands::contacts_upsert,
             commands::contacts_delete,

@@ -987,6 +987,20 @@ impl AccountService {
         self.storage.run_mail_rule(request, now)
     }
 
+    pub(crate) fn run_all_mail_rules(
+        &mut self,
+        request: &crate::mail::RunAllMailRulesRequest,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<
+        (
+            crate::mail::MailRulesRunAllOutcome,
+            crate::storage::rules::IncomingRuleEffects,
+        ),
+        AppError,
+    > {
+        self.storage.run_all_mail_rules(request, now)
+    }
+
     pub(crate) fn apply_incoming_rules_to_uids(
         &mut self,
         target: &crate::storage::messages::SyncTarget,

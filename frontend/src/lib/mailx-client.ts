@@ -84,7 +84,9 @@ import type {
   MailRule,
   MailRulePreview,
   MailRuleRunOutcome,
+  MailRulesRunAllOutcome,
   UpsertMailRuleRequest,
+  RunAllMailRulesRequest,
   RunMailRuleRequest,
   FolderBackupOutcome,
   FolderExportOutcome,
@@ -551,6 +553,8 @@ export interface MailxClient {
   previewMailRule(request: RunMailRuleRequest): Promise<MailRulePreview>
   /** Executes a saved or draft incoming mail rule over up to 500 matching Inbox messages. */
   runMailRule(request: RunMailRuleRequest): Promise<MailRuleRunOutcome>
+  /** Executes every enabled incoming mail rule in priority order over existing Inbox mail. */
+  runAllMailRules(request: RunAllMailRulesRequest): Promise<MailRulesRunAllOutcome>
   /** Marks every cached visible unread message in the given folder subtree, account, archived view, or unified role as read. */
   markScopeRead(scope: MarkReadScope, accountIds?: string[] | null): Promise<MarkScopeReadOutcome>
   /** The first 500 messages a list query matches (same order), for selecting them all. */

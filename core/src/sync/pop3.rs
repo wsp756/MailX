@@ -34,10 +34,6 @@ use crate::{
     sync::headers::MessageRecord,
 };
 
-/// Minimum periodic wait between POP3 rounds. POP3 opens a fresh login and
-/// lists the maildrop on every round, so the 30-second preset floors at 60 s
-/// to avoid tripping legacy server rate limits.
-const POP3_MIN_INTERVAL: Duration = Duration::from_secs(60);
 /// Cooldown between host network-online recovery wakes.
 const ONLINE_RECOVERY_COOLDOWN: Duration = Duration::from_secs(3);
 /// Retry delay after a transient failure.
@@ -61,6 +57,7 @@ pub(crate) struct Pop3Manager {
     workers: Mutex<HashMap<String, Worker>>,
     activity: tokio::sync::watch::Sender<crate::sync::cadence::Activity>,
     global_sync_interval: Arc<Mutex<crate::settings::SyncInterval>>,
+    poll_interval: tokio::sync::watch::Sender<Duration>,
     config_rev: tokio::sync::watch::Sender<u64>,
     last_online_wake: Mutex<Option<tokio::time::Instant>>,
 }
@@ -79,8 +76,33 @@ impl Pop3Manager {
             workers: Mutex::new(HashMap::new()),
             activity: tokio::sync::watch::channel(crate::sync::cadence::Activity::default()).0,
             global_sync_interval: Arc::new(Mutex::new(crate::settings::SyncInterval::Minute1)),
+            poll_interval: tokio::sync::watch::channel(Duration::from_secs(
+                crate::settings::POP3_POLL_INTERVAL_DEFAULT_SECONDS.into(),
+            ))
+            .0,
             config_rev: tokio::sync::watch::channel(0u64).0,
             last_online_wake: Mutex::new(None),
+        }
+    }
+
+    /// Sets the user's dedicated POP3 polling interval and restarts live
+    /// workers so a change takes effect without waiting out the old sleep.
+    pub(crate) fn set_poll_interval_seconds(&self, seconds: u32) {
+        const MIN: u32 = crate::settings::POP3_POLL_INTERVAL_MIN_SECONDS;
+        const MAX: u32 = crate::settings::POP3_POLL_INTERVAL_MAX_SECONDS;
+        let interval = Duration::from_secs(u64::from(seconds.clamp(MIN, MAX)));
+        if self.poll_interval.send(interval).is_err() {
+            return;
+        }
+        let account_ids: Vec<String> = self
+            .workers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        for account_id in account_ids {
+            self.restart(&account_id);
         }
     }
 
@@ -185,6 +207,7 @@ impl Pop3Manager {
             manual_refresh.clone(),
             self.activity.subscribe(),
             self.global_sync_interval.clone(),
+            self.poll_interval.subscribe(),
             self.config_rev.subscribe(),
             self.events.clone(),
         ));
@@ -296,6 +319,7 @@ async fn run(
     manual_refresh: Arc<std::sync::atomic::AtomicBool>,
     mut activity: tokio::sync::watch::Receiver<crate::sync::cadence::Activity>,
     global_sync_interval: Arc<Mutex<crate::settings::SyncInterval>>,
+    mut poll_interval: tokio::sync::watch::Receiver<Duration>,
     mut config_rev: tokio::sync::watch::Receiver<u64>,
     events: Events,
 ) {
@@ -347,7 +371,10 @@ async fn run(
             let periodic = match retry_wait {
                 Some(_) if interval.is_manual() => None,
                 Some(wait) => Some(wait),
-                None => interval.poll_duration().map(|d| d.max(POP3_MIN_INTERVAL)),
+                // The user's dedicated POP3 polling interval applies in both
+                // foreground and background; POP3 has no push path.
+                None if interval.is_manual() => None,
+                None => Some(*poll_interval.borrow_and_update()),
             };
             // A user deletion is due in seconds; it must not wait out a full
             // polling interval (and still runs on time in Manual mode).
@@ -369,6 +396,11 @@ async fn run(
                 () = wake.notified() => break,
                 changed = config_rev.changed(), if config_open => {
                     config_open = changed.is_ok();
+                }
+                changed = poll_interval.changed() => {
+                    if changed.is_ok() {
+                        break;
+                    }
                 }
                 // Coming to the front wakes periodic POP3 workers (never Manual).
                 changed = activity.changed() => {

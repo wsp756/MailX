@@ -154,6 +154,34 @@ describe('incoming mail rules tab', () => {
     }))
   })
 
+  it('runs all enabled rules on historical mail in one click', async () => {
+    const r1 = sampleRule()
+    const r2 = sampleRule({
+      id: '00000000-0000-4000-8000-000000000002',
+      name: '账单归档',
+      sortOrder: 1,
+      enabled: false,
+    })
+    const { client } = renderTab({ rules: [r1, r2] })
+    client.runAllMailRules.mockResolvedValue({
+      rulesRun: 1,
+      matchedCount: 7,
+      appliedCount: 7,
+      capped: false,
+    })
+
+    expect(await screen.findByText('财务发票自动分流')).toBeInTheDocument()
+    const runAll = screen.getByRole('button', { name: '一键运行全部规则' })
+    await userEvent.click(runAll)
+    expect(await screen.findByText('对历史邮件运行全部启用规则')).toBeInTheDocument()
+    expect(screen.getByText(/依次运行 1 条已启用规则/)).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('checkbox', { name: '同时包含已本机归档的收件箱邮件' }))
+    await userEvent.click(screen.getByRole('button', { name: '立即运行全部' }))
+    await waitFor(() => expect(client.runAllMailRules).toHaveBeenCalledWith({ includeArchived: true }))
+    await waitFor(() => expect(screen.queryByText('对历史邮件运行全部启用规则')).not.toBeInTheDocument())
+  })
+
   it('constrains rule preview dialog width when sample subjects and senders are very long', async () => {
     const r1 = sampleRule()
     const { client } = renderTab({ rules: [r1] })

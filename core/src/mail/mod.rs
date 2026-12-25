@@ -1623,6 +1623,24 @@ pub struct MailRuleRunOutcome {
     pub capped: bool,
 }
 
+/// Run every enabled incoming rule in priority order over existing Inbox mail.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RunAllMailRulesRequest {
+    #[serde(default)]
+    pub include_archived: bool,
+}
+
+/// Aggregate result of running all enabled incoming rules over existing mail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MailRulesRunAllOutcome {
+    pub rules_run: u32,
+    pub matched_count: u32,
+    pub applied_count: u32,
+    pub capped: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

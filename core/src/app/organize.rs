@@ -517,6 +517,23 @@ impl MailxCore {
         let (outcome, effects) = self
             .accounts()?
             .run_mail_rule(request, chrono::Utc::now())?;
+        self.emit_manual_rule_effects(effects);
+        Ok(outcome)
+    }
+
+    /// Runs every enabled incoming rule in priority order over existing mail.
+    pub fn run_all_mail_rules(
+        &self,
+        request: &crate::mail::RunAllMailRulesRequest,
+    ) -> Result<crate::mail::MailRulesRunAllOutcome, AppError> {
+        let (outcome, effects) = self
+            .accounts()?
+            .run_all_mail_rules(request, chrono::Utc::now())?;
+        self.emit_manual_rule_effects(effects);
+        Ok(outcome)
+    }
+
+    fn emit_manual_rule_effects(&self, effects: crate::storage::rules::IncomingRuleEffects) {
         for account_id in &effects.wake_accounts {
             if self.is_pop3(account_id) {
                 self.pop3.start(account_id);
@@ -530,7 +547,6 @@ impl MailxCore {
             MailStateChangeKind::Flags
         };
         self.emit_mail_state(effects.affected, MailChangeSource::User, kind, None);
-        Ok(outcome)
     }
 
     pub fn set_email_tags(

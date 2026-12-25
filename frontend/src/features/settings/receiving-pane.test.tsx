@@ -58,6 +58,19 @@ describe('receiving settings', () => {
     await waitFor(() => expect(screen.getByRole('combobox', { name: '检查新邮件频率' })).toHaveTextContent('每 30 秒'))
   })
 
+  it('persists the dedicated POP3 polling interval', async () => {
+    const { client } = show()
+    const interval = await screen.findByRole('combobox', { name: 'POP3 轮询间隔' })
+    await waitFor(() => expect(interval).toBeEnabled())
+    expect(interval).toHaveTextContent('1 分钟')
+
+    await userEvent.click(interval)
+    await userEvent.click(await screen.findByRole('option', { name: '15 秒' }))
+    await waitFor(() => expect(client.updateSettings).toHaveBeenLastCalledWith({
+      mail: { ...DEFAULT_MAIL_SETTINGS, pop3PollIntervalSeconds: 15 },
+    }))
+  })
+
   it('defaults offlineWindow to off, persists range changes, hints when exceeding syncWindow, and toggles the offline marker', async () => {
     const { client, unmount } = show()
     const offlineSelect = await screen.findByRole('combobox', { name: '提前下载离线邮件' })

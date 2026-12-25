@@ -1,5 +1,8 @@
 //! Incoming mail automation rule commands shared across hosts.
-use mailx_core::{AppError, ReorderMailRulesRequest, RunMailRuleRequest, UpsertMailRuleRequest};
+use mailx_core::{
+    AppError, ReorderMailRulesRequest, RunAllMailRulesRequest, RunMailRuleRequest,
+    UpsertMailRuleRequest,
+};
 use serde_json::Value;
 
 use crate::{EmptyArgs, HostRpcContext, IdArgs, WriteArgs, parse_args, to_json};
@@ -62,6 +65,19 @@ pub async fn dispatch<C: HostRpcContext>(
                 let args: WriteArgs<RunMailRuleRequest> = parse_args(payload)?;
                 let outcome = ctx
                     .run_core(move |core| core.run_mail_rule(&args.request))
+                    .await?;
+                if outcome.applied_count > 0 {
+                    ctx.on_badge_changed();
+                }
+                to_json(outcome)
+            }
+            .await,
+        ),
+        "rules_run_all" => Some(
+            async {
+                let args: WriteArgs<RunAllMailRulesRequest> = parse_args(payload)?;
+                let outcome = ctx
+                    .run_core(move |core| core.run_all_mail_rules(&args.request))
                     .await?;
                 if outcome.applied_count > 0 {
                     ctx.on_badge_changed();

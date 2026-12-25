@@ -70,6 +70,7 @@ describe('createCoreRpcMethods', () => {
     await rpc.reorderMailRules(['rule-2', 'rule-1'])
     await rpc.previewMailRule({ ruleId: 'rule-1', draft: null, includeArchived: false })
     await rpc.runMailRule({ ruleId: 'rule-1', draft: null, includeArchived: true })
+    await rpc.runAllMailRules({ includeArchived: false })
     await rpc.setEmailTags({ emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [] }, true)
     await rpc.setSenderRule('alice@example.com', true, false)
     await rpc.setSenderRule('news@example.com', false, false, { categoryOverride: 'newsletters', showInMainList: true })
@@ -131,6 +132,7 @@ describe('createCoreRpcMethods', () => {
       ['rules_reorder', { request: { ruleIds: ['rule-2', 'rule-1'] } }],
       ['rules_preview', { request: { ruleId: 'rule-1', draft: null, includeArchived: false } }],
       ['rules_run', { request: { ruleId: 'rule-1', draft: null, includeArchived: true } }],
+      ['rules_run_all', { request: { includeArchived: false } }],
       ['emails_set_tags', { emailIds: ['mail-1'], addTagIds: ['tag-1'], removeTagIds: [], partial: true }],
       ['contacts_set_sender_rule', { address: 'alice@example.com', isPriority: true, isBlocked: false }],
       ['contacts_set_sender_rule', { address: 'news@example.com', isPriority: false, isBlocked: false, categoryOverride: 'newsletters', showInMainList: true }],

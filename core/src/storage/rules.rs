@@ -21,8 +21,9 @@ use crate::mail::{
     FolderOrigin, MAX_MAIL_RULES, MAX_MANUAL_RULE_BATCH, MAX_RULE_CONDITION_VALUES,
     MAX_RULE_CONDITIONS, MAX_RULE_NAME_CHARS, MAX_RULE_VALUE_CHARS, MailAddress, MailCategory,
     MailRule, MailRuleActions, MailRuleCondition, MailRuleDirection, MailRuleMatchMode,
-    MailRulePreview, MailRulePreviewSample, MailRuleRunOutcome, MailRuleTextOp, RunMailRuleRequest,
-    SetEmailTagsRequest, UpsertMailRuleRequest,
+    MailRulePreview, MailRulePreviewSample, MailRuleRunOutcome, MailRuleTextOp,
+    MailRulesRunAllOutcome, RunAllMailRulesRequest, RunMailRuleRequest, SetEmailTagsRequest,
+    UpsertMailRuleRequest,
 };
 
 fn now_iso() -> String {
@@ -1248,6 +1249,70 @@ impl Storage {
         ))
     }
 
+    /// Runs every enabled incoming rule in priority order over existing Inbox
+    /// messages in one pass, so cascade and `stopProcessing` behave like a
+    /// normal incoming round instead of N separate single-rule runs.
+    pub(crate) fn run_all_mail_rules(
+        &mut self,
+        request: &RunAllMailRulesRequest,
+        now: DateTime<Utc>,
+    ) -> Result<(MailRulesRunAllOutcome, IncomingRuleEffects), AppError> {
+        let backends = self.account_backend_map()?;
+        let rules: Vec<StoredRule> = list_stored_rules_in(&self.db, &backends)?
+            .into_iter()
+            .filter(|item| item.rule.enabled)
+            .collect();
+        let rules_run = u32::try_from(rules.len()).unwrap_or(u32::MAX);
+        if rules.is_empty() {
+            return Ok((
+                MailRulesRunAllOutcome {
+                    rules_run: 0,
+                    matched_count: 0,
+                    applied_count: 0,
+                    capped: false,
+                },
+                IncomingRuleEffects::default(),
+            ));
+        }
+        let candidates = self.load_manual_inbox_candidates(
+            None,
+            request.include_archived,
+            rules_need_body(&rules),
+        )?;
+        let mut matched: Vec<RuleCandidateMessage> = Vec::new();
+        let mut total_matched = 0usize;
+        let mut regex_cache = RegexCache::new();
+        for msg in candidates {
+            if msg.is_blocked
+                || !rules
+                    .iter()
+                    .any(|stored| rule_matches(&msg, &stored.rule, &mut regex_cache))
+            {
+                continue;
+            }
+            total_matched += 1;
+            if matched.len() < MAX_MANUAL_RULE_BATCH {
+                matched.push(msg);
+            }
+        }
+        let applied_count = matched.len();
+        let capped = total_matched > MAX_MANUAL_RULE_BATCH;
+        let effects = if matched.is_empty() {
+            IncomingRuleEffects::default()
+        } else {
+            self.execute_rules_for_candidates(&matched, &rules, true, now)?
+        };
+        Ok((
+            MailRulesRunAllOutcome {
+                rules_run,
+                matched_count: u32::try_from(total_matched).unwrap_or(u32::MAX),
+                applied_count: u32::try_from(applied_count).unwrap_or(u32::MAX),
+                capped,
+            },
+            effects,
+        ))
+    }
+
     /// Evaluates enabled incoming rules once per incremental newly arrived INBOX UID
     /// (for IMAP, Graph, and EWS). Already-processed messages in `mail_rule_applied`
     /// are skipped.
@@ -2426,6 +2491,113 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.applied_count, 1);
         assert!(!outcome.capped);
+    }
+
+    #[test]
+    fn run_all_mail_rules_applies_only_enabled_rules_in_priority_order() {
+        let (_dir, mut service, account_id, inbox_id, _receipts_id) = test_service();
+        let source_id = service
+            .sync_identity(&account_id)
+            .unwrap()
+            .mailbox_source_id;
+        let target = SyncTarget {
+            account_id: account_id.clone(),
+            mailbox_source_id: source_id,
+            folder_id: inbox_id,
+            uid_validity: 1,
+        };
+        service
+            .storage_mut()
+            .ensure_generation(&target, "2026-09-01T00:00:00.000Z")
+            .unwrap();
+        service
+            .storage_mut()
+            .store_message_batch(
+                &target,
+                &[
+                    make_record(
+                        1,
+                        "ci@github.com",
+                        "me@example.test",
+                        "[CI] build failed",
+                        false,
+                    ),
+                    make_record(2, "receipt@shop.test", "me@example.test", "Receipt", false),
+                ],
+                2,
+            )
+            .unwrap();
+
+        let enabled = service
+            .storage_mut()
+            .upsert_mail_rule(&UpsertMailRuleRequest {
+                id: None,
+                name: "CI".into(),
+                enabled: true,
+                account_id: None,
+                direction: MailRuleDirection::Incoming,
+                match_mode: MailRuleMatchMode::All,
+                conditions: vec![MailRuleCondition::Subject {
+                    op: MailRuleTextOp::StartsWith,
+                    values: vec!["[ci]".into()],
+                }],
+                actions: MailRuleActions {
+                    mark_read: true,
+                    ..Default::default()
+                },
+                stop_processing: false,
+                keep_unresolved_folder: false,
+            })
+            .unwrap();
+        let disabled = service
+            .storage_mut()
+            .upsert_mail_rule(&UpsertMailRuleRequest {
+                id: None,
+                name: "Disabled".into(),
+                enabled: false,
+                account_id: None,
+                direction: MailRuleDirection::Incoming,
+                match_mode: MailRuleMatchMode::All,
+                conditions: vec![MailRuleCondition::Subject {
+                    op: MailRuleTextOp::Contains,
+                    values: vec!["Receipt".into()],
+                }],
+                actions: MailRuleActions {
+                    mark_starred: true,
+                    ..Default::default()
+                },
+                stop_processing: false,
+                keep_unresolved_folder: false,
+            })
+            .unwrap();
+
+        let (outcome, _) = service
+            .storage_mut()
+            .run_all_mail_rules(
+                &RunAllMailRulesRequest {
+                    include_archived: false,
+                },
+                Utc::now(),
+            )
+            .unwrap();
+        assert_eq!(outcome.rules_run, 1);
+        assert_eq!(outcome.matched_count, 1);
+        assert_eq!(outcome.applied_count, 1);
+        assert!(!outcome.capped);
+
+        let rules = service.storage().list_mail_rules().unwrap();
+        let enabled_after = rules.iter().find(|r| r.id == enabled.id).unwrap();
+        let disabled_after = rules.iter().find(|r| r.id == disabled.id).unwrap();
+        assert_eq!(enabled_after.hit_count, 1);
+        assert_eq!(disabled_after.hit_count, 0);
+        let is_read: bool = service
+            .storage()
+            .db
+            .query_row("SELECT is_read FROM messages WHERE uid = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(is_read);
     }
 
     #[test]

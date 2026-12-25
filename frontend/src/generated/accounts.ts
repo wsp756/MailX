@@ -761,11 +761,15 @@ keepUnresolvedFolder?: boolean, };
 
 export type RunMailRuleRequest = { ruleId: string | null, draft: UpsertMailRuleRequest | null, includeArchived: boolean, };
 
+export type RunAllMailRulesRequest = { includeArchived: boolean, };
+
 export type MailRulePreviewSample = { id: string, accountId: string, from: MailAddress, subject: string, receivedAt: string, };
 
 export type MailRulePreview = { totalMatched: number, actionableCount: number, capped: boolean, samples: Array<MailRulePreviewSample>, };
 
 export type MailRuleRunOutcome = { matchedCount: number, appliedCount: number, capped: boolean, };
+
+export type MailRulesRunAllOutcome = { rulesRun: number, matchedCount: number, appliedCount: number, capped: boolean, };
 
 export type MailContact = { id: string, accountId: string, name: string, email: string, phone: string, address: string,
 /**
@@ -1772,6 +1776,11 @@ syncWindow: SyncWindow,
  * Global default mail check frequency; individual accounts may override.
  */
 syncInterval?: SyncInterval,
+/**
+ * Wait between POP3 check rounds, in seconds. Applies to all POP3 accounts
+ * and replaces the frontend/background split for POP3.
+ */
+pop3PollIntervalSeconds: number,
 /**
  * Highlight detected dates and high-signal action phrases in the reader body.
  */

@@ -125,9 +125,11 @@ fn main() {
         MailRule,
         UpsertMailRuleRequest,
         RunMailRuleRequest,
+        RunAllMailRulesRequest,
         MailRulePreviewSample,
         MailRulePreview,
         MailRuleRunOutcome,
+        MailRulesRunAllOutcome,
         // 本地旧通讯录后端兼容类型（旧备份联系人恢复仍需使用）。
         MailContact,
         MailContactFields,

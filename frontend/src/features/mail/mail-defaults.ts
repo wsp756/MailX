@@ -6,6 +6,7 @@ export const DEFAULT_MAIL_SETTINGS: MailSettings = {
   trashVerificationMailAfterCopy: false,
   syncWindow: 'days30',
   syncInterval: 'minute1',
+  pop3PollIntervalSeconds: 60,
   detectActionItems: true,
   quickReplyBar: true,
   swipeLeft: 'archive',

@@ -376,6 +376,7 @@ impl MailxCore {
         sync.set_global_sync_window(initial_mail.sync_window);
         sync.set_global_sync_interval(initial_mail.sync_interval);
         pop3.set_global_sync_interval(initial_mail.sync_interval);
+        pop3.set_poll_interval_seconds(initial_mail.pop3_poll_interval_seconds);
         let mark_read_on_archive_or_delete = Arc::new(std::sync::atomic::AtomicBool::new(
             initial_mail.mark_read_on_archive_or_delete,
         ));
@@ -3087,6 +3088,11 @@ impl MailxCore {
     pub fn set_sync_interval(&self, interval: crate::settings::SyncInterval) {
         self.sync.set_global_sync_interval(interval);
         self.pop3.set_global_sync_interval(interval);
+    }
+
+    /// Updates the dedicated POP3 polling interval (seconds) for all POP3 workers.
+    pub fn set_pop3_poll_interval_seconds(&self, seconds: u32) {
+        self.pop3.set_poll_interval_seconds(seconds);
     }
 
     /// Records the selectable remote folder currently open in the UI so fast
